@@ -40,10 +40,10 @@
       <GridControl.Columns>
         <GridColumn FieldName="Code" Header="Код" Width="140" IsPinned="True" IsReadOnly="True"/>
         <GridColumn FieldName="Category" Header="Категория" Width="130"/>
-        <GridColumn FieldName="Title" Header="Наименование" Width="215"/>
-        <GridColumn FieldName="Quantity" Header="Количество" Width="178"/>
+        <GridColumn FieldName="Title" Header="Наименование" Width="303"/>
+        <GridColumn FieldName="Quantity" Header="Количество" Width="140"/>
         <GridColumn FieldName="Price" Header="Цена" Width="105"/>
-        <GridColumn FieldName="LineTotal" Header="Сумма строки" Width="228" Expression='mul(to_decimal(field("Quantity")),field("Price"))'/>
+        <GridColumn FieldName="LineTotal" Header="Сумма строки" Width="178" Expression='mul(to_decimal(field("Quantity")),field("Price"))'/>
         <GridColumn FieldName="Due" Header="Дата" Width="110"/>
         <GridColumn FieldName="Active" Header="Согласовано" Width="138"/>
       </GridControl.Columns>
@@ -52,7 +52,7 @@
       <GridControl.Relations><GridRelation Name="Items" DataSource="WorkspaceDetails" MasterField="RecordId" ForeignField="OwnerId"/><GridRelation Name="Payments" DataSource="WorkspacePayments" MasterField="RecordId" ForeignField="OwnerId"/></GridControl.Relations>
       <GridControl.Detail><GridDetail DataSource="WorkspaceDetails" MasterField="RecordId" ForeignField="OwnerId"><GridColumn FieldName="Caption" Header="Позиция"/><GridColumn FieldName="Quantity" Header="Количество"/><GridColumn FieldName="Price" Header="Сумма"/></GridDetail></GridControl.Detail>
       <GridControl.FormatRules><GridFormatRule FieldName="Quantity" Kind="DataBar" IsEnabled="False"/><GridFormatRule FieldName="LineTotal" Kind="ColorScale" IsEnabled="False"/><GridFormatRule FieldName="Active" Kind="Expression" IsEnabled="False" Criteria='eq(field("Active"),bool("false"))'/></GridControl.FormatRules>
-      <GridControl.CellTemplates><GridCellTemplate FieldName="Price" Suffix=" ₽"/></GridControl.CellTemplates>
+      <GridControl.CellTemplates><GridCellTemplate FieldName="Price" Suffix=" ₽"/><GridCellTemplate FieldName="LineTotal" Suffix=" ₽"/></GridControl.CellTemplates>
       <GridControl.Editors><GridEditor FieldName="Title" Factory="Auto"/><GridEditor FieldName="Category" Factory="Lookup" ItemsSource="WorkspaceCategories" ValueField="Code" DisplayFields="Name,Area"/><GridEditor FieldName="Quantity" Factory="Auto"/><GridEditor FieldName="Price" Factory="Auto"/><GridEditor FieldName="Due" Factory="Auto"/><GridEditor FieldName="Active" Factory="Auto"/></GridControl.Editors>
     </GridControl>
     <StackPanel Grid.Row="3" Spacing="6">

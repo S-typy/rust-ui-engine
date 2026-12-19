@@ -529,3 +529,121 @@ fn render_popup_visual_states() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_ribbon_visual_states() {
+    use rust_desktop_ui_core::Rect;
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_platform_winit::WindowChrome;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::Theme as WindowTheme;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    for (mode, variant) in [(WindowTheme::Light, "light"), (WindowTheme::Dark, "dark")] {
+        let mut definition = crate::generated::window_definition();
+        definition.theme = mode;
+        let mut form = Form::new(definition, false).unwrap();
+        for (width, name) in [(1040., "ribbon"), (490., "narrow"), (340., "collapsed")] {
+            let size = Size::new(width, 720.);
+            form.window_chrome_changed(WindowChrome {
+                custom_title_bar: true,
+                caption_buttons: Some(Rect::new(width - 138., 0., 138., 32.)),
+                resize_border_top: 8.,
+                maximized: false,
+                focused: true,
+            });
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                form.update(size, scale).unwrap();
+                form.update(size, scale).unwrap();
+                let bitmap = gpu
+                    .render(
+                        form.ui.scene(),
+                        [
+                            (width * scale).round() as u32,
+                            (size.height * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                let confirm = form
+                    .ui
+                    .runtime
+                    .bounds(form.find_name("Confirm").unwrap())
+                    .unwrap();
+                let pin_id = form.find_name("Pin").unwrap();
+                let pin = form.ui.runtime.bounds(pin_id).unwrap();
+                let clip = form.ui.runtime.clip(pin_id).unwrap();
+                assert!(
+                    pin.x + pin.width <= clip.x + clip.width + 0.01
+                        && pin.y + pin.height <= clip.y + clip.height + 0.01,
+                    "clipped form button {pin:?} in {clip:?}"
+                );
+                if width < 490. {
+                    assert!(pin.y >= confirm.y + confirm.height);
+                } else {
+                    assert!((pin.y - confirm.y).abs() <= 0.01);
+                }
+                let scene = form.ui.scene();
+                let tab = scene.texts.iter().find(|t| t.text == "Главная").unwrap();
+                let center = tab.bounds.x + tab.bounds.width * 0.5;
+                let focus = form.ui.theme().tokens().focus;
+                let line = scene
+                    .rounded_rectangles
+                    .iter()
+                    .find(|r| {
+                        r.color == focus
+                            && r.bounds.x < center
+                            && r.bounds.x + r.bounds.width > center
+                            && r.bounds.y >= tab.bounds.y
+                            && r.bounds.y < tab.bounds.y + 36.
+                            && r.bounds.height <= 3.
+                    })
+                    .expect("active tab underline");
+                let x = (center * scale) as u32;
+                let y = ((line.bounds.y + line.bounds.height * 0.5) * scale) as u32;
+                let pixel = ((y * bitmap.width() + x) * 4) as usize;
+                let rgb = [focus.r, focus.g, focus.b].map(|c| (c * 255.).round() as u8);
+                assert!(
+                    bitmap.pixels()[pixel..pixel + 3]
+                        .iter()
+                        .zip(rgb)
+                        .all(|(a, b)| a.abs_diff(b) <= 1),
+                    "missing active tab at {width} {variant} {scale}x"
+                );
+                if width >= 490. {
+                    let caption = |s: &str| {
+                        scene
+                            .texts
+                            .iter()
+                            .find(|t| t.text == s && t.bounds.y < 190. && t.wrap)
+                            .unwrap_or_else(|| {
+                                panic!("missing Large {s} at {width} {variant} {scale}x")
+                            })
+                    };
+                    let plain = caption("Очистить");
+                    for text in ["Подтвердить", "Действия"] {
+                        let t = caption(text);
+                        assert!((plain.bounds.y - t.bounds.y).abs() <= 0.5);
+                        let axis = t.bounds.x + t.bounds.width * 0.5;
+                        assert!(
+                            scene.stroke_paths.iter().any(|p| p.segments.len() == 2
+                                && (p.clip.x + p.clip.width * 0.5 - axis).abs() < 0.5
+                                && p.clip.y >= t.bounds.y + t.bounds.height - 0.01
+                                && p.clip.y <= t.bounds.y + t.bounds.height + 2.),
+                            "missing centered disclosure for {text}"
+                        );
+                    }
+                }
+                if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                    let file = format!("{name}-{variant}-{}.png", (scale * 100.) as u32);
+                    std::fs::write(
+                        std::path::Path::new(&dir).join(file),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+}

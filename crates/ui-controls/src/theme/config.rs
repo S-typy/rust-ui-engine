@@ -409,7 +409,7 @@ impl Theme {
             }
         } else if self.is_dark() {
             TableTokens {
-                header: Color::rgb(47, 49, 52),
+                header: Color::rgb(44, 46, 49),
                 group: Color::rgb(43, 53, 63),
                 line: if self == Theme::Dark {
                     Color::rgb(125, 132, 139)
@@ -421,16 +421,30 @@ impl Theme {
             }
         } else {
             TableTokens {
-                header: Color::rgb(246, 248, 250),
+                header: Color::rgb(249, 250, 251),
                 group: Color::rgb(241, 246, 251),
                 line: if matches!(self, Theme::Light | Theme::Compact) {
                     Color::rgb(160, 166, 172)
                 } else {
-                    Color::rgb(168, 174, 180)
+                    Color::rgb(166, 171, 176)
                 },
                 selected_line: Color::rgb(127, 150, 166),
                 inspector_line: Color::rgb(194, 198, 202),
             }
+        }
+    }
+
+    /// A quiet secondary surface for the band tier above the column titles.
+    pub(crate) fn grid_band_fill(self) -> Color {
+        let header = self.table().header;
+        if self.uses_fluent_shades() {
+            mix(
+                header,
+                self.tokens().text,
+                if self.is_dark() { 0.045 } else { 0.04 },
+            )
+        } else {
+            header
         }
     }
 
@@ -571,6 +585,7 @@ mod tests {
                 theme.chrome().control_hover,
                 theme.table().header,
                 theme.table().group,
+                theme.grid_band_fill(),
                 theme.grid_alternate_row(),
             ] {
                 assert!(
@@ -585,6 +600,7 @@ mod tests {
             assert_eq!(theme.grid_line(), theme.tokens().border);
             assert_eq!(theme.table().selected_line, theme.tokens().border);
             assert_eq!(theme.table().inspector_line, theme.tokens().border);
+            assert_eq!(theme.grid_band_fill(), theme.table().header);
         }
         let config = ThemeConfig::new(ThemeMode::Light);
         let palette = ThemePalette {

@@ -3593,16 +3593,7 @@ impl Controls {
                     continue;
                 }
                 if control.ribbon_surface {
-                    let chrome = self.theme.chrome();
-                    editor_fill(&mut self.scene, bounds, clip, 8.0, chrome.ribbon_surface);
-                    shape_border(
-                        &mut self.scene,
-                        bounds,
-                        clip,
-                        8.0,
-                        1.0,
-                        chrome.surface_border,
-                    );
+                    appearance::paint_ribbon(&mut self.scene, bounds, clip, self.theme);
                     continue;
                 }
                 if control.surface == Some(SurfaceKind::Card) {
@@ -3716,6 +3707,17 @@ impl Controls {
                 {
                     style.foreground = tokens.muted;
                 }
+                if matches!(
+                    control.inspector_part,
+                    Some(property_grid::InspectorPart::ViewMode)
+                ) && state.checked
+                    && state.enabled
+                    && self.theme.uses_fluent_shades()
+                    && !control.explicit_button_style
+                {
+                    style.background = self.theme.indicator_fill(state.hovered, state.pressed);
+                    style.foreground = self.theme.on_accent();
+                }
                 if control.split_owner.is_some() {
                     // The container owns the common hover/checked surface. Only
                     // a pressed subarea receives an additional local fill.
@@ -3807,10 +3809,13 @@ impl Controls {
                 let expanded = self
                     .popup_expanded(id)
                     .filter(|_| !color_cell && !embedded && self.rich_owner(id).is_none());
+                let stacked = control.ribbon_command
+                    && control.button_content_layout == ButtonContentLayout::Above
+                    && control.dropdown_target.is_none();
                 let text_bounds = popup::paint_indicator(
                     &mut self.scene,
                     control,
-                    expanded,
+                    expanded.filter(|_| !stacked),
                     text_bounds,
                     clip,
                     style.foreground,
@@ -3855,6 +3860,7 @@ impl Controls {
                             icon: control.button_icon,
                             layout: control.button_content_layout,
                             start_aligned: control.ribbon_command,
+                            disclosure: expanded.filter(|_| stacked),
                             icon_theme: (control.ribbon_command
                                 && state.enabled
                                 && !control.has_foreground_override()
@@ -4294,6 +4300,25 @@ impl Controls {
                                 editor_style.map_or(tokens.selected, |style| style.selection),
                             );
                         }
+                    }
+                    if matches!(
+                        control.inspector_part,
+                        Some(property_grid::InspectorPart::Search)
+                    ) && text_bounds.x - bounds.x >= 28.
+                        && bounds.height >= 20.
+                    {
+                        crate::primitives::paint_icon(
+                            &mut self.scene,
+                            IconSymbol::Search,
+                            Rect::new(
+                                bounds.x + 9.,
+                                bounds.y + (bounds.height - 16.) * 0.5,
+                                16.,
+                                16.,
+                            ),
+                            clip,
+                            if focused { tokens.focus } else { tokens.muted },
+                        );
                     }
                     if document.text().is_empty()
                         && document.composition().is_none()

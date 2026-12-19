@@ -2108,6 +2108,20 @@ fn compact_split_reserves_two_complete_caption_lines_in_its_independent_menu_are
     rows.sort_by(f32::total_cmp);
     rows.dedup_by(|left, right| (*left - *right).abs() < 0.01);
     assert_eq!(rows.len(), 2, "exercise a complete two-line caption");
+    let axis = menu_bounds.x + menu_bounds.width * 0.5;
+    assert!((caption.bounds.x + caption.bounds.width * 0.5 - axis).abs() < 0.01);
+    let arrow = ui
+        .scene()
+        .stroke_paths
+        .iter()
+        .find(|path| {
+            path.clip.y >= caption.bounds.y + caption.bounds.height - 0.01
+                && path.clip.intersection(menu_bounds).is_some()
+                && path.segments.len() == 2
+        })
+        .expect("disclosure below both lines");
+    assert!((arrow.clip.x + arrow.clip.width * 0.5 - axis).abs() < 0.01);
+    assert!(arrow.clip.y + arrow.clip.height <= menu_bounds.y + menu_bounds.height + 0.01);
     assert!(
         shaped.height + padding.vertical() <= menu_bounds.height + TEXT_GEOMETRY_EPSILON,
         "Compact Split menu area {} must reserve shaped caption {} plus padding {}",

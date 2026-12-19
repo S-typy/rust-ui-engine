@@ -23,6 +23,7 @@ pub(super) struct Gesture {
 }
 #[derive(Default)]
 pub(super) struct Workflow {
+    pub(super) hovered_header: Option<ColumnId>,
     edit_on_click: bool,
     last_click: Option<(i64, String, Point, Instant)>,
     auto_filter: bool,

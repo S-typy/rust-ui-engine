@@ -67,10 +67,10 @@
                      ValidationMessage="Введите текст перед подтверждением."
                      AutomationName="Текст" PlaceholderText="Введите текст…" />
             <CheckBox x:Name="Option" Content="Только чтение" />
-            <StackPanel Orientation="Horizontal" Spacing="8" Height="36" Margin="0,4,0,4">
-                <Button x:Name="Confirm" Content="Подтвердить" Command="Confirm" Icon="Check" Width="152" />
-                <ToggleButton x:Name="Pin" Content="Закрепить" Command="Pin" Icon="Pin" Width="128" />
-            </StackPanel>
+            <WrapPanel Spacing="8" Margin="0,4,0,4">
+                <Button x:Name="Confirm" Content="Подтвердить" Command="Confirm" Icon="Check" Width="152" Height="36" />
+                <ToggleButton x:Name="Pin" Content="Закрепить" Command="Pin" Icon="Pin" Width="128" Height="36" />
+            </WrapPanel>
             <Separator />
             <TextBlock x:Name="Help" FontSize="12" TextTone="Secondary"
                        Text="Alt или F10 — команды ленты · Enter — подтвердить · Escape — отменить" />

@@ -693,3 +693,65 @@ fn interrupted_divider_rolls_back_without_stealing_capture_or_closing_a_flyout()
         }
     }
 }
+
+#[test]
+fn inspector_selection_follows_the_property_and_stops_before_the_editor() {
+    let (mut ui, mut grid, _) = fixture();
+    let size = Size::new(960., 700.);
+    let (search, _, _) = grid.toolbar_parts();
+    let marked = |ui: &Controls, name: &str| {
+        let row = ui.runtime.bounds(grid.property_row(name).unwrap()).unwrap();
+        ui.scene().rectangles.iter().any(|r| {
+            r.bounds.x == row.x
+                && r.bounds.y == row.y
+                && r.bounds.width > 0.
+                && r.bounds.width < row.width
+                && r.color == ui.theme().selection_fill(false, false)
+        })
+    };
+    assert!(!marked(&ui, "count"));
+    for (name, other, theme) in [
+        ("count", "name", Theme::FluentLight),
+        ("name", "count", Theme::FluentDark),
+    ] {
+        ui.set_theme(theme).unwrap();
+        grid.begin_edit(&mut ui, name).unwrap();
+        ui.update(size).unwrap();
+        let row = ui.runtime.bounds(grid.property_row(name).unwrap()).unwrap();
+        let other = ui
+            .runtime
+            .bounds(grid.property_row(other).unwrap())
+            .unwrap();
+        let editor = ui
+            .runtime
+            .bounds(grid.property_editor(name).unwrap())
+            .unwrap();
+        let fill = ui.theme().selection_fill(false, false);
+        let highlight = ui
+            .scene()
+            .rectangles
+            .iter()
+            .find(|r| r.bounds.x == row.x && r.bounds.y == row.y && r.color == fill)
+            .unwrap();
+        assert!(highlight.bounds.x + highlight.bounds.width <= editor.x);
+        assert!(
+            !ui.scene()
+                .rectangles
+                .iter()
+                .any(|r| r.bounds.x == other.x && r.bounds.y == other.y && r.color == fill)
+        );
+        let b = ui.runtime.bounds(search).unwrap();
+        let hint = ui
+            .scene()
+            .texts
+            .iter()
+            .find(|t| t.text == "Поиск свойств")
+            .unwrap();
+        assert!(hint.bounds.x >= b.x + 28.);
+        assert!(ui.scene().stroke_paths.iter().any(|path| {
+            path.bounds()
+                .is_some_and(|p| p.intersection(b).is_some() && p.x + p.width < hint.bounds.x)
+        }));
+        grid.cancel(&mut ui, name).unwrap();
+    }
+}

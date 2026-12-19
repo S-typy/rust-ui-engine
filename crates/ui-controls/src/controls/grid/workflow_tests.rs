@@ -681,3 +681,69 @@ fn keyboard_header_actions_apply_typed_rules_and_cancel_invalid_drafts() {
     key(&mut ui, Key::Escape, Default::default());
     assert!(ui.grids[&id].workflow.panel.is_none());
 }
+
+#[test]
+fn header_funnels_follow_hover_and_open_state_without_moving_targets() {
+    let (mut ui, id, _) = fixture();
+    let size = Size::new(600., 400.);
+    let targets = ui.grid_frame(id).unwrap().header_filters.clone();
+    assert_eq!(targets.len(), 2);
+    let shown = |ui: &Controls| {
+        let frame = ui.grid_frame(id).unwrap();
+        assert_eq!(targets, frame.header_filters);
+        targets
+            .iter()
+            .map(|(_, b)| frame.scene.stroke_paths.iter().any(|path| path.clip == *b))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&ui), [false, false]);
+    let first = targets[0].1;
+    let header = ui
+        .grid_frame(id)
+        .unwrap()
+        .hits
+        .iter()
+        .find(|h| h.kind == GridHitKind::Header(targets[0].0))
+        .unwrap()
+        .bounds;
+    ui.dispatch(InputEvent::PointerMoved {
+        position: center(header),
+    })
+    .unwrap();
+    ui.update(size).unwrap();
+    assert_eq!(shown(&ui), [true, false]);
+    ui.dispatch(InputEvent::PointerMoved {
+        position: center(targets[1].1),
+    })
+    .unwrap();
+    ui.update(size).unwrap();
+    assert_eq!(shown(&ui), [false, true]);
+    ui.dispatch(InputEvent::PointerLeft).unwrap();
+    ui.update(size).unwrap();
+    assert_eq!(shown(&ui), [false, false]);
+    // The first click also works without a preceding move.
+    click(&mut ui, center(first), Default::default());
+    ui.dispatch(InputEvent::PointerLeft).unwrap();
+    ui.update(size).unwrap();
+    assert_eq!(shown(&ui), [true, false]);
+    key(&mut ui, Key::Escape, Default::default());
+    ui.set_grid_auto_filter(id, "amount", "2..3").unwrap();
+    ui.update(size).unwrap();
+    assert_eq!(shown(&ui), [false, true]);
+    assert!(ui.grids[&id].model.query().sort.is_empty());
+    for theme in [
+        Theme::HighContrastDark,
+        Theme::Configured(
+            crate::ThemeConfig::new(crate::ThemeMode::Light)
+                .with_density(crate::ThemeDensity::Touch),
+        ),
+    ] {
+        ui.set_theme(theme).unwrap();
+        ui.update(size).unwrap();
+        let frame = ui.grid_frame(id).unwrap();
+        assert_eq!(frame.header_filters.len(), 2);
+        for (_, b) in &frame.header_filters {
+            assert!(frame.scene.stroke_paths.iter().any(|p| p.clip == *b));
+        }
+    }
+}

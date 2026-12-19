@@ -47,8 +47,8 @@ masked text, password and text with a button using the standard value display.
 An integer or decimal property with the standard numeric editor uses two
 vertically stacked step arrows at the right of the value. Clicking the upper
 arrow increases the draft by one step and the lower arrow decreases it. The
-number and its optional currency suffix share the row's baseline. A small
-square at the far right opens the property commands. Use it to edit, apply or
+number and its optional currency suffix share the row's baseline. The ellipsis
+button at the far right opens the property commands. Use it to edit, apply or
 cancel and, when the descriptor declares a default, restore that value.
 
 When editing several objects, Enter or **Применить** in this menu writes the
@@ -69,7 +69,12 @@ value for the entire selection. The reset icon restores the declared default.
 Set `Scrollable="True"` in a height-constrained container to keep the toolbar visible
 while the rows scroll. The default intrinsic layout can be hosted inside a form.
 The toolbar switches between collapsible categories and a single alphabetical
-list. Search matches a label, field name or category path without case
+list. The built-in Fluent themes highlight the active mode with the accent color.
+On a two-column row, the selected property name has a tinted background and a
+vertical marker. The value cell keeps its own focus and validation indicators.
+
+The search box reserves space for the magnifying glass to the left of the text.
+Search matches a label, field name or category path without case
 sensitivity. Matching groups expand during search. Clearing the query restores
 their previous expansion. Filtering and sorting reuse the original widgets.
 Rust callers can access the search field and both view selectors via `toolbar_parts`.

@@ -104,7 +104,38 @@ fn render_table_visual_states() {
         let scale = 1.25;
         grid.update(size, scale).unwrap();
         let id = grid.view.find_name("WorkspaceGrid").unwrap();
-        let title = "Рабочая запись 00000";
+        let filter = grid.ui.grid_frame(id).unwrap().header_filters[1].1;
+        grid.ui
+            .dispatch(rust_desktop_ui_core::InputEvent::PointerMoved {
+                position: rust_desktop_ui_core::Point::new(
+                    filter.x + filter.width / 2.,
+                    filter.y + filter.height / 2.,
+                ),
+            })
+            .unwrap();
+        grid.update(size, scale).unwrap();
+        assert!(
+            grid.ui
+                .grid_frame(id)
+                .unwrap()
+                .scene
+                .stroke_paths
+                .iter()
+                .any(|p| p.clip == filter)
+        );
+        let bitmap = gpu.render(grid.ui.scene(), [1700, 1125], scale).unwrap();
+        if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("hover-{variant}.png")),
+                encode_bitmap_png(&bitmap).unwrap(),
+            )
+            .unwrap();
+        }
+        grid.ui
+            .dispatch(rust_desktop_ui_core::InputEvent::PointerLeft)
+            .unwrap();
+        grid.update(size, scale).unwrap();
+        let title = "Рабочая станция";
         let title_run = |form: &crate::form::Form| {
             form.ui
                 .scene()
@@ -595,6 +626,13 @@ fn grid_workspace_demo_modes_recipes_conflict_and_binding_preserve_logical_key()
             .unwrap();
         ui.update(Size::new(1320.0, 820.0)).unwrap();
     }
+    let editor = ui.grid_editor(grid).unwrap();
+    assert_eq!(ui.document(editor).unwrap().text(), "1");
+    // Round-trip a boundary value through the real editor without skewing demo totals.
+    ui.set_text(editor, "9007199254740993").unwrap();
+    assert!(ui.commit_grid_edit(grid).unwrap());
+    ui.update(size).unwrap();
+    ui.begin_grid_edit(grid, i64::MIN, "Quantity").unwrap();
     let editor = ui.grid_editor(grid).unwrap();
     assert_eq!(ui.document(editor).unwrap().text(), "9007199254740993");
     ui.set_text(editor, "9007199254740995").unwrap();

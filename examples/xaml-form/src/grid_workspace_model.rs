@@ -48,6 +48,27 @@ pub(crate) fn register(ui: &mut Controls) -> Result<Sources, String> {
         field
     })
     .collect();
+    let titles = [
+        "Рабочая станция",
+        "Клавиатура",
+        "Монитор 27″",
+        "Док-станция",
+        "Мышь беспроводная",
+        "Кабель USB-C",
+        "Сетевой адаптер",
+        "Набор инструментов",
+        "Гарнитура",
+        "Подставка для ноутбука",
+        "Веб-камера",
+        "Блок питания",
+        "Кронштейн для монитора",
+        "Сетевой фильтр",
+        "Адаптер USB-C",
+        "Внешний накопитель",
+        "Кабель HDMI",
+        "Коммутатор",
+        "Зарядное устройство",
+    ];
     let mut records = Vec::new();
     let mut details = Vec::new();
     let mut payments = Vec::new();
@@ -67,13 +88,9 @@ pub(crate) fn register(ui: &mut Controls) -> Result<Sources, String> {
                 CellValue::Text(if index == 7 {
                     "Заказ, \"Север\"\r\nВторая строка".into()
                 } else {
-                    format!("Рабочая запись {index:05}")
+                    titles[index as usize % titles.len()].into()
                 }),
-                CellValue::Integer(if index == 0 {
-                    9_007_199_254_740_993
-                } else {
-                    index % 100 + 1
-                }),
+                CellValue::Integer(index % 100 + 1),
                 CellValue::Decimal(
                     DecimalValue::new(125_025 + i128::from(index) * 175, 2).map_err(err)?,
                 ),

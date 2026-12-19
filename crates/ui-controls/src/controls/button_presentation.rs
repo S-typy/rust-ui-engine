@@ -1,9 +1,7 @@
 use super::*;
 
-const SPLIT_PRIMARY_HEIGHT: f32 = 40.0;
 const SPLIT_ARROW_HEIGHT: f32 = 20.0;
 const SPLIT_ARROW_WIDTH: f32 = 24.0;
-const SPLIT_CAPTION_ARROW_WIDTH: f32 = 20.0;
 const SPLIT_PADDING: f32 = 4.0;
 
 fn validate_content_measure(
@@ -159,8 +157,8 @@ impl Controls {
     }
 
     /// Measures the two areas installed by `set_split_button_presentation`.
-    /// The caption footer has its own padding and reserves the popup indicator
-    /// width; measuring it as an ordinary Above button can lose a wrapped line.
+    /// With a large icon the lower hit area owns the caption and disclosure.
+    /// Both use the whole column width, including for a two-line caption.
     pub(crate) fn measure_split_button_content(
         &mut self,
         label: &str,
@@ -176,22 +174,20 @@ impl Controls {
         };
         match layout {
             ButtonContentLayout::Above => {
-                let caption_width = if icon.is_some() {
-                    (available_width - SPLIT_CAPTION_ARROW_WIDTH).max(0.0)
-                } else {
-                    available_width
-                };
                 let caption = self.measure_button_content(
                     label,
                     &style,
                     None,
                     ButtonContentLayout::Above,
-                    caption_width,
+                    available_width,
                 )?;
                 Ok(Size::new(
                     available_width,
-                    if icon.is_some() {
-                        SPLIT_PRIMARY_HEIGHT + caption.height.max(SPLIT_ARROW_WIDTH)
+                    if let Some(icon) = icon {
+                        icon.size
+                            + SPLIT_PADDING
+                            + caption.height
+                            + crate::ribbon::LARGE_DISCLOSURE_HEIGHT
                     } else {
                         caption.height + SPLIT_ARROW_HEIGHT
                     },
@@ -274,7 +270,9 @@ impl Controls {
             ));
         }
         let above = layout == ButtonContentLayout::Above;
-        let has_icon = self.controls[&split.primary].button_icon.is_some();
+        let icon = self.controls[&split.primary].button_icon;
+        let has_icon = icon.is_some();
+        let primary_height = icon.map_or(0., |i| i.size + 2. * SPLIT_PADDING);
         self.edit_props(split.container, |props| {
             props.style.kind = LayoutKind::Flex(if above {
                 Axis::Vertical
@@ -290,7 +288,7 @@ impl Controls {
                 Length::Px(0.0)
             };
             props.style.height = if above {
-                Length::Px(if has_icon { SPLIT_PRIMARY_HEIGHT } else { 0.0 })
+                Length::Px(primary_height)
             } else {
                 Length::Percent(1.0)
             };
@@ -316,7 +314,12 @@ impl Controls {
             let control = self.controls.get_mut(&id).unwrap();
             control.split_owner = Some(split.container);
             control.button_chrome = ButtonChrome::Flat;
-            control.button_style.padding = Some(Edges::all(SPLIT_PADDING));
+            let mut padding = Edges::all(SPLIT_PADDING);
+            if above && has_icon && id == split.dropdown {
+                // Primary bottom padding is already the gap below the icon.
+                padding.top = 0.;
+            }
+            control.button_style.padding = Some(padding);
         }
         self.controls
             .get_mut(&split.primary)
@@ -623,6 +626,7 @@ pub(super) struct ContentPresentation {
     pub icon: Option<ButtonIcon>,
     pub layout: ButtonContentLayout,
     pub top_aligned: bool,
+    pub disclosure: Option<bool>,
     pub start_aligned: bool,
     pub icon_theme: Option<Theme>,
 }
@@ -646,6 +650,7 @@ pub(super) fn paint_content(
         icon,
         layout,
         top_aligned,
+        disclosure,
         start_aligned,
         icon_theme,
     } = presentation;
@@ -682,6 +687,36 @@ pub(super) fn paint_content(
             crate::primitives::paint_icon(scene, icon.symbol, icon_bounds, clip, style.foreground);
         }
     }
+    let content = if let Some(expanded) = disclosure {
+        let side = crate::ribbon::LARGE_DISCLOSURE_HEIGHT
+            .min(content.height)
+            .min(content.width);
+        let offset = if plan.caption.is_empty() && icon.is_none() {
+            (content.height - side) * 0.5
+        } else {
+            plan.size.height.min(content.height - side)
+        };
+        let glyph = Rect::new(
+            content.x + (content.width - side) * 0.5,
+            content.y + offset,
+            side,
+            side,
+        );
+        crate::primitives::paint_disclosure(
+            scene,
+            if expanded {
+                IconSymbol::ChevronUp
+            } else {
+                IconSymbol::ChevronDown
+            },
+            glyph,
+            clip,
+            style.foreground,
+        );
+        Rect::new(content.x, content.y, content.width, offset)
+    } else {
+        content
+    };
     if !plan.caption.is_empty() {
         let bounds = if above {
             let offset = if icon.is_some() {

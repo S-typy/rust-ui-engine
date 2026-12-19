@@ -30,7 +30,10 @@ fn band_leaves_span_unused_tiers_and_the_table_frame_surrounds_the_footer() {
             assert_eq!(fill_at(at_x, y), line);
         }
     }
-    assert_eq!(fill_at(x, top + 23.5), g.model.palette.header);
+    for y in [top + 12., top + 23.5, top + 36.] {
+        assert_eq!(fill_at(x, y), ui.theme().grid_band_fill());
+    }
+    assert_eq!(fill_at(x, top + 49.), g.model.palette.header);
     assert_eq!(
         ui.scene()
             .texts

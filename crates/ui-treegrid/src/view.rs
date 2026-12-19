@@ -2,6 +2,15 @@ use rust_desktop_ui_core::{Color, Point, Rect, RuleEdge, Scene, TextAlign, TextR
 
 use crate::{ColumnId, GridError, RowKey, SortDirection, TreeDataSource, TreeGrid, VisibleRow};
 
+/// Transient column feedback. Filter hit areas and title widths stay fixed even
+/// when an idle funnel is hidden. Hosts can keep all funnels visible for touch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GridHeaderState {
+    pub hovered: Option<ColumnId>,
+    pub open_filter: Option<ColumnId>,
+    pub hide_idle_filters: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridPalette {
     pub background: Color,
@@ -157,7 +166,7 @@ impl TreeGridView {
         source: &impl TreeDataSource,
         bounds: Rect,
     ) -> Result<GridFrame, GridError> {
-        let mut frame = Self::paint_content(grid, source, bounds)?;
+        let mut frame = Self::paint_content(grid, source, bounds, GridHeaderState::default())?;
         frame.paint_header_feedback(grid, bounds);
         Ok(frame)
     }
@@ -166,6 +175,7 @@ impl TreeGridView {
         grid: &TreeGrid,
         source: &impl TreeDataSource,
         bounds: Rect,
+        state: GridHeaderState,
     ) -> Result<GridFrame, GridError> {
         if !bounds.is_valid() {
             return Err(GridError::InvalidGeometry("invalid grid bounds"));
@@ -239,7 +249,10 @@ impl TreeGridView {
             frame.scene.fill(clip, grid.palette.header);
             let mut trailing = cell.x + cell.width - 5.;
             let mid = cell.y + cell.height / 2.;
-            if let Some(index) = grid.query().sort.iter().position(|s| s.column == column.id) {
+            let sorted = grid.query().sort.iter().position(|s| s.column == column.id);
+            let highlighted =
+                state.hovered == Some(column.id) || state.open_filter == Some(column.id);
+            if let Some(index) = sorted {
                 let direction = grid.query().sort[index].direction;
                 let sign = if direction == SortDirection::Ascending {
                     1.
@@ -255,7 +268,7 @@ impl TreeGridView {
                         (x + 4., mid + 2. * sign),
                     ],
                     clip,
-                    grid.palette.text,
+                    grid.palette.focus,
                 );
                 trailing -= 16.;
                 if grid.query().sort.len() > 1 {
@@ -279,26 +292,36 @@ impl TreeGridView {
                 trailing -= 22.;
                 let button = Rect::new(trailing, cell.y, 22., cell.height);
                 if let Some(hit) = button.intersection(clip) {
-                    let x = trailing + 11.;
-                    symbol(
-                        &mut frame.scene,
-                        &[
-                            (x - 5.5, mid - 4.5),
-                            (x + 5.5, mid - 4.5),
-                            (x + 1., mid + 0.5),
-                            (x + 1., mid + 5.),
-                            (x - 1.5, mid + 3.5),
-                            (x - 1.5, mid + 0.5),
-                            (x - 5.5, mid - 4.5),
-                        ],
-                        hit,
-                        if active {
-                            grid.palette.focus
-                        } else {
-                            grid.palette.muted
-                        },
-                    );
                     frame.header_filters.push((column.id, hit));
+                    if active || highlighted || !state.hide_idle_filters {
+                        let x = trailing + 11.;
+                        if highlighted && cell.height >= 20. {
+                            frame.scene.rounded_fill(
+                                Rect::new(x - 9., mid - 9., 18., 18.),
+                                hit,
+                                4.,
+                                grid.palette.selection,
+                            );
+                        }
+                        symbol(
+                            &mut frame.scene,
+                            &[
+                                (x - 5.5, mid - 4.5),
+                                (x + 5.5, mid - 4.5),
+                                (x + 1., mid + 0.5),
+                                (x + 1., mid + 5.),
+                                (x - 1.5, mid + 3.5),
+                                (x - 1.5, mid + 0.5),
+                                (x - 5.5, mid - 4.5),
+                            ],
+                            hit,
+                            if active || highlighted {
+                                grid.palette.focus
+                            } else {
+                                grid.palette.muted
+                            },
+                        );
+                    }
                 }
             }
             let title = inset(
@@ -313,7 +336,7 @@ impl TreeGridView {
                     column.title.clone(),
                     grid.config.font_size,
                     grid.palette.text,
-                    400,
+                    if sorted.is_some() { 600 } else { 400 },
                 );
             }
             frame.hits.push(GridHit {

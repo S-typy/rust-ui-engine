@@ -423,7 +423,10 @@ fn column_bands_merge_adjacent_cells_and_group_disclosure_survives_hidden_tree_c
     ui.set_grid_presentation(id, settings).unwrap();
     ui.update(Size::new(600.0, 400.0)).unwrap();
     let mut outer = Scene::default();
-    ui.grids[&id].decorate_outer(ui.grids[&id].bounds.unwrap(), &mut outer);
+    let band = ui.theme().grid_band_fill();
+    ui.grids[&id].decorate_outer(ui.grids[&id].bounds.unwrap(), &mut outer, band);
+    assert_ne!(band, ui.theme().table().header);
+    assert!(outer.rectangles.iter().any(|r| r.color == band));
     assert_eq!(outer.texts.iter().filter(|t| t.text == "Values").count(), 1);
     let mut arrangement = ui.grid_arrangement(id).unwrap();
     arrangement[0].visible = false;

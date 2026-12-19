@@ -350,6 +350,34 @@ impl Controls {
     }
 }
 
+pub(super) fn paint_ribbon(scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
+    let chrome = theme.chrome();
+    let metrics = theme.metrics();
+    let radius = metrics.surface_radius;
+    if theme.uses_fluent_shades() {
+        // Use the reserved margin, keeping the shadow inside the ancestor clip.
+        for (dy, opacity) in [(2., 0.18), (1., 0.28)] {
+            scene.rounded_fill(
+                Rect::new(bounds.x, bounds.y + dy, bounds.width, bounds.height),
+                clip,
+                radius,
+                Color {
+                    a: chrome.shadow.a * opacity,
+                    ..chrome.shadow
+                },
+            );
+        }
+    }
+    ControlFrame {
+        fill: chrome.ribbon_surface,
+        border: chrome.surface_border,
+        width: metrics.border_width,
+        radius,
+        lower: None,
+    }
+    .paint(scene, bounds, clip);
+}
+
 pub(super) fn paint_card(scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
     let chrome = theme.chrome();
     let radius = theme.metrics().surface_radius;

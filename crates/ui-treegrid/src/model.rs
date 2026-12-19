@@ -537,13 +537,23 @@ impl TreeGrid {
         source: &impl TreeDataSource,
         bounds: Rect,
     ) -> Result<GridFrame, GridError> {
+        self.paint_content_with_header(source, bounds, crate::GridHeaderState::default())
+    }
+
+    /// Like [`Self::paint_content`], with transient header feedback supplied by the host.
+    pub fn paint_content_with_header(
+        &mut self,
+        source: &impl TreeDataSource,
+        bounds: Rect,
+        header: crate::GridHeaderState,
+    ) -> Result<GridFrame, GridError> {
         if !bounds.is_valid() {
             return Err(GridError::InvalidGeometry(
                 "grid bounds must be finite and nonnegative",
             ));
         }
         self.set_viewport(Size::new(bounds.width, bounds.height))?;
-        let frame = TreeGridView::paint_content(self, source, bounds)?;
+        let frame = TreeGridView::paint_content(self, source, bounds, header)?;
         let index = self.first_at_offset(self.scroll_y);
         self.viewport_anchor = Some(crate::TreeScrollAnchor {
             key: frame

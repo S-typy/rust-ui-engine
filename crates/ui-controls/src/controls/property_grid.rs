@@ -592,6 +592,7 @@ impl PropertyGrid {
                 ui.controls.get_mut(&row).unwrap().inspector_part = Some(InspectorPart::Row {
                     value_host: (!descriptor.full_width).then_some(host),
                     alternate: properties.len() % 2 != 0,
+                    selected: false,
                     divider_highlighted: false,
                 });
                 let state = aggregate(&baseline);

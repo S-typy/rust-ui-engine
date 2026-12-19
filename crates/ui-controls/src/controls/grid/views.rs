@@ -241,8 +241,9 @@ impl GridState {
     pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame, group: Color) {
         self.painter().decorate_frame(bounds, frame, group);
     }
-    pub(super) fn decorate_outer(&self, bounds: Rect, scene: &mut Scene) {
-        self.painter().decorate_outer(bounds, &self.frame, scene);
+    pub(super) fn decorate_outer(&self, bounds: Rect, scene: &mut Scene, band_fill: Color) {
+        self.painter()
+            .decorate_outer(bounds, &self.frame, scene, band_fill);
     }
     fn painter(&self) -> PresentationPainter<'_> {
         PresentationPainter {
@@ -640,7 +641,7 @@ impl PresentationPainter<'_> {
             }
         }
     }
-    fn decorate_outer(&self, bounds: Rect, frame: &GridFrame, scene: &mut Scene) {
+    fn decorate_outer(&self, bounds: Rect, frame: &GridFrame, scene: &mut Scene, band_fill: Color) {
         let palette = self.model.palette;
         let panel = self.source.presentation.panel_height(bounds);
         if panel > 0.0 {
@@ -674,10 +675,21 @@ impl PresentationPainter<'_> {
                 );
                 scene.rounded_fill(face, chip, 5., palette.background);
                 scene.rounded_stroke(face, chip, 5., 1., palette.line);
+                let show_icon = face.width >= 100. && face.height >= 16.;
+                if show_icon {
+                    crate::primitives::paint_icon(
+                        scene,
+                        IconSymbol::GroupedList,
+                        Rect::new(face.x + 5., face.y + (face.height - 16.) * 0.5, 16., 16.),
+                        chip,
+                        palette.focus,
+                    );
+                }
+                let leading = if show_icon { 25. } else { 6. };
                 let caption = Rect::new(
-                    face.x + 6.,
+                    face.x + leading,
                     face.y + 2.,
-                    (face.width - 28.).max(0.),
+                    (face.width - leading - 22.).max(0.),
                     (face.height - 4.).max(0.),
                 );
                 draw_text(
@@ -719,7 +731,7 @@ impl PresentationPainter<'_> {
             let height = (24. * (1 + options.band_rows.len()) as f32).min(bounds.height - panel);
             let band_area = Rect::new(bounds.x, bands_top, bounds.width, height);
             if !options.bands.is_empty() {
-                scene.fill(band_area, palette.header);
+                scene.fill(band_area, band_fill);
             }
             for (level, band) in std::iter::once(&options.bands)
                 .chain(&options.band_rows)
@@ -762,7 +774,7 @@ impl PresentationPainter<'_> {
                     }
                 }
                 for (rect, end) in fragments {
-                    scene.fill(rect, palette.header);
+                    scene.fill(rect, band_fill);
                     let band_cell = Rect::new(rect.x, rect.y, end - rect.x, band_height);
                     palette.paint_cell_edges(scene, band_cell, rect);
                     let text = Rect::new(
@@ -776,7 +788,7 @@ impl PresentationPainter<'_> {
                         text,
                         rect,
                         band.title.clone(),
-                        palette.muted,
+                        palette.text,
                         600,
                         13.0,
                     );
@@ -1109,7 +1121,7 @@ impl Controls {
         };
         painter.decorate_frame(bounds, &mut frame, self.theme.table().group);
         let mut scene = frame.scene.clone();
-        painter.decorate_outer(bounds, &frame, &mut scene);
+        painter.decorate_outer(bounds, &frame, &mut scene, self.theme.grid_band_fill());
         // Validate the final decorated runs and use their real shaped line
         // height, including emphasized labels, before publishing the model.
         center_scene_text(&mut scene, &mut self.engine)?;

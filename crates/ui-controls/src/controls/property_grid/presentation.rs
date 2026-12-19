@@ -137,9 +137,12 @@ pub(in crate::controls) enum InspectorPart {
     Row {
         value_host: Option<WidgetId>,
         alternate: bool,
+        selected: bool,
         divider_highlighted: bool,
     },
     Name,
+    ViewMode,
+    Search,
     Category {
         owner: WidgetId,
         depth: usize,
@@ -259,6 +262,7 @@ pub(super) fn toolbar(
         (categories, "По категориям", IconSymbol::GroupedList),
         (sorted, "По алфавиту", IconSymbol::FlatList),
     ] {
+        ui.controls.get_mut(&id).unwrap().inspector_part = Some(InspectorPart::ViewMode);
         ui.set_button_icon(id, Some(ButtonIcon::new(glyph)))?;
         ui.set_button_content_layout(id, ButtonContentLayout::IconOnly)?;
         ui.set_button_chrome(id, ButtonChrome::Flat)?;
@@ -277,6 +281,19 @@ pub(super) fn toolbar(
     )?;
     ui.set_max_length(search, Some(256))?;
     ui.set_placeholder(search, "Поиск свойств")?;
+    ui.set_edit_box_style(
+        search,
+        EditBoxStyle {
+            padding: Some(Edges {
+                left: 32.,
+                right: 8.,
+                top: 4.,
+                bottom: 4.,
+            }),
+            ..Default::default()
+        },
+    )?;
+    ui.controls.get_mut(&search).unwrap().inspector_part = Some(InspectorPart::Search);
     Ok((search, categories, sorted))
 }
 
@@ -320,6 +337,15 @@ impl PropertyGrid {
         }
         for (item, weight) in [(self.selection, 400), (index, 600)] {
             if let Some(i) = item {
+                let row = self.properties[i].row;
+                if let Some(InspectorPart::Row { selected, .. }) = ui
+                    .controls
+                    .get_mut(&row)
+                    .and_then(|c| c.inspector_part.as_mut())
+                {
+                    *selected = index == Some(i);
+                    ui.scene_dirty = true;
+                }
                 let id = self.properties[i].name_label;
                 let mut style = ui.text_style(id).unwrap_or_default();
                 style.font_weight = Some(weight);
@@ -537,20 +563,26 @@ impl Controls {
                 if state.focused {
                     shape_border(&mut self.scene, b, clip, 2., 1., self.theme.tokens().focus);
                 }
-                let size = 8_f32.min(b.width).min(b.height);
+                let size = 16_f32.min(b.width).min(b.height);
                 let glyph = Rect::new(
                     b.x + (b.width - size) * 0.5,
                     b.y + (b.height - size) * 0.5,
                     size,
                     size,
                 );
-                shape_border(
+                let color = if !state.enabled {
+                    chrome.disabled_text
+                } else if state.hovered || state.focused {
+                    self.theme.tokens().focus
+                } else {
+                    self.theme.tokens().muted
+                };
+                crate::primitives::paint_icon(
                     &mut self.scene,
+                    IconSymbol::MoreHorizontal,
                     glyph,
                     clip,
-                    0.,
-                    1.25,
-                    self.theme.tokens().text,
+                    color,
                 );
                 return Ok(true);
             }
@@ -558,6 +590,8 @@ impl Controls {
             | InspectorPart::ColorCell { .. }
             | InspectorPart::BooleanCell
             | InspectorPart::Name
+            | InspectorPart::Search
+            | InspectorPart::ViewMode
             | InspectorPart::ReadOnlyText { .. } => {
                 return Ok(false);
             }
@@ -569,6 +603,7 @@ impl Controls {
             InspectorPart::Row {
                 value_host,
                 alternate,
+                selected,
                 divider_highlighted,
             } => {
                 let color = if alternate {
@@ -577,7 +612,29 @@ impl Controls {
                     chrome.card_surface
                 };
                 fill_clipped(&mut self.scene, b, clip, color);
-                if let Some(host) = value_host.and_then(|host| self.runtime.bounds(host))
+                // Keep the value editor's own focus, validation and selection visible.
+                let value_bounds = value_host.and_then(|host| self.runtime.bounds(host));
+                if selected && let Some(host) = value_bounds {
+                    let width = (host.x - b.x).clamp(0., b.width);
+                    if width > 0. && b.height > 4. {
+                        let label = Rect::new(b.x, b.y, width, b.height);
+                        fill_clipped(
+                            &mut self.scene,
+                            label,
+                            clip,
+                            self.theme.selection_fill(false, false),
+                        );
+                        if width >= 6. && b.height >= 14. {
+                            self.scene.rounded_fill(
+                                Rect::new(b.x + 2., b.y + 5., 3., b.height - 10.),
+                                clip,
+                                1.5,
+                                self.theme.tokens().focus,
+                            );
+                        }
+                    }
+                }
+                if let Some(host) = value_bounds
                     && host.x > b.x + 1.
                     && host.x < b.x + b.width
                 {
@@ -605,13 +662,13 @@ impl Controls {
                 };
                 fill_clipped(&mut self.scene, b, clip, background);
                 let x = b.x + 8. + (depth as f32) * 12.;
-                let glyph = Rect::new(x, b.y + (b.height - 12.) / 2., 12., 12.);
+                let glyph = Rect::new(x - 1., b.y + (b.height - 14.) / 2., 14., 14.);
                 let color = if state.enabled {
                     tokens.text
                 } else {
                     chrome.disabled_text
                 };
-                crate::primitives::paint_icon(
+                crate::primitives::paint_disclosure(
                     &mut self.scene,
                     if expanded {
                         IconSymbol::ChevronDown

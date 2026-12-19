@@ -233,18 +233,23 @@ impl RibbonMetrics {
                                 width,
                             )?
                         } else {
-                            let width = if matches!(item.kind, RibbonItemKind::DropDown { .. }) {
-                                (width - 20.0).max(0.0)
-                            } else {
-                                width
-                            };
-                            ui.measure_button_content(
+                            let menu = matches!(item.kind, RibbonItemKind::DropDown { .. });
+                            let above = layout == ButtonContentLayout::Above;
+                            let mut size = ui.measure_button_content(
                                 &label,
                                 &ribbon_button_style(),
                                 icon,
                                 layout,
-                                width,
-                            )?
+                                if menu && !above {
+                                    (width - 20.).max(0.)
+                                } else {
+                                    width
+                                },
+                            )?;
+                            if menu && above {
+                                size.height += LARGE_DISCLOSURE_HEIGHT;
+                            }
+                            size
                         };
                         if layout == ButtonContentLayout::Above {
                             large = large.max(size.height.ceil());
@@ -313,6 +318,7 @@ impl RibbonMetrics {
     }
 }
 
+pub(crate) const LARGE_DISCLOSURE_HEIGHT: f32 = 14.;
 const MAX_COMMAND_WIDTH: f32 = 512.0;
 const QAT_TARGET: f32 = 32.0;
 const SURFACE_PADDING: f32 = 4.0;
@@ -1028,7 +1034,7 @@ impl Ribbon {
             Some(ButtonIcon::new(if self.minimized {
                 crate::IconSymbol::Pin
             } else {
-                crate::IconSymbol::Remove
+                crate::IconSymbol::ChevronUp
             })),
         )?;
         ui.set_button_content_layout(minimize, ButtonContentLayout::IconOnly)?;
@@ -1068,7 +1074,7 @@ impl Ribbon {
                             },
                             LayoutStyle {
                                 width: Length::Px(1.0),
-                                height: Length::Percent(1.0),
+                                height: Length::Px(metrics.groups - 2. * SURFACE_PADDING - 12.),
                                 margin: Edges {
                                     left: 2.5,
                                     right: 2.5,

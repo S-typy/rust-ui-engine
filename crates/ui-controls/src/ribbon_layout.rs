@@ -50,14 +50,10 @@ fn measure_command(
     if layout == ButtonContentLayout::Above {
         let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
         let line = ui.measure_text("Ag", 4096.0, false)?.height;
-        let arrow = if dropdown || split && icon.is_some() {
-            20.0
-        } else {
-            0.0
-        };
         let mut width = 72.0_f32;
         while width < 160.0 {
-            let available = width - 8.0 - arrow;
+            // Large commands stack the disclosure below both caption lines.
+            let available = width - 8.0;
             let text = ui.measure_text(&label, available, true)?;
             if text.height <= line * 2.0 + 0.001 && text.width <= available + 0.001 {
                 break;

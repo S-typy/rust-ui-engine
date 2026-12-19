@@ -475,7 +475,7 @@ fn split_footer_caption_aligns_with_above_buttons_instead_of_centering_its_row()
     let regular_offset = text(&ui, "Save").bounds.y - ui.runtime.bounds(regular).unwrap().y;
     let split_offset = text(&ui, "Export").bounds.y - ui.runtime.bounds(split.container).unwrap().y;
     assert_eq!(regular_offset, 40.0);
-    assert_eq!(split_offset, 44.0);
+    assert_eq!(split_offset, regular_offset);
 }
 
 fn has_shape_color(ui: &Controls, color: Color) -> bool {
