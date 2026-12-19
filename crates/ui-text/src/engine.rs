@@ -743,6 +743,15 @@ impl TextEngine {
             let mut builder =
                 self.layout_context
                     .ranged_builder(&mut self.fonts, &run.text, scale, true);
+            // Set the paragraph default before inline overrides. Measurement, caret
+            // geometry and rendering must resolve the same face on Windows.
+            #[cfg(target_os = "windows")]
+            builder.push_default(StyleProperty::FontFamily(
+                parley::FontFamilyName::Named(std::borrow::Cow::Borrowed(
+                    rust_desktop_ui_core::FontDescriptor::WINDOWS_UI_FAMILY,
+                ))
+                .into(),
+            ));
             builder.push_default(StyleProperty::FontSize(run.font_size));
             builder.push_default(StyleProperty::Brush(0));
             builder.push_default(StyleProperty::FontWeight(FontWeight::new(f32::from(
@@ -999,6 +1008,53 @@ fn scaled_rect(rect: Rect, scale: f32) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_interface_font_matches_explicit_text_and_respects_inline_faces() {
+        use rust_desktop_ui_core::FontDescriptor;
+        let mut engine = TextEngine::new();
+        let mut run = TextRun::new(
+            "Автор ABC",
+            Rect::new(0., 0., 400., 80.),
+            Color::rgb(20, 20, 20),
+            14.,
+        );
+        let mut span = TextSpan {
+            range: 0..run.text.len(),
+            font: Some(FontDescriptor::default()),
+            color: None,
+            weight: None,
+            font_size: None,
+        };
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let regular = engine.prepare(&run, scale).unwrap();
+            let explicit = engine
+                .prepare_styled(&run, std::slice::from_ref(&span), scale)
+                .unwrap();
+            assert!(
+                regular
+                    .font_runs()
+                    .iter()
+                    .all(|face| face.font_name == "Segoe UI")
+            );
+            assert_eq!(regular.width, explicit.width);
+            assert_eq!(regular.height, explicit.height);
+            for (index, _) in run.text.char_indices() {
+                assert_eq!(regular.caret_rect(index), explicit.caret_rect(index));
+            }
+        }
+        span.range.start = "Автор ".len();
+        span.font.as_mut().unwrap().family = "Arial".into();
+        let mixed = engine.prepare_styled(&run, &[span], 1.25).unwrap();
+        assert_eq!(mixed.font_runs().first().unwrap().font_name, "Segoe UI");
+        assert_eq!(mixed.font_runs().last().unwrap().font_name, "Arial");
+        run.weight = 600;
+        assert_eq!(
+            engine.prepare(&run, 1.).unwrap().font_runs()[0].font_name,
+            "Segoe UI Semibold"
+        );
+    }
 
     #[test]
     fn fractional_raster_translation_follows_screen_coordinates() {

@@ -1,8 +1,8 @@
 //! Retained hosts for the shared virtual TreeGrid model.
 use super::*;
 use rust_desktop_ui_treegrid::{
-    ChildrenLoad, ColumnId, GridColumn, GridConfig, GridFrame, GridPalette, GridQuery, RequestId,
-    RowKey, SelectionModifiers, TreeDataSource, TreeGrid, TreeMoveTarget,
+    ChildrenLoad, ColumnId, GridColumn, GridConfig, GridFrame, GridQuery, RequestId, RowKey,
+    SelectionModifiers, TreeDataSource, TreeGrid, TreeMoveTarget,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -684,18 +684,7 @@ impl Controls {
                         .map_err(tree_error)?;
                 }
             }
-            state.model.palette = GridPalette {
-                background: chrome.card_surface,
-                alternate_row: self.theme.grid_alternate_row(),
-                header: chrome.control_hover,
-                text: theme.text,
-                muted: theme.muted,
-                line: self.theme.grid_line(),
-                selection: theme.selected,
-                selection_text: theme.text,
-                focus: theme.focus,
-                error: theme.error,
-            };
+            self.theme.apply_table(&mut state.model)?;
             let candidate = state
                 .model
                 .paint(&state.source, viewport)

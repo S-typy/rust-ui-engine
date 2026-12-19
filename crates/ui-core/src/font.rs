@@ -22,7 +22,7 @@ pub struct FontDescriptor {
 impl Default for FontDescriptor {
     fn default() -> Self {
         Self {
-            family: "Segoe UI".into(),
+            family: Self::WINDOWS_UI_FAMILY.into(),
             size: 14.0,
             weight: 400,
             width: 100.0,
@@ -31,6 +31,9 @@ impl Default for FontDescriptor {
     }
 }
 impl FontDescriptor {
+    /// Windows interface face used for unstyled text and editor defaults.
+    pub const WINDOWS_UI_FAMILY: &'static str = "Segoe UI";
+
     pub fn is_valid(&self) -> bool {
         !self.family.trim().is_empty()
             && self.family.len() <= 256

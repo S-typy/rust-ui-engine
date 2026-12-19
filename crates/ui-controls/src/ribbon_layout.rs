@@ -42,7 +42,11 @@ fn measure_command(
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let icon = presentation_icon(appearance.and_then(|appearance| appearance.icon), layout);
+    let icon = presentation_icon(
+        ui.theme().metrics(),
+        appearance.and_then(|appearance| appearance.icon),
+        layout,
+    );
     if layout == ButtonContentLayout::Above {
         let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
         let line = ui.measure_text("Ag", 4096.0, false)?.height;

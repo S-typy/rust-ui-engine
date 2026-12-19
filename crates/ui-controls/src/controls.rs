@@ -3701,23 +3701,30 @@ impl Controls {
                 if embedded {
                     style.border_width = 0.0;
                     style.corner_radius = 2.0;
+                    // The button already has an inset inside the editor. A second
+                    // full text padding would shrink a narrow glyph to a dot.
+                    if control.button_icon.is_some() && control.button_style.padding.is_none() {
+                        style.padding = Edges::all(1.);
+                    }
                     // The shared editor chrome identifies the session; the
                     // focused button still needs its own keyboard focus cue.
                     if !state.hovered && !state.pressed && !state.checked {
                         style.background.a = 0.0;
                     }
                     let divider = self.theme.chrome().divider;
-                    fill_clipped(
-                        &mut self.scene,
-                        Rect::new(
-                            bounds.x,
-                            bounds.y + 7.0_f32.min(bounds.height * 0.5),
-                            1.0_f32.min(bounds.width),
-                            (bounds.height - 14.0).max(0.0),
-                        ),
-                        clip,
-                        divider,
+                    let strip = Rect::new(
+                        bounds.x,
+                        bounds.y + 7.0_f32.min(bounds.height * 0.5),
+                        1.0_f32.min(bounds.width),
+                        (bounds.height - 14.0).max(0.0),
                     );
+                    if let Some(strip) = strip.intersection(clip) {
+                        self.scene.fill_rect(
+                            strip,
+                            divider,
+                            Some(rust_desktop_ui_core::RuleEdge::Left),
+                        );
+                    }
                 }
                 if color_cell {
                     // The color cell draws the keyboard focus cue around its disclosure glyph.
@@ -5027,8 +5034,10 @@ fn append_clipped(target: &mut Scene, source: &Scene, clip: Rect) {
     for command in source.commands() {
         match *command {
             rust_desktop_ui_core::DrawCommand::Rectangle(index) => {
-                if let Some(rect) = source.rectangles.get(index) {
-                    fill_clipped(target, rect.bounds, clip, rect.color);
+                if let Some(rect) = source.rectangles.get(index)
+                    && let Some(bounds) = rect.bounds.intersection(clip)
+                {
+                    target.fill_rect(bounds, rect.color, source.rule_edge(index));
                 }
             }
             rust_desktop_ui_core::DrawCommand::Text(index) => {

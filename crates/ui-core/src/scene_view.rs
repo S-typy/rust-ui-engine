@@ -60,7 +60,7 @@ impl Scene {
                         return Err("Invalid scene rectangle color");
                     }
                     if let Some(bounds) = translate(item.bounds)?.intersection(clip) {
-                        view.fill(bounds, item.color);
+                        view.fill_rect(bounds, item.color, source.rule_edge(index));
                     }
                 }
                 DrawCommand::RoundedRectangle(index) => {
@@ -206,6 +206,31 @@ impl Scene {
 mod tests {
     use super::*;
     use crate::{Color, TextRun};
+
+    #[test]
+    fn pixel_rules_keep_their_edges_after_reindexing_and_clipping() {
+        use crate::RuleEdge;
+        let b = Rect::new(0., 0., 40., 1.);
+        let ink = Color::rgb(90, 90, 90);
+        let mut source = Scene::default();
+        source.fill(Rect::new(200., 20., 4., 4.), ink);
+        source.fill_rect(b, ink, Some(RuleEdge::Bottom));
+        let mut target = Scene::default();
+        target.fill(b, ink);
+        target
+            .append_view(&source, Point::new(2., 2.), Rect::new(0., 0., 10., 4.))
+            .unwrap();
+        target.append(&source);
+        assert_eq!(target.rectangles[1].bounds, Rect::new(2., 2., 8., 1.));
+        assert_eq!(target.rule_edge(0), None);
+        assert_eq!(target.rule_edge(1), Some(RuleEdge::Bottom));
+        assert_eq!(target.rule_edge(2), None);
+        assert_eq!(target.rule_edge(3), Some(RuleEdge::Bottom));
+        target.clear();
+        target.fill(b, ink);
+        target.fill(b, ink);
+        assert_eq!(target.rule_edge(1), None);
+    }
 
     #[test]
     fn inline_ranges_survive_append_transform_and_clear() {

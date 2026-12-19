@@ -36,6 +36,38 @@ fn type_number(ui: &mut Controls, id: WidgetId, digit: u8) {
 }
 
 #[test]
+fn grid_spin_stacks_steps_beside_the_calculator_and_keeps_a_text_budget() {
+    let (mut ui, parts) = setup();
+    ui.configure_grid_spin(parts.container).unwrap();
+    for width in [180., 56., 120.] {
+        ui.edit_props(parts.container, |p| p.style.width = Length::Px(width))
+            .unwrap();
+        frame(&mut ui);
+        frame(&mut ui);
+        let editor = ui.runtime.bounds(parts.editor).unwrap();
+        let [down, up, calculator] =
+            [0, 1, 2].map(|i| ui.runtime.bounds(parts.buttons[i]).unwrap());
+        assert!(editor.width >= 23.99);
+        assert_eq!(up.x, down.x);
+        assert!(up.y + up.height <= down.y + 0.01);
+        assert!(editor.x + editor.width <= up.x + 0.01);
+        assert!(down.x + down.width <= calculator.x + 0.01);
+        assert!(calculator.height > up.height);
+    }
+    ui.open_numeric_calculator(parts.container).unwrap();
+    assert!(ui.numeric_calculator_is_open(parts.container));
+    let settings = NumericEditSettings::default();
+    assert_eq!(
+        settings.parse("abc").unwrap_err(),
+        "Введите число в выбранном формате."
+    );
+    assert_eq!(
+        settings.parse("12\u{a0}34").unwrap_err(),
+        "Неверная группировка цифр."
+    );
+}
+
+#[test]
 fn inplace_spin_keeps_currency_out_of_the_document_and_owns_its_step_buttons() {
     let (mut ui, parts) = setup();
     ui.configure_inplace_spin(parts.container, Some("₽"))

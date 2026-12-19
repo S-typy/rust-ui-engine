@@ -154,14 +154,13 @@ fn parse_display(text: &str, culture: UiCulture) -> Result<Option<DecimalValue>,
     let fraction = pieces.next();
     if pieces.next().is_some()
         || integer.is_empty()
+        || integer.chars().any(|c| c != group && !c.is_ascii_digit())
         || fraction.is_some_and(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()))
     {
         return Err("Введите число в выбранном формате.".into());
     }
     let groups: Vec<_> = integer.split(group).collect();
-    if groups
-        .iter()
-        .any(|g| g.is_empty() || !g.bytes().all(|c| c.is_ascii_digit()))
+    if groups.iter().any(|g| g.is_empty())
         || (groups.len() > 1 && (groups[0].len() > 3 || groups[1..].iter().any(|g| g.len() != 3)))
     {
         return Err("Неверная группировка цифр.".into());

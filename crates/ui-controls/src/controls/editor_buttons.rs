@@ -217,18 +217,28 @@ impl Controls {
             let props = &self.runtime.tree().node(owner).unwrap().props;
             let available =
                 (bounds.width - props.style.padding.left - props.style.padding.right).max(0.0);
-            let widths = composite
-                .parts
-                .buttons
-                .iter()
-                .filter_map(|id| self.rich.button_settings.get(id))
-                .filter(|s| s.visible)
-                .map(|s| s.width);
-            let desired: f32 = if self.numeric.inplace_suffix(owner).is_some() {
-                widths.fold(0.0, f32::max)
-            } else {
-                widths.sum()
-            };
+            // Stacked spin buttons share a column. The calculator, if visible,
+            // needs its own full-height column beside the arrows.
+            let stacked = self.numeric.stacked_steps(owner);
+            let mut steps = 0.0_f32;
+            let mut other = 0.0;
+            for id in &composite.parts.buttons {
+                let settings = self.rich.button_settings[id];
+                if !settings.visible {
+                    continue;
+                }
+                if stacked
+                    && matches!(
+                        self.rich.actions.get(id),
+                        Some(selection::RichAction::Step { .. })
+                    )
+                {
+                    steps = steps.max(settings.width);
+                } else {
+                    other += settings.width;
+                }
+            }
+            let desired = steps + other;
             let budget = (available - available.min(24.0)).max(0.0);
             let scale = if desired > 0.0 {
                 (budget / desired).min(1.0)

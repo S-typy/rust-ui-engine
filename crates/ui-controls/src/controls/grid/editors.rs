@@ -790,6 +790,31 @@ impl Controls {
                 |(_, _, editor)| GridRecipe::Custom(editor.clone()),
             );
         grid.validate_selection(Some(key))?;
+        // Anchor an in-place text editor to the already shaped cell, including
+        // indentation and wrapping. The host still covers the full hit target.
+        let text_style = if matches!(recipe, GridRecipe::BuiltIn(DataFormEditorFactory::Text(_)))
+            && grid.source.presentation.view == GridViewMode::Table
+        {
+            let mut padding = Edges {
+                left: 8.,
+                top: 3.,
+                right: 5.,
+                bottom: 3.,
+            };
+            if let Some(cell) = grid.frame.cell_bounds(row_key(key), column)
+                && let Some(run) = grid.frame.scene.texts.iter().find(|r| r.clip == cell)
+            {
+                padding.left = (run.bounds.x - cell.x).clamp(0., cell.width.min(16384.));
+                padding.top = (run.bounds.y - cell.y).clamp(0., cell.height.min(16384.));
+            }
+            Some(EditBoxStyle {
+                padding: Some(padding),
+                corner_radius: Some(0.),
+                ..Default::default()
+            })
+        } else {
+            None
+        };
         if let GridRecipe::BuiltIn(recipe) = &recipe {
             let text = super::super::data_form::checked_format(recipe, &schema, &expected)?;
             self.measure_text(&text, 4096.0, false)?;
@@ -826,6 +851,20 @@ impl Controls {
         {
             self.remove(host)?;
             return Err(error("Grid editor must return widgets inside its host"));
+        }
+        if matches!(
+            recipe,
+            GridRecipe::BuiltIn(DataFormEditorFactory::Numeric(_))
+        ) && let Err(e) = self.configure_grid_spin(owner)
+        {
+            self.remove(host)?;
+            return Err(e);
+        }
+        if let Some(style) = text_style
+            && let Err(e) = self.set_edit_box_style(editor, style)
+        {
+            self.remove(host)?;
+            return Err(e);
         }
         self.edit_props(owner, |p| {
             p.style.width = Length::Percent(1.0);

@@ -1,4 +1,5 @@
 use super::*;
+use rust_desktop_ui_core::RuleEdge;
 
 #[derive(Clone, Copy)]
 pub(in crate::controls) enum ValueMark {
@@ -524,11 +525,13 @@ impl Controls {
             return Ok(false);
         };
         let chrome = self.theme.chrome();
-        let line = chrome.divider;
+        let line = self.theme.table().inspector_line;
         match part {
             InspectorPart::Commands => {
                 let state = self.button_visual_state(id).unwrap_or_default();
-                if state.hovered || state.pressed {
+                if state.pressed {
+                    fill_clipped(&mut self.scene, b, clip, chrome.control_pressed);
+                } else if state.hovered {
                     fill_clipped(&mut self.scene, b, clip, chrome.control_hover);
                 }
                 if state.focused {
@@ -579,26 +582,26 @@ impl Controls {
                     && host.x < b.x + b.width
                 {
                     let width = if divider_highlighted { 2. } else { 1. };
-                    fill_clipped(
-                        &mut self.scene,
-                        Rect::new(host.x - width, b.y, width, b.height),
-                        clip,
+                    let divider = Rect::new(host.x - width, b.y, width, b.height);
+                    if let Some(strip) = divider.intersection(clip) {
                         if divider_highlighted {
-                            self.theme.tokens().focus
+                            self.scene.fill(strip, self.theme.tokens().focus);
                         } else {
-                            line
-                        },
-                    );
+                            self.scene.fill_rect(strip, line, Some(RuleEdge::Right));
+                        }
+                    }
                 }
             }
             InspectorPart::Category { owner, depth } => {
                 let state = self.button_visual_state(id).unwrap_or_default();
                 let expanded = self.expander_expanded(owner) == Some(true);
                 let tokens = self.theme.tokens();
-                let background = if state.hovered {
+                let background = if state.pressed {
+                    chrome.control_pressed
+                } else if state.hovered {
                     chrome.control_hover
                 } else {
-                    tokens.canvas
+                    self.theme.table().group
                 };
                 fill_clipped(&mut self.scene, b, clip, background);
                 let x = b.x + 8. + (depth as f32) * 12.;
@@ -626,7 +629,7 @@ impl Controls {
                     color,
                     13.,
                 );
-                run.weight = if depth == 0 { 550 } else { 450 };
+                run.weight = if depth == 0 { 600 } else { 400 };
                 let h = self
                     .engine
                     .prepare(&run, 1.)
@@ -643,12 +646,10 @@ impl Controls {
                 }
             }
         }
-        fill_clipped(
-            &mut self.scene,
-            Rect::new(b.x, b.y + b.height - 1., b.width, 1.),
-            clip,
-            line,
-        );
+        let bottom = Rect::new(b.x, b.y + b.height - 1., b.width, 1.);
+        if let Some(strip) = bottom.intersection(clip) {
+            self.scene.fill_rect(strip, line, Some(RuleEdge::Bottom));
+        }
         Ok(true)
     }
 }

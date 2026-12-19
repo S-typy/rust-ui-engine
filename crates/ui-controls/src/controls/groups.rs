@@ -908,7 +908,16 @@ impl Controls {
                     (bounds.height - 2.0).max(0.0),
                 ),
             };
-            fill_clipped(&mut self.scene, divider, clip, chrome.divider);
+            if let Some(strip) = divider.intersection(clip) {
+                use rust_desktop_ui_core::RuleEdge;
+                let edge = match settings.expand_direction {
+                    ExpandDirection::Down => RuleEdge::Bottom,
+                    ExpandDirection::Up => RuleEdge::Top,
+                    ExpandDirection::Right => RuleEdge::Right,
+                    ExpandDirection::Left => RuleEdge::Left,
+                };
+                self.scene.fill_rect(strip, chrome.divider, Some(edge));
+            }
         }
         let custom_header = self.button_content(id).is_some();
         if !custom_header {

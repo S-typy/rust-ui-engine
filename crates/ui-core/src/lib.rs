@@ -112,6 +112,16 @@ pub struct SolidRect {
     pub color: Color,
 }
 
+/// Edge of a logical strip that owns its single device-pixel separator.
+/// The strip still supplies the bounds for clipping and document output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleEdge {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
 /// A uniformly rounded fill or inset stroke with a rectangular ancestor clip,
 /// in logical pixels. The clip never changes the original corner geometry and
 /// does not provide a rounded clip for descendants.
@@ -176,6 +186,7 @@ pub struct Scene {
     pub fill_paths: Vec<FillPath>,
     pub texts: Vec<TextRun>,
     pub images: Vec<ImagePrimitive>,
+    rule_edges: std::collections::BTreeMap<usize, RuleEdge>,
     text_spans: std::collections::BTreeMap<usize, Vec<TextSpan>>,
     commands: Vec<DrawCommand>,
 }
@@ -284,11 +295,24 @@ impl Scene {
     }
 
     pub fn fill(&mut self, bounds: Rect, color: Color) {
+        self.fill_rect(bounds, color, None);
+    }
+
+    /// Paint a solid rectangle or a single-pixel rule inside its visible bounds.
+    /// Pass the already clipped strip, normally one logical pixel wide or tall.
+    pub fn fill_rect(&mut self, bounds: Rect, color: Color, edge: Option<RuleEdge>) {
         if bounds.is_valid() && bounds.width > 0.0 && bounds.height > 0.0 {
+            if let Some(edge) = edge {
+                self.rule_edges.insert(self.rectangles.len(), edge);
+            }
             self.commands
                 .push(DrawCommand::Rectangle(self.rectangles.len()));
             self.rectangles.push(SolidRect { bounds, color });
         }
+    }
+
+    pub fn rule_edge(&self, index: usize) -> Option<RuleEdge> {
+        self.rule_edges.get(&index).copied()
     }
 
     /// Add a text command, preserving its order relative to backgrounds/overlays.
@@ -328,6 +352,7 @@ impl Scene {
     /// Clear all typed arrays and their painter order together.
     pub fn clear(&mut self) {
         self.rectangles.clear();
+        self.rule_edges.clear();
         self.rounded_rectangles.clear();
         self.ellipses.clear();
         self.stroke_paths.clear();
@@ -348,6 +373,12 @@ impl Scene {
         let texts = self.texts.len();
         let images = self.images.len();
         self.rectangles.extend_from_slice(&other.rectangles);
+        self.rule_edges.extend(
+            other
+                .rule_edges
+                .iter()
+                .map(|(index, edge)| (rectangles + index, *edge)),
+        );
         self.rounded_rectangles
             .extend_from_slice(&other.rounded_rectangles);
         self.stroke_paths.extend_from_slice(&other.stroke_paths);

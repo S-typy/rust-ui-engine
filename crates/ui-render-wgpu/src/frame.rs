@@ -1,5 +1,42 @@
 //! Shared painter-ordered frame resources for native surfaces and bitmap output.
 use crate::*;
+use rust_desktop_ui_core::RuleEdge;
+
+// Match the top/left raster convention of adjacent fills. A shared boundary
+// through a pixel centre belongs to the next cell, even at fractional DPI.
+fn device_rule(rect: Rect, edge: RuleEdge) -> Rect {
+    let first_pixel = |p: f32| (p - 0.5).ceil();
+    let left = first_pixel(rect.x);
+    let top = first_pixel(rect.y);
+    let right = first_pixel(rect.x + rect.width);
+    let bottom = first_pixel(rect.y + rect.height);
+    let width = right - left;
+    let height = bottom - top;
+    match edge {
+        RuleEdge::Top => Rect::new(left, top, width, height.min(1.)),
+        RuleEdge::Bottom => Rect::new(left, bottom - height.min(1.), width, height.min(1.)),
+        RuleEdge::Left => Rect::new(left, top, width.min(1.), height),
+        RuleEdge::Right => Rect::new(right - width.min(1.), top, width.min(1.), height),
+    }
+}
+
+#[test]
+fn rule_snaps_inside_the_fill_including_at_half_pixels() {
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let strip = Rect::new(12. * scale, 12. * scale, scale, scale);
+        let end = (13.0_f32 * scale - 0.5).ceil();
+        for edge in [RuleEdge::Bottom, RuleEdge::Right] {
+            let r = device_rule(strip, edge);
+            assert_eq!(r.x + r.width, end);
+            assert_eq!(r.y + r.height, end);
+            assert_eq!(r.width.min(r.height), 1.);
+        }
+        assert_eq!(device_rule(strip, RuleEdge::Top).y, 12. * scale);
+        assert_eq!(device_rule(strip, RuleEdge::Left).x, 12. * scale);
+    }
+    let clipped = Rect::new(10.1, 0., 0.2, 4.);
+    assert_eq!(device_rule(clipped, RuleEdge::Right).width, 0.);
+}
 
 pub(crate) struct FrameRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -85,12 +122,17 @@ impl FrameRenderer {
         let mut instances: Vec<RectInstance> = scene
             .rectangles
             .iter()
-            .map(|r| {
+            .enumerate()
+            .map(|(index, r)| {
                 // Clamp before the shader's pixel-to-NDC arithmetic. Finite,
                 // off-screen f32 coordinates can otherwise overflow there.
                 let bounds = physical_rect(r.bounds, scale_factor)
                     .and_then(|bounds| bounds.intersection(viewport))
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                let bounds = match scene.rule_edge(index) {
+                    Some(edge) => device_rule(bounds, edge),
+                    None => bounds,
+                };
                 RectInstance {
                     position_size: [bounds.x, bounds.y, bounds.width, bounds.height],
                     rgba: linear_rgba(r.color),

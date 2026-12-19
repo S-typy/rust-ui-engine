@@ -210,6 +210,7 @@ impl RibbonMetrics {
                     for (index, item) in group.items.iter().enumerate() {
                         let layout = profile.sizes[index].layout();
                         let icon = presentation_icon(
+                            ui.theme().metrics(),
                             appearances
                                 .get(&item.command)
                                 .and_then(|appearance| appearance.icon),
@@ -263,6 +264,7 @@ impl RibbonMetrics {
                 .collect::<Vec<_>>()
                 .join(" ");
             let icon = presentation_icon(
+                ui.theme().metrics(),
                 appearances
                     .get(command)
                     .and_then(|appearance| appearance.icon),
@@ -322,13 +324,17 @@ fn ribbon_button_style() -> ButtonStyle {
     }
 }
 
-fn presentation_icon(icon: Option<ButtonIcon>, layout: ButtonContentLayout) -> Option<ButtonIcon> {
+fn presentation_icon(
+    metrics: crate::ControlMetrics,
+    icon: Option<ButtonIcon>,
+    layout: ButtonContentLayout,
+) -> Option<ButtonIcon> {
     icon.map(|icon| ButtonIcon {
         symbol: icon.symbol,
         size: if layout == ButtonContentLayout::Above {
-            32.0
+            metrics.large_icon
         } else {
-            16.0
+            metrics.small_icon
         },
         spacing: if layout == ButtonContentLayout::Above {
             4.0
@@ -1268,7 +1274,11 @@ impl Ribbon {
         ui.set_button_content_layout(id, layout)?;
         ui.set_button_icon(
             id,
-            presentation_icon(appearance.and_then(|appearance| appearance.icon), layout),
+            presentation_icon(
+                ui.theme().metrics(),
+                appearance.and_then(|appearance| appearance.icon),
+                layout,
+            ),
         )?;
         ui.set_tooltip(
             id,

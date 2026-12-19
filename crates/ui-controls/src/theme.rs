@@ -1,4 +1,4 @@
-use rust_desktop_ui_core::Color;
+use rust_desktop_ui_core::{Color, Edges};
 
 mod config;
 pub use config::*;
@@ -34,6 +34,18 @@ pub struct ThemeTokens {
     pub spacing: f32,
 }
 
+/// Geometry shared by control templates, independent of hover and focus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControlMetrics {
+    pub button_padding: Edges,
+    pub editor_padding: Edges,
+    pub control_radius: f32,
+    pub surface_radius: f32,
+    pub border_width: f32,
+    pub small_icon: f32,
+    pub large_icon: f32,
+}
+
 /// Semantic surface and interaction colors. These distinguish command chrome,
 /// ordinary controls, editable content and floating menus without changing
 /// their layout or command behavior.
@@ -64,6 +76,29 @@ pub struct ChromeTokens {
 }
 
 impl Theme {
+    /// Defaults in logical pixels. Explicit style values take precedence.
+    pub fn metrics(self) -> ControlMetrics {
+        let fluent = self.is_fluent();
+        let compact = self.is_compact();
+        let touch = self.density() == ThemeDensity::Touch;
+        let vertical = if compact { 3. } else { 5. };
+        let padding = |horizontal| Edges {
+            left: horizontal,
+            right: horizontal,
+            top: vertical,
+            bottom: vertical,
+        };
+        ControlMetrics {
+            button_padding: padding(8.),
+            editor_padding: padding(if fluent && !compact { 12. } else { 8. }),
+            control_radius: if fluent { 4. } else { 0. },
+            surface_radius: if fluent { 8. } else { 0. },
+            border_width: if self.is_high_contrast() { 2. } else { 1. },
+            small_icon: if touch { 20. } else { 16. },
+            large_icon: if touch { 36. } else { 32. },
+        }
+    }
+
     /// Resolve independent surface and interaction roles. Legacy themes retain
     /// the original token colors; Fluent themes distinguish cards, editors,
     /// ordinary controls and floating menus.

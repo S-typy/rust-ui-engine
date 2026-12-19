@@ -1,7 +1,7 @@
 //! Application-owned records and commands for table/card presentation.
 use crate::view::MountedView;
 use rust_desktop_ui_controls::{
-    BindingContext, Controls, DataSourceHandle, DataValue, GridViewMode,
+    BindingContext, Controls, DataSourceHandle, DataValue, GridBand, GridViewMode,
 };
 use rust_desktop_ui_core::WidgetId;
 use rust_desktop_ui_data::{
@@ -248,6 +248,7 @@ pub(crate) fn register(ui: &mut Controls) -> Result<Sources, String> {
         ("Payments", "Платежи"),
         ("Notes", "Примечания к позиции"),
         ("Table", "Таблица"),
+        ("Detailed", "Подробная таблица"),
         ("Cards", "Карточки"),
         ("Group", "Группировка"),
         ("SortGroups", "Порядок групп"),
@@ -492,24 +493,54 @@ impl State {
                 ui.allow_grid_external_move(child, true).map_err(err)?;
                 Ok("Открыты позиции. Для перестановки отсортируйте по Position и тяните строку с Alt.".into())
             }
-            "Table" | "Cards" | "Group" => {
+            "Table" | "Detailed" | "Cards" | "Group" => {
                 let mut settings = ui
                     .grid_presentation(self.grid)
                     .ok_or("Grid removed")?
                     .clone();
                 match command {
-                    "Table" => settings.view = GridViewMode::Table,
+                    "Table" | "Detailed" => {
+                        settings.view = GridViewMode::Table;
+                        let detailed = command == "Detailed";
+                        settings.stacked_fields.clear();
+                        settings.merge_fields.clear();
+                        settings.band_rows.clear();
+                        if detailed {
+                            settings
+                                .stacked_fields
+                                .push(("Price".into(), "Quantity".into()));
+                            settings.merge_fields.push("Category".into());
+                            settings.band_rows.push(vec![
+                                GridBand {
+                                    title: "Показатели".into(),
+                                    fields: vec!["Quantity".into(), "Price".into()],
+                                },
+                                GridBand {
+                                    title: "Результат".into(),
+                                    fields: vec!["LineTotal".into()],
+                                },
+                            ]);
+                        }
+                        if detailed && settings.group_fields == ["Category"] {
+                            settings.group_fields.push("Active".into());
+                        } else if !detailed && settings.group_fields == ["Category", "Active"] {
+                            settings.group_fields.pop();
+                        }
+                    }
                     "Cards" => settings.view = GridViewMode::Cards,
                     _ => {
                         if settings.group_fields.is_empty() {
-                            settings.group_fields = vec!["Category".into(), "Active".into()]
+                            settings.group_fields.push("Category".into());
+                            if !settings.stacked_fields.is_empty() {
+                                settings.group_fields.push("Active".into());
+                            }
                         } else {
                             settings.group_fields.clear()
                         }
                     }
                 }
                 ui.set_grid_presentation(self.grid, settings).map_err(err)?;
-                Ok("Представление изменено; ключ выбранной записи сохранён.".into())
+                Ok("Представление изменено".into())
             }
             "SortGroups" | "Footer" => {
                 let mut settings = ui

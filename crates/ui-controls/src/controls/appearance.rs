@@ -212,15 +212,22 @@ impl Controls {
 
 pub(super) fn paint_card(scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
     let chrome = theme.chrome();
-    let radius = if theme.is_fluent() { 8.0 } else { 0.0 };
+    let radius = theme.metrics().surface_radius;
     editor_fill(scene, bounds, clip, radius, chrome.card_surface);
-    shape_border(scene, bounds, clip, radius, 1.0, chrome.surface_border);
+    shape_border(
+        scene,
+        bounds,
+        clip,
+        radius,
+        theme.metrics().border_width,
+        chrome.surface_border,
+    );
 }
 
 pub(super) fn paint_flyout(scene: &mut Scene, bounds: Rect, viewport: Rect, theme: Theme) {
     let chrome = theme.chrome();
-    let radius = if theme.is_fluent() { 8.0 } else { 0.0 };
-    if theme.is_fluent() {
+    let radius = theme.metrics().surface_radius;
+    if theme.is_fluent() && chrome.shadow.a > 0. {
         for (spread, offset, opacity) in [(4.0, 3.0, 0.25), (2.0, 2.0, 0.35), (1.0, 1.0, 0.4)] {
             scene.rounded_fill(
                 Rect::new(
@@ -239,5 +246,12 @@ pub(super) fn paint_flyout(scene: &mut Scene, bounds: Rect, viewport: Rect, them
         }
     }
     editor_fill(scene, bounds, viewport, radius, chrome.flyout_surface);
-    shape_border(scene, bounds, viewport, radius, 1.0, chrome.flyout_border);
+    shape_border(
+        scene,
+        bounds,
+        viewport,
+        radius,
+        theme.metrics().border_width,
+        chrome.flyout_border,
+    );
 }

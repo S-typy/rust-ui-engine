@@ -732,12 +732,14 @@ impl Controls {
                     tokens.canvas
                 },
             );
-            fill_clipped(
-                &mut self.scene,
-                Rect::new(bounds.x, bounds.y, bounds.width, 1.0),
-                clip,
-                chrome.divider,
-            );
+            if let Some(strip) = Rect::new(bounds.x, bounds.y, bounds.width, 1.).intersection(clip)
+            {
+                self.scene.fill_rect(
+                    strip,
+                    chrome.divider,
+                    Some(rust_desktop_ui_core::RuleEdge::Top),
+                );
+            }
             return Ok(true);
         }
         let accent = if self.is_enabled(id) {

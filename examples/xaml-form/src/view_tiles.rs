@@ -194,9 +194,13 @@ mod tests {
                         .any(|n| n.id == widget && n.role == rust_desktop_ui_controls::Role::Label)
                     {
                         let label = ui.runtime.bounds(widget).unwrap();
-                        assert_eq!(
-                            area.intersection(label),
-                            Some(label),
+                        // Compare edges directly. Subtracting fractional origins from
+                        // the intersection can change a contained width by one ULP.
+                        assert!(
+                            label.x >= area.x
+                                && label.y >= area.y
+                                && label.x + label.width <= area.x + area.width
+                                && label.y + label.height <= area.y + area.height,
                             "template caption clipped: {label:?}, row {area:?}"
                         );
                         labels += 1;

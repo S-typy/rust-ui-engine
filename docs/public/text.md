@@ -6,6 +6,11 @@ and wraps text using system fonts, including bidi ordering and fallback; Swash
 0.2.10 rasterizes glyph outlines and supported color glyphs. The renderer uploads
 these bitmaps to a GPU atlas. Text is not represented by rectangle placeholders.
 
+On Windows, unstyled runs request Segoe UI through
+`FontDescriptor::WINDOWS_UI_FAMILY`. Layout, caret positioning and GPU text
+use the same paragraph default. A font on an inline span takes precedence
+within that span. System fallback remains available for missing glyphs.
+
 ## Preparing glyphs
 
 ```rust

@@ -544,12 +544,15 @@ impl Controls {
                 fill,
             );
         }
-        fill_clipped(
-            &mut self.scene,
-            Rect::new(bounds.x, bounds.y + bounds.height - 1.0, bounds.width, 1.0),
-            clip,
-            chrome.divider,
-        );
+        if let Some(strip) =
+            Rect::new(bounds.x, bounds.y + bounds.height - 1., bounds.width, 1.).intersection(clip)
+        {
+            self.scene.fill_rect(
+                strip,
+                chrome.divider,
+                Some(rust_desktop_ui_core::RuleEdge::Bottom),
+            );
+        }
         if selected {
             let inset = 16.0_f32.min(bounds.width / 3.0);
             editor_fill(

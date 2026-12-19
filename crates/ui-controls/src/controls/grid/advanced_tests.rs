@@ -91,10 +91,13 @@ fn table_rules_follow_stacked_fields_through_bands_headers_filters_and_selection
                 .color
         };
         assert_eq!(at(x, cell.y - 0.5), theme.tokens().focus);
-        assert_eq!(at(x, cell.y + cell.height - 0.5), theme.grid_line());
+        assert_eq!(
+            at(x, cell.y + cell.height - 0.5),
+            theme.table().selected_line
+        );
         assert_eq!(
             at(cell.x + cell.width - 0.5, cell.y + 4.),
-            theme.grid_line()
+            theme.table().selected_line
         );
         assert_eq!(at(x, cell.y + 3.), theme.tokens().selected);
         let filter_height = grid.filter_height(grid.bounds.unwrap());

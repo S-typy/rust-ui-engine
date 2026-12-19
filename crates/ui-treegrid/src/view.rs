@@ -1,4 +1,4 @@
-use rust_desktop_ui_core::{Color, Point, Rect, Scene, TextAlign, TextRun};
+use rust_desktop_ui_core::{Color, Point, Rect, RuleEdge, Scene, TextAlign, TextRun};
 
 use crate::{ColumnId, GridError, RowKey, SortDirection, TreeDataSource, TreeGrid, VisibleRow};
 
@@ -36,17 +36,15 @@ impl Default for GridPalette {
 impl GridPalette {
     /// Paint the bottom rule and the visible trailing edge, including a frozen-column seam.
     pub fn paint_cell_edges(self, scene: &mut Scene, cell: Rect, clip: Rect) {
-        line(
-            scene,
-            Rect::new(
-                (cell.x + cell.width).min(clip.x + clip.width) - 1.,
-                cell.y,
-                1.,
-                cell.height,
-            ),
-            clip,
-            self.line,
+        let trailing = Rect::new(
+            (cell.x + cell.width).min(clip.x + clip.width) - 1.,
+            cell.y,
+            1.,
+            cell.height,
         );
+        if let Some(strip) = trailing.intersection(clip) {
+            scene.fill_rect(strip, self.line, Some(RuleEdge::Right));
+        }
         bottom_rule(scene, cell, clip, self.line);
     }
 }
@@ -271,7 +269,7 @@ impl TreeGridView {
                         rank,
                         11.,
                         grid.palette.muted,
-                        500,
+                        400,
                     );
                 }
             }
@@ -315,7 +313,7 @@ impl TreeGridView {
                     column.title.clone(),
                     grid.config.font_size,
                     grid.palette.text,
-                    500,
+                    400,
                 );
             }
             frame.hits.push(GridHit {
@@ -332,7 +330,7 @@ impl TreeGridView {
             grid.palette.paint_cell_edges(&mut frame.scene, cell, clip);
         }
         if grid.pinned_width > 0.0 && grid.pinned_width < f64::from(bounds.width) {
-            frame.scene.fill(
+            frame.scene.fill_rect(
                 Rect::new(
                     bounds.x + grid.pinned_width as f32 - 1.0,
                     bounds.y,
@@ -340,6 +338,7 @@ impl TreeGridView {
                     bounds.height,
                 ),
                 grid.palette.line,
+                Some(RuleEdge::Right),
             );
         }
         Ok(frame)
@@ -443,6 +442,10 @@ fn paint_row(
         return;
     };
     let selected = grid.selected.contains(&key);
+    let mut row_palette = grid.palette;
+    if selected && let Some(line) = grid.selection_line {
+        row_palette.line = line;
+    }
     frame.scene.fill(
         row_clip,
         if selected {
@@ -456,7 +459,7 @@ fn paint_row(
     let (position_in_set, set_size) = grid.sibling_position(source, key).unwrap_or((0, 0));
     // Cover any space left after fields reach their maximum widths. Merged
     // cells and focus borders are painted over this shared rule.
-    bottom_rule(&mut frame.scene, bounds, row_clip, grid.palette.line);
+    bottom_rule(&mut frame.scene, bounds, row_clip, row_palette.line);
     let mut semantics = GridSemanticRow {
         key,
         index: row.index,
@@ -556,7 +559,7 @@ fn paint_row(
             },
             400,
         );
-        grid.palette.paint_cell_edges(&mut frame.scene, cell, clip);
+        row_palette.paint_cell_edges(&mut frame.scene, cell, clip);
         if grid.focused == Some(key) && grid.focused_column == Some(column.id) {
             let color = if editor.is_some_and(|edit| edit.error.is_some()) {
                 grid.palette.error
@@ -629,12 +632,10 @@ fn symbol(scene: &mut Scene, vertices: &[(f32, f32)], clip: Rect, color: Color) 
 }
 
 fn bottom_rule(scene: &mut Scene, rect: Rect, clip: Rect, color: Color) {
-    line(
-        scene,
-        Rect::new(rect.x, rect.y + rect.height - 1., rect.width, 1.),
-        clip,
-        color,
-    );
+    let strip = Rect::new(rect.x, rect.y + rect.height - 1., rect.width, 1.);
+    if let Some(bounds) = strip.intersection(clip) {
+        scene.fill_rect(bounds, color, Some(RuleEdge::Bottom));
+    }
 }
 
 fn border(scene: &mut Scene, rect: Rect, clip: Rect, color: Color) {

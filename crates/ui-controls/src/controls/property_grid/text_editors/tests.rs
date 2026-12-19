@@ -256,7 +256,9 @@ fn narrow_token_cell_shows_complete_chips_and_restores_search_space_on_activatio
         ui.scene()
             .texts
             .iter()
-            .any(|run| run.text == "Печать" && run.clip.width >= run.bounds.width - 0.5)
+            .any(|run| run.text == "Печать" && run.clip.width >= run.bounds.width - 0.5),
+        "label clipped: {:?}, chip={full_chip:?}, tray={rest:?}, cell={cell:?}",
+        ui.scene().texts.iter().find(|r| r.text == "Печать")
     );
     inspector.begin_edit(&mut ui, "subject").unwrap();
     ui.update(size).unwrap();

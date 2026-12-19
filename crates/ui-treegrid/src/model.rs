@@ -152,6 +152,8 @@ enum ColumnDrag {
 /// the selected range once, preserving stable keys across sorting/collapse.
 pub struct TreeGrid {
     pub palette: GridPalette,
+    /// Optional rule color on selected rows. Defaults to the palette's normal rule.
+    pub selection_line: Option<rust_desktop_ui_core::Color>,
     /// Flat tables omit the hierarchy gutter; hierarchical geometry is the default.
     pub flat_presentation: bool,
     pub(crate) lanes: usize,
@@ -256,6 +258,7 @@ impl TreeGrid {
         let focused_column = Some(tree_column);
         let mut grid = Self {
             palette: GridPalette::default(),
+            selection_line: None,
             flat_presentation: false,
             lanes: 1,
             row_sizes: None,
@@ -313,6 +316,16 @@ impl TreeGrid {
     }
     pub fn config(&self) -> GridConfig {
         self.config
+    }
+    /// Change cell typography without rebuilding selection, expansion or the active edit.
+    pub fn set_font_size(&mut self, font_size: f32) -> Result<(), GridError> {
+        let next = GridConfig {
+            font_size,
+            ..self.config
+        };
+        next.validate()?;
+        self.config = next;
+        Ok(())
     }
     pub fn row_count(&self) -> usize {
         self.index.count

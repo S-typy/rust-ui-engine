@@ -229,22 +229,12 @@ impl ButtonStyle {
         let state = state.normalized();
         let tokens = theme.tokens();
         let colors = theme.chrome();
+        let metrics = theme.metrics();
         let mut result = ResolvedButtonStyle {
             font_size: self.font_size.unwrap_or(tokens.font_size),
-            padding: self.padding.unwrap_or(Edges {
-                left: 8.0,
-                right: 8.0,
-                top: 5.0,
-                bottom: 5.0,
-            }),
-            corner_radius: self
-                .corner_radius
-                .unwrap_or(if theme.is_fluent() { 4.0 } else { 0.0 }),
-            border_width: self.border_width.unwrap_or(if theme.is_high_contrast() {
-                2.0
-            } else {
-                1.0
-            }),
+            padding: self.padding.unwrap_or(metrics.button_padding),
+            corner_radius: self.corner_radius.unwrap_or(metrics.control_radius),
+            border_width: self.border_width.unwrap_or(metrics.border_width),
             background: colors.control_fill,
             foreground: tokens.text,
             border: colors.control_border,

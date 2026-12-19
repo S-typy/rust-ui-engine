@@ -1,5 +1,6 @@
 //! Retained flat grid: a virtual TreeGrid view over a typed, snapshot data source.
 use super::*;
+use rust_desktop_ui_core::RuleEdge;
 use rust_desktop_ui_data::{
     CellValue, DataChange, DataQuery, DataSource, DataTable, SortDescriptor,
 };
@@ -1728,18 +1729,7 @@ impl Controls {
             let Some(bounds) = bounds else {
                 continue;
             };
-            grid.model.palette = GridPalette {
-                background: chrome.card_surface,
-                alternate_row: self.theme.grid_alternate_row(),
-                header: chrome.control_hover,
-                text: theme.text,
-                muted: theme.muted,
-                line: self.theme.grid_line(),
-                selection: theme.selected,
-                selection_text: theme.text,
-                focus: theme.focus,
-                error: theme.error,
-            };
+            self.theme.apply_table(&mut grid.model)?;
             if let Some(session) = &grid.session {
                 let text = match &self.controls[&grid.editor].kind {
                     Kind::TextBox(doc) => doc.text().to_owned(),
@@ -1775,7 +1765,7 @@ impl Controls {
                     .paint_content(&grid.source, body)
                     .map_err(error)?;
             }
-            grid.decorate_frame(view_bounds, &mut frame);
+            grid.decorate_frame(view_bounds, &mut frame, self.theme.table().group);
             views::center_scene_text(&mut frame.scene, &mut self.engine)?;
             grid.frame = frame;
             for row in &mut grid.frame.semantics.rows {
@@ -1841,13 +1831,25 @@ impl Controls {
             if grid.source.presentation.view == GridViewMode::Table {
                 let w = bounds.width.min(1.);
                 let h = bounds.height.min(1.);
-                for edge in [
-                    Rect::new(bounds.x, bounds.y, bounds.width, h),
-                    Rect::new(bounds.x, bounds.y + bounds.height - h, bounds.width, h),
-                    Rect::new(bounds.x, bounds.y, w, bounds.height),
-                    Rect::new(bounds.x + bounds.width - w, bounds.y, w, bounds.height),
+                for (edge, strip) in [
+                    (
+                        RuleEdge::Top,
+                        Rect::new(bounds.x, bounds.y, bounds.width, h),
+                    ),
+                    (
+                        RuleEdge::Bottom,
+                        Rect::new(bounds.x, bounds.y + bounds.height - h, bounds.width, h),
+                    ),
+                    (
+                        RuleEdge::Left,
+                        Rect::new(bounds.x, bounds.y, w, bounds.height),
+                    ),
+                    (
+                        RuleEdge::Right,
+                        Rect::new(bounds.x + bounds.width - w, bounds.y, w, bounds.height),
+                    ),
                 ] {
-                    scene.fill(edge, grid.model.palette.line);
+                    scene.fill_rect(strip, grid.model.palette.line, Some(edge));
                 }
             }
             if let Some(visible) = self

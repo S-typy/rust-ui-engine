@@ -238,8 +238,8 @@ impl GridState {
             .max(0.0),
         )
     }
-    pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame) {
-        self.painter().decorate_frame(bounds, frame);
+    pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame, group: Color) {
+        self.painter().decorate_frame(bounds, frame, group);
     }
     pub(super) fn decorate_outer(&self, bounds: Rect, scene: &mut Scene) {
         self.painter().decorate_outer(bounds, &self.frame, scene);
@@ -262,7 +262,7 @@ struct PresentationPainter<'a> {
     editor_height: f32,
 }
 impl PresentationPainter<'_> {
-    pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame) {
+    pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame, group: Color) {
         let options = &self.source.presentation;
         let palette = self.model.palette;
         if options.view == GridViewMode::Cards {
@@ -327,7 +327,7 @@ impl PresentationPainter<'_> {
                         text,
                         palette.text,
                         400,
-                        14.0,
+                        self.model.config().font_size,
                     );
                     if visible.width > 0.0 && visible.height > 0.0 {
                         frame.hits.push(GridHit {
@@ -540,7 +540,7 @@ impl PresentationPainter<'_> {
                     .bounds
                     .intersection(bounds)
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-                frame.scene.fill(rect, palette.header);
+                frame.scene.fill(rect, group);
                 if options.view == GridViewMode::Table {
                     palette.paint_cell_edges(&mut frame.scene, row_rect, rect);
                 }
@@ -608,7 +608,7 @@ impl PresentationPainter<'_> {
                             synthetic.label[..end].into(),
                             palette.text,
                             600,
-                            14.,
+                            self.model.config().font_size,
                         );
                     }
                     if let Some(clip) = totals.intersection(rect) {
@@ -626,7 +626,7 @@ impl PresentationPainter<'_> {
                         synthetic.label.clone(),
                         palette.text,
                         600,
-                        14.,
+                        self.model.config().font_size,
                     );
                 }
                 for (index, cell) in row.cells.iter_mut().enumerate() {
@@ -686,7 +686,7 @@ impl PresentationPainter<'_> {
                     caption,
                     label.to_owned(),
                     palette.text,
-                    500,
+                    400,
                     13.,
                 );
                 let x = face.x + face.width - 12.;
@@ -777,15 +777,22 @@ impl PresentationPainter<'_> {
                         rect,
                         band.title.clone(),
                         palette.muted,
-                        500,
+                        600,
                         13.0,
                     );
                 }
             }
             if !options.bands.is_empty() && height > 0. {
                 let rule = height.min(1.);
-                for y in [bands_top, bands_top + height - rule] {
-                    scene.fill(Rect::new(bounds.x, y, bounds.width, rule), palette.line);
+                for (y, edge) in [
+                    (bands_top, RuleEdge::Top),
+                    (bands_top + height - rule, RuleEdge::Bottom),
+                ] {
+                    scene.fill_rect(
+                        Rect::new(bounds.x, y, bounds.width, rule),
+                        palette.line,
+                        Some(edge),
+                    );
                 }
             }
         }
@@ -801,9 +808,10 @@ impl PresentationPainter<'_> {
             );
             scene.fill(rect, palette.header);
             if options.view == GridViewMode::Table {
-                scene.fill(
+                scene.fill_rect(
                     Rect::new(rect.x, rect.y, rect.width, 1_f32.min(rect.height)),
                     palette.line,
+                    Some(RuleEdge::Top),
                 );
             }
             let line = height / lines as f32;
@@ -1089,6 +1097,7 @@ impl Controls {
         grid.validate_arrangement(&arrangement)?;
         source.reload_with_query(query.clone())?;
         let mut model = grid.make_model(&mut source, &arrangement)?;
+        self.theme.apply_table(&mut model)?;
         let bounds = grid.bounds.unwrap_or(Rect::new(0.0, 0.0, 480.0, 320.0));
         let mut frame = model.paint(&source, bounds).map_err(error)?;
         let painter = PresentationPainter {
@@ -1098,7 +1107,7 @@ impl Controls {
             cell_templates: &grid.cell_templates,
             editor_height: grid.editor_height,
         };
-        painter.decorate_frame(bounds, &mut frame);
+        painter.decorate_frame(bounds, &mut frame, self.theme.table().group);
         let mut scene = frame.scene.clone();
         painter.decorate_outer(bounds, &frame, &mut scene);
         // Validate the final decorated runs and use their real shaped line

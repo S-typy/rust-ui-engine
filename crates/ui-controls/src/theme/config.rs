@@ -320,7 +320,83 @@ impl ThemeConfig {
     }
 }
 
+/// Surfaces and rules for tabular data, including the property inspector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableTokens {
+    pub header: Color,
+    pub group: Color,
+    pub line: Color,
+    pub selected_line: Color,
+    pub inspector_line: Color,
+}
+
 impl Theme {
+    /// Resolve table roles without replacing explicit palette or high-contrast colors.
+    pub fn table(self) -> TableTokens {
+        if self
+            .configuration()
+            .is_some_and(|c| c.palette.is_some() || c.mode.is_high_contrast())
+        {
+            let line = self.tokens().border;
+            let header = self.chrome().control_hover;
+            TableTokens {
+                header,
+                group: header,
+                line,
+                selected_line: line,
+                inspector_line: line,
+            }
+        } else if self.is_dark() {
+            TableTokens {
+                header: Color::rgb(47, 49, 52),
+                group: Color::rgb(43, 53, 63),
+                line: if self == Theme::Dark {
+                    Color::rgb(125, 132, 139)
+                } else {
+                    Color::rgb(102, 109, 116)
+                },
+                selected_line: Color::rgb(114, 146, 166),
+                inspector_line: Color::rgb(83, 88, 94),
+            }
+        } else {
+            TableTokens {
+                header: Color::rgb(246, 248, 250),
+                group: Color::rgb(241, 246, 251),
+                line: if matches!(self, Theme::Light | Theme::Compact) {
+                    Color::rgb(160, 166, 172)
+                } else {
+                    Color::rgb(168, 174, 180)
+                },
+                selected_line: Color::rgb(127, 150, 166),
+                inspector_line: Color::rgb(194, 198, 202),
+            }
+        }
+    }
+
+    pub(crate) fn apply_table(
+        self,
+        grid: &mut rust_desktop_ui_treegrid::TreeGrid,
+    ) -> Result<(), ControlError> {
+        let tokens = self.tokens();
+        let table = self.table();
+        grid.set_font_size(tokens.font_size)
+            .map_err(|e| ControlError::Invalid(e.to_string()))?;
+        grid.palette = rust_desktop_ui_treegrid::GridPalette {
+            background: self.chrome().card_surface,
+            alternate_row: self.grid_alternate_row(),
+            header: table.header,
+            text: tokens.text,
+            muted: tokens.muted,
+            line: table.line,
+            selection: tokens.selected,
+            selection_text: tokens.text,
+            focus: tokens.focus,
+            error: tokens.error,
+        };
+        grid.selection_line = Some(table.selected_line);
+        Ok(())
+    }
+
     pub(crate) fn inspector_alternate_row(self) -> Color {
         if self
             .configuration()
@@ -344,16 +420,7 @@ impl Theme {
 
     /// Opaque rule between table cells. Explicit palettes supply their own border color.
     pub fn grid_line(self) -> Color {
-        if self
-            .configuration()
-            .is_some_and(|c| c.palette.is_some() || c.mode.is_high_contrast())
-        {
-            self.tokens().border
-        } else if self.is_dark() {
-            Color::rgb(125, 125, 125)
-        } else {
-            Color::rgb(150, 150, 150)
-        }
+        self.table().line
     }
 }
 
@@ -441,16 +508,22 @@ mod tests {
                 theme.chrome().card_surface,
                 tokens.canvas,
                 theme.chrome().control_hover,
-                tokens.selected,
+                theme.table().header,
+                theme.table().group,
+                theme.grid_alternate_row(),
             ] {
                 assert!(
                     contrast(line, surface) >= 2.,
                     "insufficient grid contrast in {theme:?}"
                 );
             }
+            assert!(contrast(theme.table().selected_line, tokens.selected) >= 2.);
+            assert!(contrast(tokens.text, theme.table().group) >= 4.5);
         }
         for theme in [Theme::HighContrastLight, Theme::HighContrastDark] {
             assert_eq!(theme.grid_line(), theme.tokens().border);
+            assert_eq!(theme.table().selected_line, theme.tokens().border);
+            assert_eq!(theme.table().inspector_line, theme.tokens().border);
         }
         let config = ThemeConfig::new(ThemeMode::Light);
         let palette = ThemePalette {
@@ -486,6 +559,31 @@ mod tests {
                 assert_eq!(theme.is_dark(), mode.is_dark());
                 assert_eq!(theme.is_high_contrast(), mode.is_high_contrast());
                 assert_eq!(theme.density(), density);
+                let metrics = theme.metrics();
+                assert_eq!(
+                    metrics.button_padding.top,
+                    if density == ThemeDensity::Compact {
+                        3.
+                    } else {
+                        5.
+                    }
+                );
+                assert_eq!(
+                    metrics.small_icon,
+                    if density == ThemeDensity::Touch {
+                        20.
+                    } else {
+                        16.
+                    }
+                );
+                assert_eq!(
+                    metrics.large_icon,
+                    if density == ThemeDensity::Touch {
+                        36.
+                    } else {
+                        32.
+                    }
+                );
                 let tokens = theme.tokens();
                 assert!(contrast(theme.on_accent(), tokens.focus) >= 4.5);
                 for checked in [false, true] {
@@ -498,6 +596,8 @@ mod tests {
                             ..Default::default()
                         };
                         let style = ButtonStyle::default().resolve(theme, state, false);
+                        assert_eq!(style.padding, metrics.button_padding);
+                        assert_eq!(style.corner_radius, metrics.control_radius);
                         assert!(
                             contrast(style.foreground, style.background)
                                 >= if mode.is_high_contrast() { 7.0 } else { 4.5 }
@@ -528,6 +628,8 @@ mod tests {
                     EditBoxVisualState::Disabled,
                 ] {
                     let style = EditBoxStyle::default().resolve(theme, state);
+                    assert_eq!(style.padding, metrics.editor_padding);
+                    assert_eq!(style.corner_radius, metrics.control_radius);
                     if state != EditBoxVisualState::Disabled || mode.is_high_contrast() {
                         assert!(contrast(style.foreground, style.background) >= 4.5);
                     }

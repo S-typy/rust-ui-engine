@@ -515,12 +515,15 @@ impl Controls {
                 let existing = self.combos.entries[&owner].tokens.get(&item.key).copied();
                 // Include the label's 8px paint inset on both sides, content
                 // padding (8), icon (12), gap (4), and pixel-rounding reserve.
-                let width = (self.measure_text(&item.text, 4096.0, false)?.width.ceil() + 42.0)
-                    .clamp(48.0, 196.0);
+                let measured = self.measure_text(&item.text, 4096.0, false)?;
+                let width = (measured.width.ceil() + 42.0).clamp(48.0, 196.0);
                 if let Some(id) = existing {
                     let root = self.button_content(id).unwrap();
                     let label = self.runtime.tree().children(root).unwrap()[0];
                     self.set_label(label, &item.text)?;
+                    self.edit_props(label, |p| {
+                        p.style.height = Length::Px(measured.height.ceil())
+                    })?;
                     self.set_automation_name(id, format!("Удалить: {}", item.text))?;
                     self.edit_props(id, |p| p.style.width = Length::Px(width))?;
                 } else {
@@ -542,7 +545,11 @@ impl Controls {
                             kind: LayoutKind::Flex(Axis::Horizontal),
                             width: Length::Percent(1.0),
                             height: Length::Percent(1.0),
-                            padding: Edges::all(4.0),
+                            padding: Edges {
+                                left: 4.,
+                                right: 4.,
+                                ..Default::default()
+                            },
                             gap: 4.0,
                             ..Default::default()
                         },
@@ -553,7 +560,7 @@ impl Controls {
                         LayoutStyle {
                             width: Length::Px(0.0),
                             flex_grow: 1.0,
-                            height: Length::Px(self.theme.tokens().font_size * 1.25),
+                            height: Length::Px(measured.height.ceil()),
                             vertical_alignment: Some(rust_desktop_ui_core::Align::Center),
                             ..Default::default()
                         },

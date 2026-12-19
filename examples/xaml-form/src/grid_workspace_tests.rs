@@ -3,6 +3,175 @@ use rust_desktop_ui_controls::Theme;
 use rust_desktop_ui_core::Size;
 use rust_desktop_ui_data::CellValue;
 
+/// Render the compiled forms to textures without a window or system input.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_table_visual_states() {
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_platform_winit::DesktopApp;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::Theme as WindowTheme;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    for (mode, variant) in [(WindowTheme::Light, "light"), (WindowTheme::Dark, "dark")] {
+        let mut definition = crate::generated_grid_workspace::window_definition();
+        definition.theme = mode;
+        let mut grid =
+            crate::form::Form::new_with_model(definition, false, Some(demo::model().unwrap()))
+                .unwrap();
+        let mut properties = crate::generated_property_editors::window_definition();
+        properties.theme = mode;
+        let mut inspector = crate::form::Form::new(properties, false).unwrap();
+        for (form, name, size, sample_x) in [
+            (&mut grid, "grid", Size::new(1360., 900.), 572.),
+            (&mut inspector, "inspector", Size::new(660., 525.), 230.),
+        ] {
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                form.update(size, scale).unwrap();
+                form.update(size, scale).unwrap();
+                let bitmap = gpu
+                    .render(
+                        form.ui.scene(),
+                        [
+                            (size.width * scale).round() as u32,
+                            (size.height * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                let table = form.ui.theme().table();
+                let color = if name == "inspector" {
+                    table.inspector_line
+                } else {
+                    table.line
+                };
+                let rgb = [color.r, color.g, color.b].map(|v| (v * 255.).round() as u8);
+                let x = (sample_x * scale).round() as u32;
+                let mut rules = 0;
+                let mut previous = false;
+                for y in 0..bitmap.height() {
+                    let offset = ((y * bitmap.width() + x) * 4) as usize;
+                    let matches = bitmap.pixels()[offset..offset + 3]
+                        .iter()
+                        .zip(rgb)
+                        .all(|(value, expected)| value.abs_diff(expected) <= 1);
+                    assert!(
+                        !matches || !previous,
+                        "double rule in {name} {variant} at {scale}x, y={y}"
+                    );
+                    rules += usize::from(matches);
+                    previous = matches;
+                }
+                eprintln!("{name} {variant} {scale}x: {rules} single pixels");
+                assert_eq!(
+                    rules,
+                    if name == "inspector" { 13 } else { 23 },
+                    "missing rules in {name} {variant} at {scale}x"
+                );
+                // Sample across a blank strip of a row, below the text baseline.
+                let y = ((if name == "grid" { 267. } else { 106. }) * scale).round() as u32;
+                let mut vertical = 0;
+                let mut previous = false;
+                for x in 0..bitmap.width() {
+                    let offset = ((y * bitmap.width() + x) * 4) as usize;
+                    let matches = bitmap.pixels()[offset..offset + 3]
+                        .iter()
+                        .zip(rgb)
+                        .all(|(value, expected)| value.abs_diff(expected) <= 1);
+                    assert!(
+                        !matches || !previous,
+                        "double vertical rule in {name} {variant} at {scale}x, x={x}"
+                    );
+                    vertical += usize::from(matches);
+                    previous = matches;
+                }
+                assert!(
+                    vertical >= if name == "grid" { 9 } else { 1 },
+                    "only {vertical} vertical rules in {name} {variant} at {scale}x"
+                );
+                if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let file = format!("{name}-{variant}-{}.png", (scale * 100.) as u32);
+                    std::fs::write(
+                        std::path::Path::new(&dir).join(file),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let size = Size::new(1360., 900.);
+        let scale = 1.25;
+        grid.update(size, scale).unwrap();
+        let id = grid.view.find_name("WorkspaceGrid").unwrap();
+        let title = "Рабочая запись 00000";
+        let title_run = |form: &crate::form::Form| {
+            form.ui
+                .scene()
+                .texts
+                .iter()
+                .rev()
+                .find(|r| r.text == title)
+                .unwrap()
+                .clone()
+        };
+        let before = title_run(&grid);
+        grid.ui.begin_grid_edit(id, i64::MIN, "Title").unwrap();
+        grid.update(size, scale).unwrap();
+        let editor = grid.ui.grid_editor(id).unwrap();
+        grid.ui
+            .set_editor_selection(editor, 0, "Рабочая".len())
+            .unwrap();
+        grid.update(size, scale).unwrap();
+        let after = title_run(&grid);
+        assert_eq!(before.font_size, after.font_size);
+        assert!(
+            (before.bounds.x - after.bounds.x).abs() < 0.5
+                && (before.bounds.y - after.bounds.y).abs() < 0.5,
+            "title moved: {:?} -> {:?}",
+            before.bounds,
+            after.bounds
+        );
+        assert_eq!(grid.ui.document(editor).unwrap().selected_text(), "Рабочая");
+        assert!(
+            grid.ui
+                .scene()
+                .rectangles
+                .iter()
+                .any(|r| r.color == grid.ui.theme().tokens().selected
+                    && r.bounds.intersection(after.clip).is_some()
+                    && r.bounds.width < after.clip.width)
+        );
+        let bitmap = gpu.render(grid.ui.scene(), [1700, 1125], scale).unwrap();
+        if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("edit-{variant}.png")),
+                encode_bitmap_png(&bitmap).unwrap(),
+            )
+            .unwrap();
+        }
+        grid.ui.cancel_grid_edit(id).unwrap();
+        grid.update(size, scale).unwrap();
+        assert_eq!(title_run(&grid).bounds, before.bounds);
+        grid.ui.begin_grid_edit(id, i64::MIN, "Quantity").unwrap();
+        let quantity = grid.ui.grid_editor(id).unwrap();
+        grid.ui.set_text(quantity, "abc").unwrap();
+        assert!(!grid.ui.commit_grid_edit(id).unwrap());
+        grid.update(size, scale).unwrap();
+        assert_eq!(grid.ui.document(quantity).unwrap().text(), "abc");
+        assert!(grid.ui.grid_error(id).is_some());
+        let bitmap = gpu.render(grid.ui.scene(), [1700, 1125], scale).unwrap();
+        if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("invalid-{variant}.png")),
+                encode_bitmap_png(&bitmap).unwrap(),
+            )
+            .unwrap();
+        }
+        grid.ui.cancel_grid_edit(id).unwrap();
+    }
+}
+
 #[test]
 fn workspace_table_exposes_the_data_and_switches_views_from_its_menu() {
     use rust_desktop_ui_controls::{GridViewMode, Role};
@@ -23,6 +192,19 @@ fn workspace_table_exposes_the_data_and_switches_views_from_its_menu() {
     assert!(bounds.height > size.height * 0.7);
     let first = RowKey(i64::MIN as u64);
     let frame = form.ui.grid_frame(grid).unwrap();
+    assert!(
+        frame
+            .semantics
+            .rows
+            .iter()
+            .filter(|r| r.bounds.height >= 31.)
+            .count()
+            >= 16
+    );
+    let quantity = frame.cell_bounds(first, ColumnId(3)).unwrap();
+    let price = frame.cell_bounds(first, ColumnId(4)).unwrap();
+    assert_eq!(quantity.y, price.y);
+    assert!(quantity.x < price.x);
     assert!(
         frame
             .scene
@@ -62,7 +244,7 @@ fn workspace_table_exposes_the_data_and_switches_views_from_its_menu() {
         .rev()
         .find(|r| r.bounds.contains(seam.x, seam.y))
         .unwrap();
-    assert_eq!(line.color, form.ui.theme().grid_line());
+    assert_eq!(line.color, form.ui.theme().table().selected_line);
     let click = |form: &mut crate::form::Form, r: Rect| {
         let position = Point::new(r.x + r.width / 2., r.y + r.height / 2.);
         for event in [
@@ -82,6 +264,7 @@ fn workspace_table_exposes_the_data_and_switches_views_from_its_menu() {
         }
     };
     for (label, mode) in [
+        ("Подробная таблица", GridViewMode::Table),
         ("Карточки", GridViewMode::Cards),
         ("Таблица", GridViewMode::Table),
     ] {
@@ -96,6 +279,21 @@ fn workspace_table_exposes_the_data_and_switches_views_from_its_menu() {
             .unwrap();
         click(&mut form, item.bounds);
         assert_eq!(form.ui.grid_presentation(grid).unwrap().view, mode);
+        assert_eq!(form.ui.grid_selected_key(grid), Some(i64::MIN));
+        if mode == GridViewMode::Table {
+            form.update(Size::new(1360., 900.), 1.).unwrap();
+            let frame = form.ui.grid_frame(grid).unwrap();
+            let quantity = frame.cell_bounds(first, ColumnId(3)).unwrap();
+            let price = frame.cell_bounds(first, ColumnId(4)).unwrap();
+            let stacked = label == "Подробная таблица";
+            assert_eq!(price.y > quantity.y, stacked);
+            assert_eq!(price.x == quantity.x, stacked);
+            assert_eq!(
+                form.ui.grid_presentation(grid).unwrap().band_rows.len(),
+                usize::from(stacked)
+            );
+            form.update(size, 1.).unwrap();
+        }
     }
 }
 
@@ -469,9 +667,16 @@ fn compiled_record_form_commands_share_the_draft_and_the_detail_source() {
         .unwrap();
     let size = Size::new(1320., 900.);
     let tabs = view.find_name("WorkspaceOperationTabs").unwrap();
+    ui.update(size).unwrap();
     ui.set_expander_expanded(view.find_name("WorkspaceOperations").unwrap(), true)
         .unwrap();
+    let deadline = ui.expander_deadline().unwrap();
+    assert!(!ui.is_enabled(tabs));
+    ui.expander_tick(deadline + std::time::Duration::from_millis(140))
+        .unwrap();
     ui.update(size).unwrap();
+    assert!(ui.expander_deadline().is_none());
+    assert!(ui.is_enabled(tabs));
     let grid = view.find_name("WorkspaceGrid").unwrap();
     let title = view.find_name("WorkspaceRowTitle").unwrap();
     state.command(&mut ui, "GridWorkspaceNewRow").unwrap();

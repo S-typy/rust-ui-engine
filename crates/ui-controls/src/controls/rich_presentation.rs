@@ -10,7 +10,7 @@ impl Controls {
         clip: Rect,
     ) -> Result<bool, ControlError> {
         if let Some(selection::RichAction::Step { owner, direction }) = self.rich.actions.get(&id)
-            && self.numeric.inplace_suffix(*owner).is_some()
+            && self.numeric.stacked_steps(*owner)
         {
             let state = self.button_visual_state(id).unwrap_or_default();
             let enabled = state.enabled && !self.rich_read_only(id);

@@ -20,10 +20,14 @@ struct CalculatorParts {
     apply: WidgetId,
     cancel: WidgetId,
 }
+enum SpinLayout {
+    Standard,
+    Grid,
+    Property { suffix: String },
+}
 struct Entry {
     button: WidgetId,
-    // Present for a cell spinner. The suffix is painted after the editable digits.
-    inplace_suffix: Option<String>,
+    layout: SpinLayout,
     binding_settings: Rc<RefCell<NumericEditSettings>>,
     popup: Option<CalculatorParts>,
     model: NumericCalculator,
@@ -38,7 +42,15 @@ pub(super) struct NumericState {
 }
 impl NumericState {
     pub(super) fn inplace_suffix(&self, owner: WidgetId) -> Option<&str> {
-        self.entries.get(&owner)?.inplace_suffix.as_deref()
+        match &self.entries.get(&owner)?.layout {
+            SpinLayout::Property { suffix } => Some(suffix),
+            _ => None,
+        }
+    }
+    pub(super) fn stacked_steps(&self, owner: WidgetId) -> bool {
+        self.entries
+            .get(&owner)
+            .is_some_and(|entry| !matches!(entry.layout, SpinLayout::Standard))
     }
 }
 
@@ -78,7 +90,7 @@ impl Controls {
                 parts.container,
                 Entry {
                     button,
-                    inplace_suffix: None,
+                    layout: SpinLayout::Standard,
                     binding_settings: Rc::new(RefCell::new(settings.clone())),
                     popup: None,
                     model: NumericCalculator::new(value, settings.precision)
@@ -116,26 +128,56 @@ impl Controls {
         owner: WidgetId,
         currency: Option<&str>,
     ) -> Result<(), ControlError> {
-        let entry =
-            self.numeric.entries.get(&owner).ok_or_else(|| {
-                ControlError::Invalid("A numeric property editor is required".into())
-            })?;
-        if entry.inplace_suffix.is_some() {
+        self.stack_spin_buttons(
+            owner,
+            SpinLayout::Property {
+                suffix: currency.unwrap_or_default().into(),
+            },
+        )
+    }
+    pub(super) fn configure_grid_spin(&mut self, owner: WidgetId) -> Result<(), ControlError> {
+        self.stack_spin_buttons(owner, SpinLayout::Grid)
+    }
+    fn stack_spin_buttons(
+        &mut self,
+        owner: WidgetId,
+        layout: SpinLayout,
+    ) -> Result<(), ControlError> {
+        let entry = self
+            .numeric
+            .entries
+            .get(&owner)
+            .ok_or_else(|| ControlError::Invalid("A numeric editor is required".into()))?;
+        if self.numeric.stacked_steps(owner) {
             return Ok(());
         }
         let calculator = entry.button;
         let parts = self.rich.composites[&owner].parts.clone();
-        self.set_editor_button_settings(
-            calculator,
-            EditorButtonSettings {
-                visible: false,
-                tab_stop: false,
-                ..Default::default()
-            },
-        )?;
+        let grid = matches!(layout, SpinLayout::Grid);
+        let mut settings = self.editor_button_settings(calculator).unwrap_or_default();
+        if grid {
+            settings.width = 22.;
+            self.edit_props(calculator, |p| {
+                p.style.grid_column = GridPlacement {
+                    start: Some(3),
+                    span: 1,
+                };
+                p.style.grid_row = GridPlacement {
+                    start: Some(1),
+                    span: 2,
+                };
+            })?;
+        } else {
+            settings.visible = false;
+            settings.tab_stop = false;
+        }
+        self.set_editor_button_settings(calculator, settings)?;
         self.edit_props(owner, |p| {
             p.style.kind = LayoutKind::Grid;
             p.style.grid_columns = vec![GridTrack::Fr(1.), GridTrack::Auto];
+            if grid {
+                p.style.grid_columns.push(GridTrack::Auto);
+            }
             p.style.grid_rows = vec![GridTrack::Fr(1.), GridTrack::Fr(1.)];
         })?;
         self.edit_props(parts.editor, |p| {
@@ -176,8 +218,7 @@ impl Controls {
                 };
             })?;
         }
-        self.numeric.entries.get_mut(&owner).unwrap().inplace_suffix =
-            Some(currency.unwrap_or_default().to_owned());
+        self.numeric.entries.get_mut(&owner).unwrap().layout = layout;
         self.scene_dirty = true;
         Ok(())
     }
