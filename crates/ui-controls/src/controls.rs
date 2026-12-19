@@ -729,6 +729,8 @@ pub struct Controls {
     commands: CommandRegistry,
     pressed: Option<WidgetId>,
     keyboard_pressed: bool,
+    // Focus acquired by clicking a button stays real for keyboard and accessibility.
+    pointer_focus: Option<WidgetId>,
     suppressed_key_text: Option<String>,
     selecting: Option<WidgetId>,
     popup: Option<popup::Popup>,
@@ -848,6 +850,7 @@ impl Controls {
             commands: CommandRegistry::default(),
             pressed: None,
             keyboard_pressed: false,
+            pointer_focus: None,
             suppressed_key_text: None,
             selecting: None,
             popup: None,
@@ -1371,6 +1374,13 @@ impl Controls {
             }
             .normalized(),
         )
+    }
+    fn button_paint_state(&self, id: WidgetId) -> Option<ButtonVisualState> {
+        let mut state = self.button_visual_state(id)?;
+        if self.pointer_focus == Some(id) && self.theme.uses_fluent_shades() {
+            state.focused = false;
+        }
+        Some(state)
     }
     /// Resolves effective ancestor state as well as the editor's local input policy.
     pub fn edit_box_visual_state(&self, id: WidgetId) -> Option<EditBoxVisualState> {
@@ -2510,6 +2520,10 @@ impl Controls {
         self.refresh_tab_stops()
     }
     pub fn update(&mut self, viewport: Size) -> Result<FrameStats, ControlError> {
+        if self.pointer_focus.is_some() && self.pointer_focus != self.runtime.focused() {
+            self.pointer_focus = None;
+            self.scene_dirty = true;
+        }
         self.sync_spellchecks();
         self.sync_searches()?;
         self.sync_breadcrumbs()?;
@@ -2651,6 +2665,13 @@ impl Controls {
 
     pub fn dispatch(&mut self, event: InputEvent) -> Result<(), ControlError> {
         self.suppressed_key_text = None;
+        if matches!(
+            event,
+            InputEvent::KeyDown { .. } | InputEvent::WindowFocused(false)
+        ) && self.pointer_focus.take().is_some()
+        {
+            self.scene_dirty = true;
+        }
         self.tooltip_before_input(&event);
         if let InputEvent::WindowFocused(focused) = &event {
             self.window_focused = *focused;
@@ -2801,6 +2822,7 @@ impl Controls {
             | InputEvent::Wheel { position, .. } => self.runtime.hit_test(*position),
             _ => None,
         };
+        let previous_focus = self.runtime.focused();
         let restore_radio_stops = self.prepare_radio_tab_exit(&event)?;
         let restore_tab_stops = self.prepare_tab_exit(&event)?;
         let report = self.runtime.dispatch(event.clone());
@@ -2844,6 +2866,9 @@ impl Controls {
                     hit.filter(|&id| self.is_enabled(id) && self.runtime.focused() == Some(id))
                 {
                     if self.controls.get(&id).is_some_and(|c| c.kind.clickable()) {
+                        if previous_focus != Some(id) {
+                            self.pointer_focus = Some(id);
+                        }
                         self.pressed = Some(id);
                         self.keyboard_pressed = false;
                         self.runtime.apply(Mutation::CapturePointer(Some(id)))?;
@@ -3642,7 +3667,7 @@ impl Controls {
                     continue;
                 }
             }
-            if let Some(mut state) = self.button_visual_state(id)
+            if let Some(mut state) = self.button_paint_state(id)
                 && let Some(control) = self.controls.get(&id)
                 && (self.theme.is_fluent()
                     || control.explicit_button_style
@@ -3925,55 +3950,7 @@ impl Controls {
             };
             if let Some(style) = editor_style {
                 if self.rich_owner(id).is_none() {
-                    let underline = self.theme.is_fluent();
-                    let width = if style.focus_visible && !underline {
-                        style.border_width.max(2.0)
-                    } else {
-                        style.border_width
-                    };
-                    let border_color = if style.focus_visible && !underline {
-                        style.accent
-                    } else {
-                        style.border
-                    };
-                    let inset = width.min(bounds.width * 0.5).min(bounds.height * 0.5);
-                    let radius = style
-                        .corner_radius
-                        .min(bounds.width.min(bounds.height) * 0.5);
-                    // Background covers the whole shape; the border is a separate
-                    // ring so translucent colors blend without filling its center.
-                    editor_fill(&mut self.scene, bounds, clip, radius, style.background);
-                    if inset > 0.0 {
-                        if radius > 0.0 {
-                            self.scene
-                                .rounded_stroke(bounds, clip, radius, inset, border_color);
-                        } else {
-                            draw_border(
-                                &mut self.scene,
-                                bounds,
-                                clip,
-                                Border {
-                                    width: inset,
-                                    color: border_color,
-                                },
-                            );
-                        }
-                    }
-                    if style.focus_visible && underline {
-                        let indent = radius.max(2.0).min((bounds.width - 2.0).max(0.0) * 0.5);
-                        let thickness = 2.0_f32.min(bounds.height);
-                        fill_clipped(
-                            &mut self.scene,
-                            Rect::new(
-                                bounds.x + indent,
-                                bounds.y + bounds.height - thickness,
-                                (bounds.width - indent * 2.0).max(0.0),
-                                thickness,
-                            ),
-                            clip,
-                            style.accent,
-                        );
-                    }
+                    style.paint_frame(&mut self.scene, bounds, clip, self.theme);
                 }
             } else {
                 let fluent_menu = self.theme.is_fluent()
@@ -4649,6 +4626,9 @@ impl Controls {
                     return Ok(());
                 }
                 self.runtime.apply(Mutation::Focus(Some(id)))?;
+                if self.pointer_focus.take().is_some() {
+                    self.scene_dirty = true;
+                }
             }
             SemanticAction::Activate | SemanticAction::Toggle => self.activate(id)?,
             SemanticAction::Expand if self.expander_expanded(id).is_some() => {
@@ -4762,22 +4742,7 @@ fn paint_button(
     } else {
         style.corner_radius.min(shape.width.min(shape.height) * 0.5)
     };
-    editor_fill(scene, shape, clip, radius, style.background);
-    shape_border(scene, shape, clip, radius, style.border_width, style.border);
-    if !indicator && style.border_width > 0.0 && style.bottom_border.a > 0.0 {
-        let edge = style.border_width.min(1.0).min(shape.height);
-        fill_clipped(
-            scene,
-            Rect::new(
-                shape.x + radius,
-                shape.y + shape.height - edge,
-                (shape.width - radius * 2.0).max(0.0),
-                edge,
-            ),
-            clip,
-            style.bottom_border,
-        );
-    }
+    style.paint_frame(scene, shape, clip, radius);
     if indicator {
         if checked {
             if radio {
@@ -4797,23 +4762,7 @@ fn paint_button(
         content.x += offset;
         content.width -= offset;
     }
-    if style.focus_visible {
-        let inset = 2.0_f32.min(bounds.width * 0.5).min(bounds.height * 0.5);
-        let focus = Rect::new(
-            bounds.x + inset,
-            bounds.y + inset,
-            (bounds.width - 2.0 * inset).max(0.0),
-            (bounds.height - 2.0 * inset).max(0.0),
-        );
-        shape_border(
-            scene,
-            focus,
-            clip,
-            (style.corner_radius - inset).max(0.0),
-            2.0,
-            style.accent,
-        );
-    }
+    style.paint_focus(scene, bounds, clip, indicator.then_some((shape, radius)));
     content
 }
 
@@ -4907,54 +4856,9 @@ fn shape_border(
     }
 }
 
-/// A small, independently defined check shape; no font or image resource is
-/// required. Disjoint cells store supersampled coverage of two round segments,
-/// so translucent checkmark colors never compound at segment joins.
+/// One stroke keeps the shared join and the edges smooth at fractional DPI.
 fn paint_checkmark(scene: &mut Scene, bounds: Rect, clip: Rect, color: Color) {
-    if bounds.width <= 0.0 || bounds.height <= 0.0 || color.a == 0.0 {
-        return;
-    }
-    let scale = bounds.width / 18.0;
-    let distance = |x: f32, y: f32, from: (f32, f32), to: (f32, f32)| {
-        let dx = to.0 - from.0;
-        let dy = to.1 - from.1;
-        let position =
-            (((x - from.0) * dx + (y - from.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        (x - from.0 - position * dx).powi(2) + (y - from.1 - position * dy).powi(2)
-    };
-    // Fixed work and shape budget, including when callers choose huge bounds.
-    for y in 4..14 {
-        for x in 3..16 {
-            let mut coverage = 0;
-            for sample_y in 0..4 {
-                for sample_x in 0..4 {
-                    let px = x as f32 + (sample_x as f32 + 0.5) / 4.0;
-                    let py = y as f32 + (sample_y as f32 + 0.5) / 4.0;
-                    if distance(px, py, (4.5, 9.0), (7.5, 12.0)) <= 1.21
-                        || distance(px, py, (7.5, 12.0), (14.0, 5.5)) <= 1.21
-                    {
-                        coverage += 1;
-                    }
-                }
-            }
-            if coverage > 0 {
-                fill_clipped(
-                    scene,
-                    Rect::new(
-                        bounds.x + x as f32 * scale,
-                        bounds.y + y as f32 * scale,
-                        scale,
-                        scale,
-                    ),
-                    clip,
-                    Color {
-                        a: color.a * coverage as f32 / 16.0,
-                        ..color
-                    },
-                );
-            }
-        }
-    }
+    crate::primitives::paint_icon(scene, IconSymbol::Check, bounds, clip, color);
 }
 
 fn editor_limits(max_graphemes: Option<usize>) -> TextLimits {

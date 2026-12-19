@@ -10,15 +10,31 @@ impl Controls {
         clip: Rect,
     ) -> Result<bool, ControlError> {
         if let Some(selection::RichAction::Step { owner, direction }) = self.rich.actions.get(&id)
-            && self.numeric.stacked_steps(*owner)
+            && self
+                .runtime
+                .tree()
+                .node(*owner)
+                .is_some_and(|node| node.props.style.kind == LayoutKind::Grid)
+            && matches!(
+                self.rich.composites.get(owner).map(|c| &c.kind),
+                Some(selection::CompositeKind::Spin(_) | selection::CompositeKind::Numeric(_))
+            )
         {
-            let state = self.button_visual_state(id).unwrap_or_default();
+            let state = self.button_paint_state(id).unwrap_or_default();
             let enabled = state.enabled && !self.rich_read_only(id);
             let chrome = self.theme.chrome();
             if enabled && (state.hovered || state.pressed || state.focused) {
+                // Leave the common frame and its focus underline exposed.
+                let inset = 2.0_f32.min(bounds.width.min(bounds.height) * 0.5);
+                let face = Rect::new(
+                    bounds.x + inset,
+                    bounds.y + inset,
+                    bounds.width - 2. * inset,
+                    bounds.height - 2. * inset,
+                );
                 editor_fill(
                     &mut self.scene,
-                    bounds,
+                    face,
                     clip,
                     2.,
                     if state.pressed {
@@ -27,6 +43,16 @@ impl Controls {
                         chrome.subtle_hover
                     },
                 );
+                if state.focused {
+                    shape_border(
+                        &mut self.scene,
+                        face,
+                        clip,
+                        2.,
+                        self.theme.metrics().border_width,
+                        self.theme.tokens().focus,
+                    );
+                }
             }
             let half = 4.5_f32.min(bounds.width * 0.4).min(bounds.height * 0.5);
             let cx = bounds.x + bounds.width * 0.5;
@@ -82,36 +108,7 @@ impl Controls {
                 }
                 return Ok(true);
             }
-            let radius = style
-                .corner_radius
-                .min(bounds.width.min(bounds.height) * 0.5);
-            editor_fill(&mut self.scene, bounds, clip, radius, style.background);
-            let border = if focused && !self.theme.is_fluent() {
-                style.accent
-            } else {
-                style.border
-            };
-            let width = if focused && !self.theme.is_fluent() {
-                style.border_width.max(2.0)
-            } else {
-                style.border_width
-            };
-            shape_border(&mut self.scene, bounds, clip, radius, width, border);
-            if focused && self.theme.is_fluent() {
-                let indent = radius.max(2.0).min(bounds.width * 0.5);
-                let thickness = 2.0_f32.min(bounds.height);
-                fill_clipped(
-                    &mut self.scene,
-                    Rect::new(
-                        bounds.x + indent,
-                        bounds.y + bounds.height - thickness,
-                        (bounds.width - 2.0 * indent).max(0.0),
-                        thickness,
-                    ),
-                    clip,
-                    style.accent,
-                );
-            }
+            style.paint_frame(&mut self.scene, bounds, clip, self.theme);
             return Ok(true);
         }
         if self.rich.lists.contains_key(&id) {

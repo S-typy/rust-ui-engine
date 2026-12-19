@@ -208,6 +208,7 @@ pub(crate) struct ResolvedEditBoxStyle {
     pub foreground: Color,
     pub placeholder: Color,
     pub border: Color,
+    pub bottom_border: Option<Color>,
     pub accent: Color,
     pub selection: Color,
     pub focus_visible: bool,
@@ -283,6 +284,15 @@ impl EditBoxStyle {
             foreground: tokens.text,
             placeholder: tokens.muted,
             border: colors.control_border,
+            bottom_border: match state {
+                EditBoxVisualState::Normal if theme.uses_fluent_shades() => {
+                    Some(colors.control_bottom_border)
+                }
+                EditBoxVisualState::Hovered if theme.uses_fluent_shades() => {
+                    Some(theme.indicator_outline(true, false))
+                }
+                _ => None,
+            },
             accent: tokens.focus,
             selection: tokens.selected,
             focus_visible: matches!(
@@ -318,6 +328,7 @@ impl ResolvedEditBoxStyle {
     pub(crate) fn apply_invalid(&mut self, theme: Theme, appearance: EditBoxAppearance) {
         self.border = theme.tokens().error;
         self.accent = theme.tokens().error;
+        self.bottom_border = None;
         self.apply(appearance);
     }
 
@@ -325,7 +336,10 @@ impl ResolvedEditBoxStyle {
         self.background = appearance.background.unwrap_or(self.background);
         self.foreground = appearance.foreground.unwrap_or(self.foreground);
         self.placeholder = appearance.placeholder.unwrap_or(self.placeholder);
-        self.border = appearance.border.unwrap_or(self.border);
+        if let Some(border) = appearance.border {
+            self.border = border;
+            self.bottom_border = None;
+        }
         self.accent = appearance.accent.unwrap_or(self.accent);
         self.selection = appearance.selection.unwrap_or(self.selection);
     }

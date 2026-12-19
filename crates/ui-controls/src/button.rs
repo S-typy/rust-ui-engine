@@ -109,6 +109,7 @@ pub(crate) struct ResolvedButtonStyle {
     pub accent: Color,
     pub checkmark: Color,
     pub focus_visible: bool,
+    pub compact_focus: bool,
 }
 
 impl ButtonStyle {
@@ -230,6 +231,22 @@ impl ButtonStyle {
         let tokens = theme.tokens();
         let colors = theme.chrome();
         let metrics = theme.metrics();
+        let fluent = theme.uses_fluent_shades();
+        let border = if fluent && checkbox {
+            if state.checked {
+                // A contrasting hairline would leave a halo around the accent.
+                Color {
+                    a: 0.,
+                    ..tokens.focus
+                }
+            } else {
+                theme.indicator_outline(state.hovered, state.pressed)
+            }
+        } else if fluent && state.hovered && !state.pressed {
+            colors.control_bottom_border
+        } else {
+            colors.control_border
+        };
         let mut result = ResolvedButtonStyle {
             font_size: self.font_size.unwrap_or(tokens.font_size),
             padding: self.padding.unwrap_or(metrics.button_padding),
@@ -237,15 +254,22 @@ impl ButtonStyle {
             border_width: self.border_width.unwrap_or(metrics.border_width),
             background: colors.control_fill,
             foreground: tokens.text,
-            border: colors.control_border,
-            bottom_border: colors.control_bottom_border,
+            border,
+            bottom_border: if fluent && state.pressed {
+                border
+            } else {
+                colors.control_bottom_border
+            },
             accent: tokens.focus,
             checkmark: theme.on_accent(),
             focus_visible: state.focused,
+            compact_focus: fluent && self.normal.border.is_none(),
         };
         result.apply(self.normal);
         if state.checked {
-            result.background = if checkbox {
+            result.background = if checkbox && fluent {
+                theme.indicator_fill(state.hovered, state.pressed)
+            } else if checkbox {
                 tokens.focus
             } else {
                 tokens.selected
@@ -274,8 +298,12 @@ impl ButtonStyle {
         if !state.enabled {
             result.background = tokens.canvas;
             result.foreground = colors.disabled_text;
-            result.border = colors.control_border;
-            result.bottom_border = colors.control_border;
+            result.border = if fluent && state.checked && !checkbox {
+                colors.control_bottom_border
+            } else {
+                colors.control_border
+            };
+            result.bottom_border = result.border;
             result.checkmark = colors.disabled_text;
             result.apply(self.disabled);
         }
@@ -312,7 +340,8 @@ mod tests {
                 ..Default::default()
             };
             let resolved = ButtonStyle::default().resolve(theme, state, true);
-            assert_eq!(resolved.background, theme.tokens().focus);
+            assert_ne!(resolved.background, theme.tokens().focus);
+            assert_eq!(resolved.background, theme.indicator_fill(true, true));
             assert!(resolved.focus_visible);
             let disabled = ButtonVisualState {
                 enabled: false,

@@ -480,9 +480,14 @@ fn split_footer_caption_aligns_with_above_buttons_instead_of_centering_its_row()
 
 fn has_shape_color(ui: &Controls, color: Color) -> bool {
     ui.scene()
-        .rectangles
+        .stroke_paths
         .iter()
-        .any(|shape| shape.color == color)
+        .any(|path| path.color == color)
+        || ui
+            .scene()
+            .rectangles
+            .iter()
+            .any(|shape| shape.color == color)
         || ui
             .scene()
             .rounded_rectangles
@@ -1356,5 +1361,94 @@ fn tiny_focused_buttons_and_oversized_padding_never_emit_negative_geometry() {
             assert!(run.bounds.width >= 0.0 && run.bounds.height >= 0.0);
             assert!(run.clip.width <= 0.5 && run.clip.height <= 0.5);
         }
+    }
+}
+
+#[test]
+fn pointer_focus_preserves_semantics_and_keyboard_reveals_the_cue() {
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastDark,
+    ] {
+        let mut ui = Controls::new(theme).unwrap();
+        let id = ui
+            .button(ui.root(), "Action", None, layout(148., 36.))
+            .unwrap();
+        frame(&mut ui);
+        let hit = center(&ui, id);
+        let ring = |ui: &Controls| {
+            ui.scene()
+                .rounded_rectangles
+                .iter()
+                .any(|r| r.color == theme.tokens().focus && r.stroke_width == Some(2.))
+        };
+        move_pointer(&mut ui, hit);
+        pointer(&mut ui, hit, true);
+        frame(&mut ui);
+        assert!(ui.button_visual_state(id).unwrap().focused);
+        assert_eq!(ring(&ui), theme.is_high_contrast());
+        pointer(&mut ui, hit, false);
+        frame(&mut ui);
+        assert_eq!(ui.runtime.focused(), Some(id));
+        assert!(ui.semantics().iter().find(|s| s.id == id).unwrap().focused);
+        assert_eq!(ring(&ui), theme.is_high_contrast());
+        key(&mut ui, Key::Space, false);
+        frame(&mut ui);
+        assert!(ring(&ui));
+        key_up(&mut ui, Key::Space);
+        move_pointer(&mut ui, Point::new(0., 0.));
+        frame(&mut ui);
+        assert!(ring(&ui));
+    }
+}
+
+#[test]
+fn indicator_focus_hugs_the_vector_mark_and_preserves_caption_geometry() {
+    for theme in [Theme::FluentLight, Theme::FluentDark] {
+        let mut ui = Controls::new(theme).unwrap();
+        let id = ui
+            .checkbox(ui.root(), "Choice", true, layout(170., 36.))
+            .unwrap();
+        frame(&mut ui);
+        let label = text(&ui, "Choice").bounds;
+        let mark = ui
+            .scene()
+            .stroke_paths
+            .iter()
+            .find(|s| s.color == theme.on_accent())
+            .unwrap();
+        assert_eq!(mark.segments.len(), 2);
+        assert_eq!(mark.segments[0].end, mark.segments[1].start);
+        let bounds = ui.runtime.bounds(id).unwrap();
+        focus(&mut ui, id);
+        frame(&mut ui);
+        let ring = ui
+            .scene()
+            .rounded_rectangles
+            .iter()
+            .find(|r| r.stroke_width == Some(2.) && r.color == theme.tokens().focus)
+            .unwrap();
+        assert_eq!(ring.bounds.intersection(bounds), Some(ring.bounds));
+        assert!(ring.bounds.x + ring.bounds.width < label.x);
+        assert_eq!(text(&ui, "Choice").bounds, label);
+        let fill = |ui: &Controls| {
+            ui.scene()
+                .rounded_rectangles
+                .iter()
+                .find(|r| r.stroke_width.is_none() && r.bounds.width == 18.)
+                .unwrap()
+                .color
+        };
+        let normal = fill(&ui);
+        let point = center(&ui, id);
+        move_pointer(&mut ui, point);
+        frame(&mut ui);
+        let hover = fill(&ui);
+        assert_ne!(normal, hover);
+        pointer(&mut ui, point, true);
+        frame(&mut ui);
+        assert_ne!(hover, fill(&ui));
+        assert_eq!(text(&ui, "Choice").bounds, label);
     }
 }

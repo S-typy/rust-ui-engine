@@ -1,4 +1,144 @@
 use super::*;
+use rust_desktop_ui_core::RuleEdge;
+
+/// Shared surface for a retained control. Frame geometry never grows on
+/// hover or focus, and the optional lower edge stays inside the same clip.
+struct ControlFrame {
+    fill: Color,
+    border: Color,
+    width: f32,
+    radius: f32,
+    lower: Option<Color>,
+}
+
+impl ControlFrame {
+    fn paint(self, scene: &mut Scene, bounds: Rect, clip: Rect) {
+        let half = bounds.width.min(bounds.height) * 0.5;
+        if half <= 0. {
+            return;
+        }
+        let radius = self.radius.min(half);
+        let width = self.width.min(half);
+        editor_fill(scene, bounds, clip, radius, self.fill);
+        if width <= 0. || self.border.a == 0. {
+            return;
+        }
+        shape_border(scene, bounds, clip, radius, width, self.border);
+        // A custom translucent border is painted just once, including at the bottom.
+        if let Some(color) = self.lower.filter(|c| *c != self.border && c.a > 0.) {
+            let edge = width.min(1.);
+            let strip = Rect::new(
+                bounds.x + radius,
+                bounds.y + bounds.height - edge,
+                (bounds.width - 2. * radius).max(0.),
+                edge,
+            );
+            if let Some(strip) = strip.intersection(clip) {
+                scene.fill_rect(strip, color, Some(RuleEdge::Bottom));
+            }
+        }
+    }
+}
+
+impl crate::editor::ResolvedEditBoxStyle {
+    pub(super) fn paint_frame(self, scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
+        let outline = self.focus_visible && !theme.is_fluent();
+        ControlFrame {
+            fill: self.background,
+            border: if outline { self.accent } else { self.border },
+            width: if outline {
+                self.border_width.max(2.)
+            } else {
+                self.border_width
+            },
+            radius: self.corner_radius,
+            lower: self.bottom_border,
+        }
+        .paint(scene, bounds, clip);
+        if self.focus_visible && theme.is_fluent() {
+            let radius = self
+                .corner_radius
+                .min(bounds.width.min(bounds.height) * 0.5);
+            let indent = radius.max(2.).min((bounds.width - 2.).max(0.) * 0.5);
+            let thickness = 2.0_f32.min(bounds.height);
+            fill_clipped(
+                scene,
+                Rect::new(
+                    bounds.x + indent,
+                    bounds.y + bounds.height - thickness,
+                    (bounds.width - 2. * indent).max(0.),
+                    thickness,
+                ),
+                clip,
+                self.accent,
+            );
+        }
+    }
+}
+
+impl crate::button::ResolvedButtonStyle {
+    pub(super) fn paint_frame(self, scene: &mut Scene, bounds: Rect, clip: Rect, radius: f32) {
+        ControlFrame {
+            fill: self.background,
+            border: self.border,
+            width: self.border_width,
+            radius,
+            lower: Some(self.bottom_border),
+        }
+        .paint(scene, bounds, clip);
+    }
+
+    pub(super) fn paint_focus(
+        self,
+        scene: &mut Scene,
+        bounds: Rect,
+        clip: Rect,
+        indicator: Option<(Rect, f32)>,
+    ) {
+        if !self.focus_visible {
+            return;
+        }
+        // Leave the label alone when the indicator has space for a focus halo.
+        if self.compact_focus
+            && let Some((shape, radius)) = indicator
+        {
+            let gap = 4.;
+            let outer = Rect::new(
+                shape.x - gap,
+                shape.y - gap,
+                shape.width + gap * 2.,
+                shape.height + gap * 2.,
+            );
+            if shape.width > 0. && shape.height > 0. && outer.intersection(bounds) == Some(outer) {
+                shape_border(scene, outer, clip, radius + gap, 2., self.accent);
+                return;
+            }
+        }
+        let inset = if self.compact_focus
+            && indicator.is_none()
+            && self.border_width > 0.
+            && bounds.width.min(bounds.height) > 4.
+        {
+            0.
+        } else {
+            2.0_f32.min(bounds.width * 0.5).min(bounds.height * 0.5)
+        };
+        let focus = Rect::new(
+            bounds.x + inset,
+            bounds.y + inset,
+            (bounds.width - 2. * inset).max(0.),
+            (bounds.height - 2. * inset).max(0.),
+        );
+        shape_border(
+            scene,
+            focus,
+            clip,
+            (self.corner_radius - inset).max(0.),
+            2.,
+            self.accent,
+        );
+    }
+}
 
 /// Semantic text color that follows the current theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

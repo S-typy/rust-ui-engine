@@ -331,6 +331,52 @@ pub struct TableTokens {
 }
 
 impl Theme {
+    /// Only derive extra shades for the built-in Fluent palette. Custom
+    /// palettes and high contrast keep their exact configured colors.
+    pub(crate) fn uses_fluent_shades(self) -> bool {
+        self.is_fluent()
+            && !self.is_high_contrast()
+            && self
+                .configuration()
+                .is_none_or(|config| config.palette.is_none())
+    }
+
+    pub(crate) fn indicator_outline(self, hovered: bool, pressed: bool) -> Color {
+        let tokens = self.tokens();
+        let amount = if pressed {
+            0.75
+        } else if hovered {
+            0.62
+        } else {
+            0.50
+        };
+        mix(self.chrome().control_fill, tokens.text, amount)
+    }
+
+    pub(crate) fn indicator_fill(self, hovered: bool, pressed: bool) -> Color {
+        let amount = if pressed {
+            0.14
+        } else if hovered {
+            0.07
+        } else {
+            0.
+        };
+        let mark = self.on_accent();
+        let accent = self.tokens().focus;
+        let shade = mix(accent, mark, amount);
+        if contrast(shade, mark) >= 4.5 {
+            shade
+        } else {
+            // Mid-tone custom accents may have little contrast to spare.
+            let opposite = if mark.r > 0.5 {
+                Color::rgb(0, 0, 0)
+            } else {
+                Color::rgb(255, 255, 255)
+            };
+            mix(accent, opposite, amount)
+        }
+    }
+
     /// Resolve table roles without replacing explicit palette or high-contrast colors.
     pub fn table(self) -> TableTokens {
         if self

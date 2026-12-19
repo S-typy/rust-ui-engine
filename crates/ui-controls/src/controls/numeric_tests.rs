@@ -810,3 +810,76 @@ fn trailing_zero_display_option_preserves_max_precision_grouping_and_exact_round
     assert!(ui.set_numeric_settings(p.container, settings).is_err());
     assert_eq!(ui.document(p.editor).unwrap().text(), draft);
 }
+
+#[test]
+fn standalone_spin_preserves_selection_and_step_identity_when_density_and_placement_change() {
+    use crate::{ThemeConfig, ThemeDensity, ThemeMode};
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let parts = ui
+        .spin_box(
+            ui.root(),
+            "Quantity",
+            42.,
+            SpinBoxSettings::default(),
+            LayoutStyle {
+                width: Length::Px(140.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let down = parts.buttons[0];
+    let up = parts.buttons[1];
+    frame(&mut ui);
+    ui.runtime
+        .apply(Mutation::Focus(Some(parts.editor)))
+        .unwrap();
+    ui.set_editor_selection(parts.editor, 0, 1).unwrap();
+    for density in [
+        ThemeDensity::Comfortable,
+        ThemeDensity::Touch,
+        ThemeDensity::Compact,
+    ] {
+        let theme = Theme::Configured(ThemeConfig::new(ThemeMode::Dark).with_density(density));
+        ui.set_theme(theme).unwrap();
+        frame(&mut ui);
+        let [editor, inc, dec] = [parts.editor, up, down].map(|id| ui.runtime.bounds(id).unwrap());
+        if density == ThemeDensity::Touch {
+            assert!(dec.x + dec.width <= inc.x + 0.01);
+            assert_eq!(inc.height, editor.height);
+        } else {
+            assert_eq!(inc.x, dec.x);
+            assert!(inc.y + inc.height <= dec.y + 0.01);
+            assert!(editor.x + editor.width <= inc.x + 0.01);
+        }
+        assert_eq!(ui.runtime.focused(), Some(parts.editor));
+        assert_eq!(ui.document(parts.editor).unwrap().selected_text(), "4");
+        assert_eq!(
+            ui.editor_control_parts(parts.container).unwrap().buttons,
+            parts.buttons
+        );
+        assert_eq!(ui.spin_value(parts.container), Some(42.));
+    }
+    let settings = ui.editor_button_settings(down).unwrap();
+    ui.set_editor_button_settings(
+        down,
+        EditorButtonSettings {
+            placement: EditorButtonPlacement::Leading,
+            ..settings
+        },
+    )
+    .unwrap();
+    frame(&mut ui);
+    assert!(ui.runtime.bounds(down).unwrap().x < ui.runtime.bounds(parts.editor).unwrap().x);
+    ui.set_editor_button_settings(down, settings).unwrap();
+    frame(&mut ui);
+    assert_eq!(
+        ui.runtime.bounds(up).unwrap().x,
+        ui.runtime.bounds(down).unwrap().x
+    );
+    ui.perform_action(up, SemanticAction::Activate, None)
+        .unwrap();
+    assert_eq!(ui.spin_value(parts.container), Some(43.));
+    ui.perform_action(down, SemanticAction::Activate, None)
+        .unwrap();
+    assert_eq!(ui.spin_value(parts.container), Some(42.));
+}

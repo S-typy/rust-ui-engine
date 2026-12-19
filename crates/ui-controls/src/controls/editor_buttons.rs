@@ -1,5 +1,6 @@
 //! Configuration for retained buttons embedded in one editor session.
 use super::*;
+use rust_desktop_ui_core::{GridPlacement, GridTrack};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditorButtonPlacement {
@@ -186,6 +187,97 @@ impl Controls {
         })
     }
 
+    /// Keep a full-size pair for touch and for explicitly customized buttons.
+    /// The two step actions retain their identities when the density changes.
+    fn stack_steps(&self, owner: WidgetId, composite: &selection::Composite) -> bool {
+        if self.numeric.stacked_steps(owner) {
+            return true;
+        }
+        if !self.theme.is_fluent() || self.theme.density() == crate::ThemeDensity::Touch {
+            return false;
+        }
+        let mut steps = 0;
+        for &id in &composite.parts.buttons {
+            let settings = self.rich.button_settings[&id];
+            if settings.placement == EditorButtonPlacement::Leading {
+                return false;
+            }
+            if let Some(selection::RichAction::Step { direction, .. }) = self.rich.actions.get(&id)
+            {
+                let icon = if *direction > 0 {
+                    IconSymbol::Add
+                } else {
+                    IconSymbol::Remove
+                };
+                if !settings.visible
+                    || self.button_content(id).is_some()
+                    || self.button_icon(id) != Some(&ButtonIcon::new(icon))
+                {
+                    return false;
+                }
+                steps += 1;
+            }
+        }
+        steps == 2
+    }
+
+    fn arrange_spin_steps(
+        &self,
+        composite: &selection::Composite,
+        stacked: bool,
+        mutations: &mut Vec<Mutation>,
+    ) {
+        let parts = &composite.parts;
+        let current = &self
+            .runtime
+            .tree()
+            .node(parts.container)
+            .unwrap()
+            .props
+            .style;
+        let kind = if stacked {
+            LayoutKind::Grid
+        } else {
+            LayoutKind::Flex(Axis::Horizontal)
+        };
+        if current.kind == kind {
+            return;
+        }
+        let mut style = current.clone();
+        style.kind = kind;
+        style.grid_columns.clear();
+        style.grid_rows.clear();
+        if stacked {
+            style.grid_columns = vec![GridTrack::Fr(1.), GridTrack::Auto];
+            if matches!(composite.kind, selection::CompositeKind::Numeric(_)) {
+                style.grid_columns.push(GridTrack::Auto);
+            }
+            style.grid_rows = vec![GridTrack::Fr(1.), GridTrack::Fr(1.)];
+        }
+        mutations.push(Mutation::SetStyle {
+            node: parts.container,
+            style,
+        });
+        let mut style = self
+            .runtime
+            .tree()
+            .node(parts.editor)
+            .unwrap()
+            .props
+            .style
+            .clone();
+        style.width = if stacked {
+            Length::Percent(1.)
+        } else {
+            Length::Px(0.)
+        };
+        (style.grid_column, style.grid_row) = spin_position(stacked, 1, None);
+        mutations.push(Mutation::SetStyle {
+            node: parts.editor,
+            style,
+        });
+    }
+
     pub(super) fn sync_editor_buttons(&mut self) -> Result<(), ControlError> {
         let automatic: Vec<_> = self
             .rich
@@ -219,7 +311,14 @@ impl Controls {
                 (bounds.width - props.style.padding.left - props.style.padding.right).max(0.0);
             // Stacked spin buttons share a column. The calculator, if visible,
             // needs its own full-height column beside the arrows.
-            let stacked = self.numeric.stacked_steps(owner);
+            let spin = matches!(
+                composite.kind,
+                selection::CompositeKind::Spin(_) | selection::CompositeKind::Numeric(_)
+            );
+            let stacked = spin && self.stack_steps(owner, composite);
+            if spin {
+                self.arrange_spin_steps(composite, stacked, &mut mutations);
+            }
             let mut steps = 0.0_f32;
             let mut other = 0.0;
             for id in &composite.parts.buttons {
@@ -247,10 +346,20 @@ impl Controls {
             };
             for &id in &composite.parts.buttons {
                 let settings = self.rich.button_settings[&id];
-                let mut style = self.runtime.tree().node(id).unwrap().props.style.clone();
-                let width = Length::Px(settings.width * scale);
-                if style.width != width {
-                    style.width = width;
+                let original = &self.runtime.tree().node(id).unwrap().props.style;
+                let mut style = original.clone();
+                style.width = Length::Px(settings.width * scale);
+                if spin {
+                    let row = match self.rich.actions.get(&id) {
+                        Some(selection::RichAction::Step { direction, .. }) => {
+                            Some(if *direction > 0 { 1 } else { 2 })
+                        }
+                        _ => None,
+                    };
+                    (style.grid_column, style.grid_row) =
+                        spin_position(stacked, if row.is_some() { 2 } else { 3 }, row);
+                }
+                if style != *original {
                     mutations.push(Mutation::SetStyle { node: id, style });
                 }
             }
@@ -260,4 +369,21 @@ impl Controls {
         }
         Ok(())
     }
+}
+
+/// Text and calculator span both rows. Increment is above decrement.
+fn spin_position(stacked: bool, column: u16, row: Option<u16>) -> (GridPlacement, GridPlacement) {
+    if !stacked {
+        return Default::default();
+    }
+    (
+        GridPlacement {
+            start: Some(column),
+            span: 1,
+        },
+        GridPlacement {
+            start: Some(row.unwrap_or(1)),
+            span: if row.is_some() { 1 } else { 2 },
+        },
+    )
 }

@@ -446,7 +446,7 @@ impl Controls {
         let switch = presentation == CheckPresentation::Switch;
         let active = state != CheckState::Unchecked;
         let toggle = presentation == CheckPresentation::Toggle;
-        let mut visual = self.button_visual_state(id).unwrap_or_default();
+        let mut visual = self.button_paint_state(id).unwrap_or_default();
         visual.checked = active;
         let control = &self.controls[&id];
         let style = if toggle {
@@ -472,8 +472,14 @@ impl Controls {
                 (bounds.height - style.padding.vertical()).max(0.0),
             )
         };
-        let height = if switch { 20.0_f32 } else { 18.0 }.min(content.height);
-        let width = (if switch { 38.0_f32 } else { 18.0 }).min(content.width);
+        let height = if switch { 20.0_f32 } else { 18.0 }
+            .min(content.height)
+            .min(content.width);
+        let width = if switch {
+            38.0_f32.min(content.width)
+        } else {
+            height
+        };
         let indicator = Rect::new(
             if in_value_cell && switch {
                 content.x + content.width - width
@@ -505,45 +511,13 @@ impl Controls {
             text_bounds.x += inset;
             text_bounds.width -= inset;
         } else {
-            editor_fill(
-                &mut self.scene,
-                indicator,
-                clip,
-                if switch {
-                    height / 2.0
-                } else {
-                    style.corner_radius
-                },
-                style.background,
-            );
-            shape_border(
-                &mut self.scene,
-                indicator,
-                clip,
-                if switch {
-                    height / 2.0
-                } else {
-                    style.corner_radius
-                },
-                style.border_width,
-                style.border,
-            );
-            if style.focus_visible {
-                let inset = 2.0_f32.min(bounds.width * 0.5).min(bounds.height * 0.5);
-                shape_border(
-                    &mut self.scene,
-                    Rect::new(
-                        bounds.x + inset,
-                        bounds.y + inset,
-                        (bounds.width - inset * 2.0).max(0.0),
-                        (bounds.height - inset * 2.0).max(0.0),
-                    ),
-                    clip,
-                    style.corner_radius,
-                    2.0,
-                    style.accent,
-                );
-            }
+            let radius = if switch {
+                height / 2.
+            } else {
+                style.corner_radius
+            };
+            style.paint_frame(&mut self.scene, indicator, clip, radius);
+            style.paint_focus(&mut self.scene, bounds, clip, Some((indicator, radius)));
             text_bounds = Rect::new(
                 if in_value_cell {
                     content.x
@@ -556,15 +530,26 @@ impl Controls {
             );
         }
         if switch {
-            let diameter = (height - 6.0).max(0.0);
+            let active_feedback = self.theme.uses_fluent_shades() && visual.enabled;
+            let inset = if active_feedback && (visual.hovered || visual.pressed) {
+                2.
+            } else {
+                3.
+            };
+            let diameter = (height - 2. * inset).max(0.);
+            let thumb_width = if active_feedback && visual.pressed {
+                (diameter + 3.).min((width - 2. * inset).max(0.))
+            } else {
+                diameter
+            };
             let x = match state {
-                CheckState::Unchecked => 3.0,
-                CheckState::Checked => (width - diameter - 3.0).max(3.0),
-                CheckState::Indeterminate => (width - diameter) / 2.0,
+                CheckState::Unchecked => inset,
+                CheckState::Checked => width - thumb_width - inset,
+                CheckState::Indeterminate => (width - thumb_width) / 2.0,
             };
             editor_fill(
                 &mut self.scene,
-                Rect::new(indicator.x + x, indicator.y + 3.0, diameter, diameter),
+                Rect::new(indicator.x + x, indicator.y + inset, thumb_width, diameter),
                 clip,
                 diameter / 2.0,
                 if active {

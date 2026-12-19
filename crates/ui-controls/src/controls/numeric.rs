@@ -157,66 +157,25 @@ impl Controls {
         let mut settings = self.editor_button_settings(calculator).unwrap_or_default();
         if grid {
             settings.width = 22.;
-            self.edit_props(calculator, |p| {
-                p.style.grid_column = GridPlacement {
-                    start: Some(3),
-                    span: 1,
-                };
-                p.style.grid_row = GridPlacement {
-                    start: Some(1),
-                    span: 2,
-                };
-            })?;
         } else {
             settings.visible = false;
             settings.tab_stop = false;
         }
         self.set_editor_button_settings(calculator, settings)?;
-        self.edit_props(owner, |p| {
-            p.style.kind = LayoutKind::Grid;
-            p.style.grid_columns = vec![GridTrack::Fr(1.), GridTrack::Auto];
-            if grid {
-                p.style.grid_columns.push(GridTrack::Auto);
-            }
-            p.style.grid_rows = vec![GridTrack::Fr(1.), GridTrack::Fr(1.)];
-        })?;
-        self.edit_props(parts.editor, |p| {
-            p.style.width = Length::Percent(1.);
-            p.style.grid_column = GridPlacement {
-                start: Some(1),
-                span: 1,
-            };
-            p.style.grid_row = GridPlacement {
-                start: Some(1),
-                span: 2,
-            };
-        })?;
         for button in parts.buttons {
-            let Some(selection::RichAction::Step { direction, .. }) =
-                self.rich.actions.get(&button)
-            else {
-                continue;
-            };
-            let row = if *direction > 0 { 1 } else { 2 };
-            self.set_editor_button_settings(
-                button,
-                EditorButtonSettings {
-                    width: 24.,
-                    tab_stop: false,
-                    ..Default::default()
-                },
-            )?;
-            self.edit_props(button, |p| {
-                p.style.width = Length::Px(24.);
-                p.style.grid_column = GridPlacement {
-                    start: Some(2),
-                    span: 1,
-                };
-                p.style.grid_row = GridPlacement {
-                    start: Some(row),
-                    span: 1,
-                };
-            })?;
+            if matches!(
+                self.rich.actions.get(&button),
+                Some(selection::RichAction::Step { .. })
+            ) {
+                self.set_editor_button_settings(
+                    button,
+                    EditorButtonSettings {
+                        width: 24.,
+                        tab_stop: false,
+                        ..Default::default()
+                    },
+                )?;
+            }
         }
         self.numeric.entries.get_mut(&owner).unwrap().layout = layout;
         self.scene_dirty = true;
