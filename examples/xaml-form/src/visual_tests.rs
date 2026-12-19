@@ -651,6 +651,17 @@ fn render_ribbon_visual_states() {
                     )
                     .unwrap();
                 }
+                if name == "ribbon" {
+                    render_hover(
+                        &mut gpu,
+                        &mut form,
+                        name,
+                        variant,
+                        size,
+                        scale,
+                        bitmap.pixels(),
+                    );
+                }
             }
         }
     }
@@ -1391,4 +1402,95 @@ fn render_density_visual_states() {
             }
         }
     }
+}
+
+/// Exercise real hit testing without a native window, cursor or timer.
+pub(crate) fn render_hover(
+    gpu: &mut rust_desktop_ui_render_wgpu::OffscreenRenderer,
+    form: &mut Form,
+    name: &str,
+    variant: &str,
+    size: Size,
+    scale: f32,
+    idle: &[u8],
+) {
+    use rust_desktop_ui_core::{InputEvent, Point};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    let transitions = form.ui.visual_transitions();
+    form.ui.set_visual_transitions(false);
+    let pin = "Pin".into();
+    let caption = match name {
+        "grid" => "Док-станция",
+        "inspector" => "Автор",
+        "ribbon" => {
+            assert!(form.ui.commands_mut().activate(&pin));
+            "Подтвердить"
+        }
+        _ => unreachable!(),
+    };
+    let target = form
+        .ui
+        .scene()
+        .texts
+        .iter()
+        .find(|t| t.text == caption && (name != "ribbon" || t.wrap))
+        .unwrap_or_else(|| panic!("missing {caption}"))
+        .bounds;
+    let position = Point::new(target.x + 4., target.y + target.height * 0.5);
+    form.ui
+        .dispatch(InputEvent::PointerMoved { position })
+        .unwrap();
+    form.update(size, scale).unwrap();
+    let bitmap = gpu
+        .render(
+            form.ui.scene(),
+            [
+                (size.width * scale).round() as u32,
+                (size.height * scale).round() as u32,
+            ],
+            scale,
+        )
+        .unwrap();
+    // Sample open space away from text, glyphs and rules in each fixture.
+    let sample = |pixels: &[u8], (x, y): (f32, f32)| -> [u8; 3] {
+        let i = (((y * scale).round() as u32 * bitmap.width() + (x * scale).round() as u32) * 4)
+            as usize;
+        pixels[i..i + 3].try_into().unwrap()
+    };
+    let (hot, selected) = match name {
+        "grid" => ((543., 235.), (543., 217.)),
+        "inspector" => ((170., 120.), (130., 95.)),
+        "ribbon" => ((83., 115.), (305., 116.)),
+        _ => unreachable!(),
+    };
+    let pixels = bitmap.pixels();
+    assert_ne!(
+        sample(pixels, hot),
+        sample(idle, hot),
+        "{name} {variant} {scale} hover"
+    );
+    assert_ne!(sample(pixels, hot), sample(pixels, selected));
+    if name == "ribbon" {
+        assert_ne!(sample(pixels, selected), sample(idle, selected));
+        assert_eq!(sample(pixels, selected), sample(pixels, (55., 23.)));
+    } else {
+        assert_eq!(sample(pixels, selected), sample(idle, selected));
+        if name == "inspector" {
+            assert_eq!(sample(pixels, hot), sample(pixels, (460., 120.)));
+        }
+    }
+    if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+        let file = format!("{name}-hover-{variant}-{}.png", (scale * 100.) as u32);
+        std::fs::write(
+            std::path::Path::new(&dir).join(file),
+            encode_bitmap_png(&bitmap).unwrap(),
+        )
+        .unwrap();
+    }
+    form.ui.dispatch(InputEvent::PointerLeft).unwrap();
+    if name == "ribbon" {
+        assert!(form.ui.commands_mut().activate(&pin));
+    }
+    form.update(size, scale).unwrap();
+    form.ui.set_visual_transitions(transitions);
 }

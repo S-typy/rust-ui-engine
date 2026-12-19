@@ -120,6 +120,15 @@ fn render_table_visual_states() {
                     )
                     .unwrap();
                 }
+                crate::visual_tests::render_hover(
+                    &mut gpu,
+                    form,
+                    name,
+                    variant,
+                    size,
+                    scale,
+                    bitmap.pixels(),
+                );
             }
         }
         let size = Size::new(1360., 900.);

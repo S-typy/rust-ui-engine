@@ -114,6 +114,33 @@ pub(crate) struct ResolvedButtonStyle {
 }
 
 impl ButtonStyle {
+    /// Apply the same defaults to commands in the ribbon and quick access toolbar.
+    pub(crate) fn resolve_ribbon(
+        mut self,
+        theme: Theme,
+        state: ButtonVisualState,
+    ) -> ResolvedButtonStyle {
+        if theme.uses_fluent_shades() {
+            if state.checked {
+                self.checked
+                    .background
+                    .get_or_insert(theme.selection_fill(false, false));
+                self.hovered
+                    .background
+                    .get_or_insert(theme.selection_fill(true, false));
+                self.pressed
+                    .background
+                    .get_or_insert(theme.selection_fill(true, true));
+            } else {
+                self.hovered.background.get_or_insert(theme.surface_hover());
+                self.pressed
+                    .background
+                    .get_or_insert(theme.selection_fill(false, false));
+            }
+        }
+        self.resolve_chrome(theme, state, ButtonChrome::Flat)
+    }
+
     pub(crate) fn resolve_chrome(
         mut self,
         theme: Theme,
@@ -395,6 +422,42 @@ mod tests {
         assert_eq!(result.border, color);
         assert_eq!(result.bottom_border, color);
         assert_eq!(result.checkmark, Color::rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn ribbon_uses_the_data_selection_fill_without_overriding_authored_states() {
+        let custom = Color::rgb(125, 43, 78);
+        for theme in [
+            Theme::FluentLight,
+            Theme::FluentDark,
+            Theme::HighContrastDark,
+            Theme::Light,
+        ] {
+            for (hovered, pressed) in [(false, false), (true, false), (true, true)] {
+                let state = ButtonVisualState {
+                    checked: true,
+                    hovered,
+                    pressed,
+                    ..Default::default()
+                };
+                let mut style = ButtonStyle::default();
+                let color = style.resolve_ribbon(theme, state).background;
+                if theme.uses_fluent_shades() {
+                    assert_eq!(color, theme.selection_fill(hovered, pressed));
+                } else {
+                    assert_eq!(
+                        color,
+                        style
+                            .resolve_chrome(theme, state, ButtonChrome::Flat)
+                            .background
+                    );
+                }
+                style.checked.background = Some(custom);
+                style.hovered.background = Some(custom);
+                style.pressed.background = Some(custom);
+                assert_eq!(style.resolve_ribbon(theme, state).background, custom);
+            }
+        }
     }
 
     #[test]

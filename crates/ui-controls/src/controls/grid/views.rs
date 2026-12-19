@@ -211,8 +211,14 @@ impl GridState {
             .max(0.0),
         )
     }
-    pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame, group: Color) {
-        self.painter().decorate_frame(bounds, frame, group);
+    pub(super) fn decorate_frame(
+        &self,
+        bounds: Rect,
+        frame: &mut GridFrame,
+        theme: Theme,
+        hover: Option<GridHover>,
+    ) {
+        self.painter().decorate_frame(bounds, frame, theme, hover);
     }
     pub(super) fn decorate_outer(&self, bounds: Rect, scene: &mut Scene, band_fill: Color) {
         self.painter()
@@ -236,7 +242,13 @@ struct PresentationPainter<'a> {
     line_height: f32,
 }
 impl PresentationPainter<'_> {
-    pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame, group: Color) {
+    pub(super) fn decorate_frame(
+        &self,
+        bounds: Rect,
+        frame: &mut GridFrame,
+        theme: Theme,
+        hover: Option<GridHover>,
+    ) {
         let options = &self.source.presentation;
         let palette = self.model.palette;
         if options.view == GridViewMode::Cards {
@@ -277,10 +289,24 @@ impl PresentationPainter<'_> {
                     6.0,
                     if row.selected {
                         palette.selection
+                    } else if let Some(h) = hover.filter(|h| h.contains(clip)) {
+                        h.fill
                     } else {
                         palette.alternate_row
                     },
                 );
+                if theme.uses_fluent_shades()
+                    && row.selected
+                    && card.width >= 8.
+                    && card.height >= 14.
+                {
+                    frame.scene.rounded_fill(
+                        Rect::new(card.x + 2., card.y + 5., 3., card.height - 10.),
+                        clip,
+                        1.5,
+                        palette.focus,
+                    );
+                }
                 let mut cells = Vec::new();
                 for (index, column) in columns.iter().enumerate() {
                     let rect = Rect::new(
@@ -514,7 +540,12 @@ impl PresentationPainter<'_> {
                     .bounds
                     .intersection(bounds)
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-                frame.scene.fill(rect, group);
+                frame.scene.fill(
+                    rect,
+                    hover
+                        .filter(|h| h.contains(rect))
+                        .map_or(theme.table().group, |h| h.fill),
+                );
                 if options.view == GridViewMode::Table {
                     palette.paint_cell_edges(&mut frame.scene, row_rect, rect);
                 }
@@ -1092,7 +1123,7 @@ impl Controls {
             cell_templates: &grid.cell_templates,
             line_height: grid.metrics.line,
         };
-        painter.decorate_frame(bounds, &mut frame, self.theme.table().group);
+        painter.decorate_frame(bounds, &mut frame, self.theme, None);
         let mut scene = frame.scene.clone();
         painter.decorate_outer(bounds, &frame, &mut scene, self.theme.grid_band_fill());
         // Validate the final decorated runs and use their real shaped line

@@ -200,6 +200,12 @@ moves. A read-only property with a description can be selected for inspection.
 Run `cargo run -p xaml-form -- --property-editors` for the editor catalog.
 Use `--property-publication` to inspect one publication or `--properties` for two documents together.
 
+In the built-in light and dark Fluent themes, pointing at a property name
+or its value highlights the entire row. The selected property keeps its
+selection color and description. Hovering does not activate the editor.
+Touch density disables this row highlight. The divider keeps its own
+resize feedback.
+
 ## Cell editors
 
 Set `Editor` on a property to choose the control that prepares its typed value.

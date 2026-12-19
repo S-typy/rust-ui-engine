@@ -883,3 +883,55 @@ fn changing_row_metrics_preserves_the_top_record_without_reading_the_source() {
     assert_eq!(grid.first_at_offset(grid.scroll_offset().1), 123);
     assert_eq!((source.reads.get(), source.lookups.get()), reads);
 }
+
+#[test]
+fn hover_reprojects_a_stationary_pointer_without_changing_hits_or_reading_more_rows() {
+    let mut source = IndexedRows::new(1_000_000);
+    let mut grid = TreeGrid::new(columns(3)).unwrap();
+    grid.refresh(&mut source).unwrap();
+    let bounds = Rect::new(8., 4., 335., 280.);
+    let header = GridHeaderState {
+        hide_idle_filters: true,
+        ..Default::default()
+    };
+    let base = grid
+        .paint_content_with_header(&source, bounds, header)
+        .unwrap();
+    let fill = rust_desktop_ui_core::Color::rgb(196, 218, 242);
+    let pointer = GridHover {
+        position: Point::new(52., base.semantics.rows[1].bounds.y + 5.),
+        fill,
+    };
+    let paint = |grid: &mut TreeGrid, at: GridHover| {
+        grid.paint_content_with_hover(&source, bounds, header, Some(at))
+            .unwrap()
+    };
+    let before = source.reads.get();
+    let hot = paint(&mut grid, pointer);
+    assert_eq!(source.reads.get() - before, base.stats.cells_read);
+    assert_eq!(base.semantics, hot.semantics);
+    assert_eq!(base.hits, hot.hits);
+    let coverage = |frame: &GridFrame| {
+        frame
+            .scene
+            .rectangles
+            .iter()
+            .filter(|r| r.color == fill)
+            .map(|r| r.bounds)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(coverage(&hot), [base.semantics.rows[1].bounds]);
+    grid.scroll_to(0., grid.record_top(50_000)).unwrap();
+    let moved = paint(&mut grid, pointer);
+    assert_eq!(coverage(&moved), [moved.semantics.rows[1].bounds]);
+    assert_ne!(hot.semantics.rows[1].key, moved.semantics.rows[1].key);
+    let over_header = GridHover {
+        position: Point::new(60., 9.),
+        fill,
+    };
+    let titles = paint(&mut grid, over_header);
+    let cells = coverage(&titles);
+    assert_eq!(cells.len(), 1);
+    assert!(over_header.contains(cells[0]));
+    assert_eq!(base.header_filters, titles.header_filters);
+}

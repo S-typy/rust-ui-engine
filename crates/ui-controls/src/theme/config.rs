@@ -390,6 +390,19 @@ impl Theme {
         mix(self.chrome().flyout_surface, selected, strength)
     }
 
+    /// Opaque so a hovered row looks the same over both alternating surfaces.
+    pub(crate) fn surface_hover(self) -> Color {
+        if self.uses_fluent_shades() {
+            mix(
+                self.chrome().card_surface,
+                self.tokens().focus,
+                if self.is_dark() { 0.095 } else { 0.055 },
+            )
+        } else {
+            self.chrome().control_hover
+        }
+    }
+
     pub(crate) fn indicator_outline(self, hovered: bool, pressed: bool) -> Color {
         let tokens = self.tokens();
         let amount = if pressed {
@@ -444,7 +457,11 @@ impl Theme {
         } else if self.is_dark() {
             TableTokens {
                 header: Color::rgb(44, 46, 49),
-                group: Color::rgb(43, 53, 63),
+                group: if self.uses_fluent_shades() {
+                    Color::rgb(52, 55, 59)
+                } else {
+                    Color::rgb(43, 53, 63)
+                },
                 line: if self == Theme::Dark {
                     Color::rgb(125, 132, 139)
                 } else {
@@ -456,7 +473,11 @@ impl Theme {
         } else {
             TableTokens {
                 header: Color::rgb(249, 250, 251),
-                group: Color::rgb(241, 246, 251),
+                group: if self.uses_fluent_shades() {
+                    Color::rgb(239, 242, 245)
+                } else {
+                    Color::rgb(241, 246, 251)
+                },
                 line: if matches!(self, Theme::Light | Theme::Compact) {
                     Color::rgb(160, 166, 172)
                 } else {
@@ -497,7 +518,7 @@ impl Theme {
             text: tokens.text,
             muted: tokens.muted,
             line: table.line,
-            selection: tokens.selected,
+            selection: self.selection_fill(false, false),
             selection_text: tokens.text,
             focus: tokens.focus,
             error: tokens.error,
@@ -507,6 +528,9 @@ impl Theme {
     }
 
     pub(crate) fn inspector_alternate_row(self) -> Color {
+        if self.uses_fluent_shades() {
+            return self.grid_alternate_row();
+        }
         if self
             .configuration()
             .is_some_and(|c| c.palette.is_some() || c.mode.is_high_contrast())
@@ -524,7 +548,15 @@ impl Theme {
         {
             return tokens.canvas;
         }
-        mix(self.chrome().card_surface, tokens.canvas, 0.25)
+        mix(
+            self.chrome().card_surface,
+            tokens.canvas,
+            if self.uses_fluent_shades() {
+                0.38
+            } else {
+                0.25
+            },
+        )
     }
 
     /// Opaque rule between table cells. Explicit palettes supply their own border color.
@@ -683,6 +715,16 @@ mod tests {
                 );
             }
             assert!(contrast(theme.table().selected_line, tokens.selected) >= 2.);
+            if theme.uses_fluent_shades() {
+                let hover = theme.surface_hover();
+                let selection = theme.selection_fill(false, false);
+                assert_ne!(hover, selection);
+                assert_ne!(hover, theme.grid_alternate_row());
+                assert_eq!(theme.grid_alternate_row(), theme.inspector_alternate_row());
+                assert!(contrast(tokens.text, hover) >= 4.5);
+                assert!(contrast(line, hover) >= 2.);
+                assert!(contrast(theme.table().selected_line, selection) >= 2.);
+            }
             assert!(contrast(tokens.text, theme.table().group) >= 4.5);
         }
         for theme in [Theme::HighContrastLight, Theme::HighContrastDark] {

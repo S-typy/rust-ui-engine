@@ -755,3 +755,39 @@ fn inspector_selection_follows_the_property_and_stops_before_the_editor() {
         grid.cancel(&mut ui, name).unwrap();
     }
 }
+
+#[test]
+fn inspector_hover_covers_both_columns_but_keeps_the_selected_property() {
+    let (mut ui, mut grid, _) = fixture();
+    let size = Size::new(960., 700.);
+    grid.begin_edit(&mut ui, "count").unwrap();
+    ui.update(size).unwrap();
+    let row = ui
+        .runtime
+        .bounds(grid.property_row("name").unwrap())
+        .unwrap();
+    let focus = ui.runtime.focused();
+    let hot = |ui: &Controls| {
+        ui.scene()
+            .rectangles
+            .iter()
+            .any(|r| r.color == ui.theme().surface_hover() && r.bounds == row)
+    };
+    for x in [row.x + 22., row.x + row.width * 0.72] {
+        ui.dispatch(InputEvent::PointerMoved {
+            position: Point::new(x, row.y + row.height * 0.5),
+        })
+        .unwrap();
+        ui.update(size).unwrap();
+        assert!(
+            hot(&ui),
+            "missing property hover at {x} on {row:?}, target {:?}, owner {:?}",
+            ui.runtime.hovered(),
+            ui.inspector_hover
+        );
+        assert_eq!(focus, ui.runtime.focused());
+    }
+    ui.dispatch(InputEvent::PointerLeft).unwrap();
+    ui.update(size).unwrap();
+    assert!(!hot(&ui));
+}

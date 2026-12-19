@@ -102,7 +102,7 @@ fn table_rules_follow_stacked_fields_through_bands_headers_filters_and_selection
             at(cell.x + cell.width - 0.5, cell.y + 4.),
             theme.table().selected_line
         );
-        assert_eq!(at(x, cell.y + 3.), theme.tokens().selected);
+        assert_eq!(at(x, cell.y + 3.), theme.selection_fill(false, false));
         let filter_height = grid.filter_height(grid.bounds.unwrap());
         for y in [
             header.y - filter_height,      // band
@@ -1337,4 +1337,105 @@ fn active_filter_sort_groups_and_footer_move_together_when_a_derived_value_chang
         source.borrow().value(i64::MIN, "amount"),
         Some(&CellValue::Integer(4))
     );
+}
+
+#[test]
+fn hover_crosses_the_selector_without_moving_selection_and_clears_on_exit() {
+    let size = Size::new(600., 400.);
+    for theme in [Theme::FluentLight, Theme::FluentDark] {
+        let (mut ui, id, _) = fixture();
+        ui.set_theme(theme).unwrap();
+        ui.set_grid_workflow_rows(id, false, true).unwrap();
+        ui.set_grid_selected_key(id, Some(0)).unwrap();
+        ui.update(size).unwrap();
+        let bounds = ui.grids[&id].bounds.unwrap();
+        let row = ui
+            .grid_frame(id)
+            .unwrap()
+            .semantics
+            .rows
+            .iter()
+            .find(|r| r.key == row_key(i64::MAX))
+            .unwrap()
+            .bounds;
+        let y = point_in(row).y;
+        let samples = |ui: &Controls| {
+            [bounds.x + 4., row.x + 20.].map(|x| {
+                ui.scene()
+                    .rectangles
+                    .iter()
+                    .rev()
+                    .find(|r| r.bounds.contains(x, y))
+                    .unwrap()
+                    .color
+            })
+        };
+        let initial = samples(&ui);
+        assert_ne!(initial[1], theme.surface_hover());
+        for x in [row.x + 80., bounds.x + 12.] {
+            ui.dispatch(InputEvent::PointerMoved {
+                position: Point::new(x, y),
+            })
+            .unwrap();
+            ui.update(size).unwrap();
+            assert_eq!(samples(&ui), [theme.surface_hover(); 2]);
+            assert_eq!(ui.grid_selected_key(id), Some(0));
+        }
+        for event in [InputEvent::PointerLeft, InputEvent::WindowFocused(false)] {
+            ui.dispatch(InputEvent::PointerMoved {
+                position: Point::new(row.x + 80., y),
+            })
+            .unwrap();
+            ui.dispatch(event).unwrap();
+            ui.update(size).unwrap();
+            assert_eq!(samples(&ui), initial);
+        }
+    }
+}
+
+#[test]
+fn cards_keep_their_own_hover_and_selection_when_sharing_a_lane() {
+    let (mut ui, id, _) = fixture();
+    ui.set_grid_presentation(
+        id,
+        GridPresentationSettings {
+            view: GridViewMode::Cards,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.set_grid_selected_key(id, Some(0)).unwrap();
+    let size = Size::new(600., 400.);
+    ui.update(size).unwrap();
+    let other = ui
+        .grid_frame(id)
+        .unwrap()
+        .semantics
+        .rows
+        .iter()
+        .find(|r| r.key == row_key(i64::MIN))
+        .unwrap()
+        .bounds;
+    ui.dispatch(InputEvent::PointerMoved {
+        position: point_in(other),
+    })
+    .unwrap();
+    ui.update(size).unwrap();
+    let frame = ui.grid_frame(id).unwrap();
+    let hot = frame
+        .scene
+        .rounded_rectangles
+        .iter()
+        .filter(|r| r.color == ui.theme().surface_hover())
+        .collect::<Vec<_>>();
+    assert_eq!(hot.len(), 1);
+    assert_eq!(hot[0].bounds, other);
+    assert!(
+        frame
+            .scene
+            .rounded_rectangles
+            .iter()
+            .any(|r| r.color == ui.theme().selection_fill(false, false) && r.bounds != other)
+    );
+    assert_eq!(ui.grid_selected_key(id), Some(0));
 }

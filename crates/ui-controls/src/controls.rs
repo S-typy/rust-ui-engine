@@ -613,7 +613,7 @@ struct Control {
     key_tip: Option<String>,
     split_parts: Option<SplitButton>,
     split_owner: Option<WidgetId>,
-    ribbon_surface: bool,
+    ribbon_surface: Option<f32>,
     ribbon_command: bool,
     ribbon_caption: bool,
     surface: Option<SurfaceKind>,
@@ -758,6 +758,7 @@ pub struct Controls {
     rich: selection::RichControls,
     scroll_drag: Option<scroll::ScrollDrag>,
     scroll_pointer: Option<Point>,
+    inspector_hover: Option<WidgetId>,
     scroll_tracks: Vec<Rect>,
     editor_scroll_drag: Option<editor_navigation::EditorScrollDrag>,
     groups: HashMap<WidgetId, groups::GroupState>,
@@ -882,6 +883,7 @@ impl Controls {
             rich: Default::default(),
             scroll_drag: None,
             scroll_pointer: None,
+            inspector_hover: None,
             scroll_tracks: Vec::new(),
             editor_scroll_drag: None,
             groups: HashMap::new(),
@@ -1621,7 +1623,7 @@ impl Controls {
                 key_tip: None,
                 split_parts: None,
                 split_owner: None,
-                ribbon_surface: false,
+                ribbon_surface: None,
                 ribbon_command: false,
                 ribbon_caption: false,
                 surface: None,
@@ -2584,6 +2586,7 @@ impl Controls {
         let mut delta = self.runtime.update(&mut self.layout, viewport)?;
         self.viewport = viewport;
         add_stats(&mut delta, self.settle_control_geometry(viewport)?);
+        self.sync_inspector_hover();
         self.tooltip_sync();
         if delta.paint_passes > 0 || self.scene_dirty {
             self.rebuild_scene()?;
@@ -3683,8 +3686,14 @@ impl Controls {
                     }
                     continue;
                 }
-                if control.ribbon_surface {
-                    appearance::paint_ribbon(&mut self.scene, bounds, clip, self.theme);
+                if let Some(caption_height) = control.ribbon_surface {
+                    appearance::paint_ribbon(
+                        &mut self.scene,
+                        bounds,
+                        clip,
+                        self.theme,
+                        caption_height,
+                    );
                     continue;
                 }
                 if control.surface == Some(SurfaceKind::Card) {
@@ -3770,7 +3779,20 @@ impl Controls {
                             });
                             self.scene.fill_rect(
                                 strip,
-                                settings.foreground.unwrap_or(self.theme.chrome().divider),
+                                settings.foreground.unwrap_or_else(|| {
+                                    if hairline
+                                        && self
+                                            .runtime
+                                            .tree()
+                                            .parent(id)
+                                            .and_then(|p| self.controls.get(&p))
+                                            .is_some_and(|p| p.ribbon_surface.is_some())
+                                    {
+                                        self.theme.table().inspector_line
+                                    } else {
+                                        self.theme.chrome().divider
+                                    }
+                                }),
                                 edge,
                             );
                         }
@@ -3813,6 +3835,8 @@ impl Controls {
                 let radio = matches!(control.kind, Kind::Radio { .. });
                 let mut style = if indicator {
                     control.button_style.resolve(self.theme, state, true)
+                } else if control.ribbon_command {
+                    control.button_style.resolve_ribbon(self.theme, state)
                 } else {
                     control
                         .button_style

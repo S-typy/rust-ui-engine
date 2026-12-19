@@ -1055,7 +1055,7 @@ impl Ribbon {
                     ..Default::default()
                 },
             )?;
-            ui.set_ribbon_surface(groups_row)?;
+            let mut caption_height = 0.;
             self.body = Some(groups_row);
             if let Some(tab) = self
                 .model
@@ -1065,6 +1065,13 @@ impl Ribbon {
                 .cloned()
             {
                 self.presentations = measured.widths.layout_groups(&tab, available);
+                if self
+                    .presentations
+                    .iter()
+                    .any(|group| matches!(group, RibbonPresentation::Full(_)))
+                {
+                    caption_height = metrics.caption + 2. * SURFACE_PADDING;
+                }
                 for (index, presentation) in self.presentations.clone().into_iter().enumerate() {
                     if index > 0 {
                         ui.separator(
@@ -1168,6 +1175,7 @@ impl Ribbon {
                     }
                 }
             }
+            ui.set_ribbon_surface(groups_row, caption_height)?;
         }
         self.finish_content_layout(ui, metrics, &measured.widths)?;
         self.sync_backstage_geometry(ui)?;

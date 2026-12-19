@@ -537,7 +537,7 @@ fn fluent_depth_preserves_surface_geometry_and_omits_custom_and_contrast_effects
     ] {
         let mut scene = Scene::default();
         appearance::paint_card(&mut scene, bounds, clip, theme.panel_surface(false), None);
-        appearance::paint_ribbon(&mut scene, bounds, clip, theme);
+        appearance::paint_ribbon(&mut scene, bounds, clip, theme, 0.);
         appearance::paint_flyout(&mut scene, bounds, clip, theme);
         // Each face and border retain their order without extra rectangle layers.
         assert_eq!(scene.rounded_rectangles.len(), 6);

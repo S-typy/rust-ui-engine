@@ -577,13 +577,25 @@ impl TreeGrid {
         bounds: Rect,
         header: crate::GridHeaderState,
     ) -> Result<GridFrame, GridError> {
+        self.paint_content_with_hover(source, bounds, header, None)
+    }
+
+    /// Like [`Self::paint_content_with_header`], with optional pointer feedback.
+    /// The current geometry determines the hovered record even after scrolling.
+    pub fn paint_content_with_hover(
+        &mut self,
+        source: &impl TreeDataSource,
+        bounds: Rect,
+        header: crate::GridHeaderState,
+        hover: Option<crate::GridHover>,
+    ) -> Result<GridFrame, GridError> {
         if !bounds.is_valid() {
             return Err(GridError::InvalidGeometry(
                 "grid bounds must be finite and nonnegative",
             ));
         }
         self.set_viewport(Size::new(bounds.width, bounds.height))?;
-        let frame = TreeGridView::paint_content(self, source, bounds, header)?;
+        let frame = TreeGridView::paint_content(self, source, bounds, header, hover)?;
         let index = self.first_at_offset(self.scroll_y);
         self.viewport_anchor = Some(crate::TreeScrollAnchor {
             key: frame

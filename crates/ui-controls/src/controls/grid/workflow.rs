@@ -24,6 +24,7 @@ pub(super) struct Gesture {
 #[derive(Default)]
 pub(super) struct Workflow {
     pub(super) hovered_header: Option<ColumnId>,
+    pub(super) pointer: Option<Point>,
     edit_on_click: bool,
     last_click: Option<(i64, String, Point, Instant)>,
     auto_filter: bool,
@@ -178,7 +179,14 @@ impl GridState {
         }
         Some((data_key(row), self.source.fields[column.0 as usize].clone()))
     }
-    pub(super) fn paint_workflow(&self, b: Rect, scene: &mut Scene) {
+    pub(super) fn paint_workflow(
+        &self,
+        b: Rect,
+        scene: &mut Scene,
+        theme: Theme,
+        hover: Option<GridHover>,
+    ) {
+        let fluent = theme.uses_fluent_shades();
         let palette = self.model.palette;
         let label = |scene: &mut Scene, r: Rect, text: String| {
             views::draw_text(scene, r, r, text, palette.text, 400, 13.)
@@ -213,17 +221,73 @@ impl GridState {
             palette.paint_cell_edges(scene, selector, selector);
         }
         for row in &self.frame.semantics.rows {
-            if self.source.projection.synthetic.contains_key(&row.key) {
+            if let Some(synthetic) = self.source.projection.synthetic.get(&row.key) {
+                if fluent
+                    && selector.width > 0.
+                    && matches!(
+                        synthetic.identity,
+                        projection::SyntheticIdentity::Group(_)
+                            | projection::SyntheticIdentity::Branch(..)
+                            | projection::SyntheticIdentity::Footer(..)
+                    )
+                {
+                    // Continue the group all the way to the outer frame. Avoid
+                    // a false bottom edge on the last partially visible row.
+                    let strip =
+                        Rect::new(selector.x, row.bounds.y, selector.width, row.bounds.height);
+                    let color = if matches!(
+                        synthetic.identity,
+                        projection::SyntheticIdentity::Footer(..)
+                    ) {
+                        palette.header
+                    } else {
+                        hover
+                            .filter(|h| h.contains(row.bounds))
+                            .map_or(theme.table().group, |h| h.fill)
+                    };
+                    scene.fill(strip, color);
+                    let bottom = selector.y
+                        + selector.height
+                        + (self.model.record_top(row.index) - self.model.scroll_offset().1) as f32
+                        + self.model.record_height(row.index);
+                    if let Some(edge) =
+                        Rect::new(strip.x, bottom - 1., strip.width, 1.).intersection(strip)
+                    {
+                        scene.fill_rect(edge, palette.line, Some(RuleEdge::Bottom));
+                    }
+                }
                 continue;
             }
             if selector.width > 0. {
                 let r = Rect::new(selector.x, row.bounds.y, selector.width, row.bounds.height);
                 if let Some(r) = r.intersection(b) {
-                    scene.fill(r, palette.header);
+                    let fill = if fluent && row.selected {
+                        palette.selection
+                    } else if let Some(h) = hover.filter(|h| h.contains(row.bounds)) {
+                        h.fill
+                    } else if fluent {
+                        if row.index.is_multiple_of(2) {
+                            palette.background
+                        } else {
+                            palette.alternate_row
+                        }
+                    } else {
+                        palette.header
+                    };
+                    scene.fill(r, fill);
                     let y = selector.y
                         + selector.height
                         + (self.model.record_top(row.index) - self.model.scroll_offset().1) as f32;
                     let cell = Rect::new(r.x, y, r.width, self.model.record_height(row.index));
+                    if fluent && row.selected && cell.width >= 24. && cell.height >= 14. {
+                        scene.rounded_fill(
+                            Rect::new(cell.x + 1.5, cell.y + 5., 2.5, cell.height - 10.),
+                            r,
+                            1.5,
+                            palette.focus,
+                        );
+                    }
+                    // This seam belongs to the selector column, including on selected rows.
                     palette.paint_cell_edges(scene, cell, r);
                     if self
                         .source

@@ -389,7 +389,13 @@ impl Controls {
     }
 }
 
-pub(super) fn paint_ribbon(scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
+pub(super) fn paint_ribbon(
+    scene: &mut Scene,
+    bounds: Rect,
+    clip: Rect,
+    theme: Theme,
+    caption_height: f32,
+) {
     let chrome = theme.chrome();
     let metrics = theme.metrics();
     let radius = metrics.surface_radius;
@@ -402,6 +408,25 @@ pub(super) fn paint_ribbon(scene: &mut Scene, bounds: Rect, clip: Rect, theme: T
         shadow: theme.elevation(Elevation::Ribbon),
     }
     .paint(scene, bounds, clip);
+    if caption_height > 0. && theme.uses_fluent_shades() {
+        let height = caption_height.min(bounds.height);
+        let band = Rect::new(
+            bounds.x,
+            bounds.y + bounds.height - height,
+            bounds.width,
+            height,
+        );
+        if let Some(view) = clip.intersection(band) {
+            // Crop the same rounded interior as the command surface.
+            editor_fill(
+                scene,
+                inset(bounds, metrics.border_width),
+                view,
+                (radius - metrics.border_width).max(0.),
+                theme.table().group,
+            );
+        }
+    }
 }
 
 /// Passed down the paint traversal, so transparent layout wrappers do not
@@ -418,7 +443,7 @@ impl Controls {
         let Some(control) = self.controls.get(&id) else {
             return inherited;
         };
-        if control.popup_surface || control.ribbon_surface {
+        if control.popup_surface || control.ribbon_surface.is_some() {
             return PanelLayer::Raised;
         }
         if !matches!(control.kind, Kind::Panel | Kind::Scroll { .. }) {

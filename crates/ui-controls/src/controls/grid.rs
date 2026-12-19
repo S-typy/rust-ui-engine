@@ -5,7 +5,7 @@ use rust_desktop_ui_data::{
     CellValue, DataChange, DataQuery, DataSource, DataTable, SortDescriptor,
 };
 use rust_desktop_ui_treegrid::{
-    ColumnId, GridColumn, GridFrame, GridKey, GridPalette, GridQuery, HeaderDragMotion,
+    ColumnId, GridColumn, GridFrame, GridHover, GridKey, GridPalette, GridQuery, HeaderDragMotion,
     HeaderDragPreview, RowKey, SelectionModifiers, SortDirection, SortOrder, TreeDataSource,
     TreeGrid,
 };
@@ -1685,6 +1685,7 @@ impl Controls {
         for grid in self.grids.values_mut() {
             grid.cancel_pointer();
             grid.workflow.hovered_header = None;
+            grid.workflow.pointer = None;
         }
     }
 
@@ -1792,11 +1793,42 @@ impl Controls {
             }
             // Thumb positions must use the offset after selection reveal/clamping.
             grid.scroll_geometry(grid.presentation_bounds(bounds));
+            let allow_hover = available
+                && !grid.pointer_captured()
+                && grid.workflow.panel.is_none()
+                && grid.chooser.is_none()
+                && self.popup.is_none()
+                && self.rich.popup.is_none()
+                && self.runtime.captured().is_none();
+            let fluent = self.theme.uses_fluent_shades();
+            let track = fluent && self.theme.density() != crate::ThemeDensity::Touch;
+            // Keep the pointer, not a row key. Reprojection and scrolling change
+            // the record at the same physical position without another move.
+            let hover = grid
+                .workflow
+                .pointer
+                .filter(|_| allow_hover && track)
+                .filter(|p| {
+                    bounds.contains(p.x, p.y)
+                        && self
+                            .runtime
+                            .clip(id)
+                            .is_some_and(|clip| clip.contains(p.x, p.y))
+                })
+                .map(|mut position| {
+                    if position.y >= view_bounds.y + grid.model.config().header_height {
+                        position.x = position.x.max(view_bounds.x);
+                    }
+                    GridHover {
+                        position,
+                        fill: self.theme.surface_hover(),
+                    }
+                });
             let header = rust_desktop_ui_treegrid::GridHeaderState {
                 hovered: grid
                     .workflow
                     .hovered_header
-                    .filter(|_| !grid.pointer_captured() && grid.workflow.panel.is_none()),
+                    .filter(|_| allow_hover && !track),
                 open_filter: match &grid.workflow.panel {
                     Some(workflow::Panel::Facet(popup)) => grid
                         .source
@@ -1811,16 +1843,16 @@ impl Controls {
             };
             let mut frame = grid
                 .model
-                .paint_content_with_header(&grid.source, view_bounds, header)
+                .paint_content_with_hover(&grid.source, view_bounds, header, hover)
                 .map_err(error)?;
             if grid.measure_visible_rows(&frame, &mut self.engine)? {
                 let body = grid.scroll_geometry(grid.presentation_bounds(bounds));
                 frame = grid
                     .model
-                    .paint_content_with_header(&grid.source, body, header)
+                    .paint_content_with_hover(&grid.source, body, header, hover)
                     .map_err(error)?;
             }
-            grid.decorate_frame(view_bounds, &mut frame, self.theme.table().group);
+            grid.decorate_frame(view_bounds, &mut frame, self.theme, hover);
             views::center_scene_text(&mut frame.scene, &mut self.engine)?;
             grid.frame = frame;
             for row in &mut grid.frame.semantics.rows {
@@ -1838,7 +1870,7 @@ impl Controls {
                 let radius = bar.thumb.width.min(bar.thumb.height) * 0.5;
                 scene.rounded_fill(bar.thumb, bar.track, radius, theme.muted);
             }
-            grid.paint_workflow(bounds, &mut scene);
+            grid.paint_workflow(bounds, &mut scene, self.theme, hover);
             grid.update_search_marks();
             grid.paint_navigation(bounds, &mut scene);
             grid.source_error = grid
@@ -1941,7 +1973,7 @@ impl Controls {
         Ok(())
     }
 
-    fn update_header_hover(&mut self, event: &InputEvent, hit: Option<WidgetId>) {
+    fn update_grid_hover(&mut self, event: &InputEvent, hit: Option<WidgetId>) {
         if self.grids.is_empty() {
             return;
         }
@@ -1949,6 +1981,7 @@ impl Controls {
             InputEvent::PointerMoved { position }
             | InputEvent::PointerUp { position, .. }
             | InputEvent::PointerDown { position, .. }
+            | InputEvent::Wheel { position, .. }
                 if self.popup.is_none() && self.rich.popup.is_none() =>
             {
                 hit.filter(|id| self.is_enabled(*id))
@@ -1960,13 +1993,13 @@ impl Controls {
             _ => return,
         };
         for (id, grid) in &mut self.grids {
-            let hovered = pointer
-                .filter(|(target, _)| target == id)
-                .and_then(|(_, p)| match grid.frame.hit_test(p) {
-                    Some(rust_desktop_ui_treegrid::GridHitKind::Header(col)) => Some(col),
-                    _ => None,
-                });
-            if grid.workflow.hovered_header != hovered {
+            let position = pointer.filter(|(target, _)| target == id).map(|(_, p)| p);
+            let hovered = position.and_then(|p| match grid.frame.hit_test(p) {
+                Some(rust_desktop_ui_treegrid::GridHitKind::Header(col)) => Some(col),
+                _ => None,
+            });
+            if grid.workflow.hovered_header != hovered || grid.workflow.pointer != position {
+                grid.workflow.pointer = position;
                 grid.workflow.hovered_header = hovered;
                 self.scene_dirty = true;
             }
@@ -1975,7 +2008,7 @@ impl Controls {
 
     pub(super) fn grid_before_input(&mut self, event: &InputEvent) -> Result<bool, ControlError> {
         if self.popup.is_some() || self.rich.popup.is_some() {
-            self.update_header_hover(event, None);
+            self.update_grid_hover(event, None);
             return Ok(false);
         }
         if matches!(event, InputEvent::WindowFocused(false)) {
@@ -2023,7 +2056,7 @@ impl Controls {
             | InputEvent::Wheel { position, .. } => self.runtime.hit_test(*position),
             _ => self.runtime.focused(),
         };
-        self.update_header_hover(event, hit);
+        self.update_grid_hover(event, hit);
         if let InputEvent::PointerDown {
             position,
             button,

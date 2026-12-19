@@ -2,6 +2,21 @@ use rust_desktop_ui_core::{Color, Point, Rect, RuleEdge, Scene, TextAlign, TextR
 
 use crate::{ColumnId, GridError, RowKey, SortDirection, TreeDataSource, TreeGrid, VisibleRow};
 
+/// Transient fill under the pointer. The position is in the same logical
+/// coordinates as the viewport. It never changes selection or cell hit areas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridHover {
+    pub position: Point,
+    pub fill: Color,
+}
+
+impl GridHover {
+    /// Resolve against the visible part of a row or header after layout.
+    pub fn contains(self, clip: Rect) -> bool {
+        clip.contains(self.position.x, self.position.y)
+    }
+}
+
 /// Transient column feedback. Filter hit areas and title widths stay fixed even
 /// when an idle funnel is hidden. Hosts can keep all funnels visible for touch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +181,8 @@ impl TreeGridView {
         source: &impl TreeDataSource,
         bounds: Rect,
     ) -> Result<GridFrame, GridError> {
-        let mut frame = Self::paint_content(grid, source, bounds, GridHeaderState::default())?;
+        let mut frame =
+            Self::paint_content(grid, source, bounds, GridHeaderState::default(), None)?;
         frame.paint_header_feedback(grid, bounds);
         Ok(frame)
     }
@@ -176,6 +192,7 @@ impl TreeGridView {
         source: &impl TreeDataSource,
         bounds: Rect,
         state: GridHeaderState,
+        hover: Option<GridHover>,
     ) -> Result<GridFrame, GridError> {
         if !bounds.is_valid() {
             return Err(GridError::InvalidGeometry("invalid grid bounds"));
@@ -221,7 +238,7 @@ impl TreeGridView {
                 };
                 let y = body.y + (grid.record_top(index) - grid.scroll_y) as f32;
                 let row_bounds = Rect::new(body.x, y, body.width, grid.record_height(index));
-                paint_row(grid, source, &row, row_bounds, body, &mut frame);
+                paint_row(grid, source, &row, row_bounds, body, hover, &mut frame);
                 frame.rows.push(row);
             }
         }
@@ -246,12 +263,16 @@ impl TreeGridView {
             else {
                 continue;
             };
-            frame.scene.fill(clip, grid.palette.header);
+            let hot = hover.filter(|h| h.contains(clip));
+            frame
+                .scene
+                .fill(clip, hot.map_or(grid.palette.header, |h| h.fill));
             let mut trailing = cell.x + cell.width - 5.;
             let mid = cell.y + cell.height / 2.;
             let sorted = grid.query().sort.iter().position(|s| s.column == column.id);
-            let highlighted =
-                state.hovered == Some(column.id) || state.open_filter == Some(column.id);
+            let highlighted = hot.is_some()
+                || state.hovered == Some(column.id)
+                || state.open_filter == Some(column.id);
             if let Some(index) = sorted {
                 let direction = grid.query().sort[index].direction;
                 let sign = if direction == SortDirection::Ascending {
@@ -433,6 +454,7 @@ fn paint_row(
     row: &VisibleRow,
     bounds: Rect,
     body: Rect,
+    hover: Option<GridHover>,
     frame: &mut GridFrame,
 ) {
     let Some(row_clip) = bounds.intersection(body) else {
@@ -473,6 +495,8 @@ fn paint_row(
         row_clip,
         if selected {
             grid.palette.selection
+        } else if let Some(h) = hover.filter(|h| h.contains(row_clip)) {
+            h.fill
         } else if row.index.is_multiple_of(2) {
             grid.palette.background
         } else {

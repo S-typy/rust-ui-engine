@@ -541,6 +541,33 @@ impl Controls {
             Some(InspectorPart::ReadOnlyText {host}) if self.is_enabled(host))
     }
 
+    // Labels and transparent hosts have no native hover fill. Invalidate the
+    // inspector when the owning row changes, including after scrolling.
+    pub(in crate::controls) fn sync_inspector_hover(&mut self) {
+        let mut next = None;
+        if self.theme.uses_fluent_shades()
+            && self.theme.density() != crate::ThemeDensity::Touch
+            && !self.popup_open()
+            && self.runtime.captured().is_none()
+        {
+            let mut target = self.runtime.hovered();
+            while let Some(node) = target {
+                if matches!(
+                    self.controls.get(&node).and_then(|c| c.inspector_part),
+                    Some(InspectorPart::Row { .. })
+                ) {
+                    next = Some(node);
+                    break;
+                }
+                target = self.runtime.tree().parent(node);
+            }
+        }
+        if self.inspector_hover != next {
+            self.inspector_hover = next;
+            self.scene_dirty = true;
+        }
+    }
+
     pub(in crate::controls) fn paint_inspector_part(
         &mut self,
         id: WidgetId,
@@ -606,7 +633,9 @@ impl Controls {
                 selected,
                 divider_highlighted,
             } => {
-                let color = if alternate {
+                let color = if self.inspector_hover == Some(id) && !selected {
+                    self.theme.surface_hover()
+                } else if alternate {
                     self.theme.inspector_alternate_row()
                 } else {
                     chrome.card_surface
@@ -656,7 +685,7 @@ impl Controls {
                 let background = if state.pressed {
                     chrome.control_pressed
                 } else if state.hovered {
-                    chrome.control_hover
+                    self.theme.surface_hover()
                 } else {
                     self.theme.table().group
                 };
@@ -680,9 +709,19 @@ impl Controls {
                     color,
                 );
                 let title = self.controls[&id].label.clone();
+                let (leading, trailing) = if self.theme.uses_fluent_shades() {
+                    (18., 8.)
+                } else {
+                    (20., 4.)
+                };
                 let mut run = TextRun::new(
                     title,
-                    Rect::new(x + 20., b.y, (b.x + b.width - x - 24.).max(0.), b.height),
+                    Rect::new(
+                        x + leading,
+                        b.y,
+                        (b.x + b.width - x - leading - trailing).max(0.),
+                        b.height,
+                    ),
                     color,
                     13.,
                 );

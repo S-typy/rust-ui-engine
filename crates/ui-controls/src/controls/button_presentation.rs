@@ -216,7 +216,11 @@ impl Controls {
         Ok(())
     }
 
-    pub(crate) fn set_ribbon_surface(&mut self, id: WidgetId) -> Result<(), ControlError> {
+    pub(crate) fn set_ribbon_surface(
+        &mut self,
+        id: WidgetId,
+        caption_height: f32,
+    ) -> Result<(), ControlError> {
         if self.runtime.tree().node(id).is_none()
             || !self
                 .controls
@@ -227,7 +231,7 @@ impl Controls {
                 "Ribbon surface requires a Panel".into(),
             ));
         }
-        self.controls.get_mut(&id).unwrap().ribbon_surface = true;
+        self.controls.get_mut(&id).unwrap().ribbon_surface = Some(caption_height);
         self.scene_dirty = true;
         Ok(())
     }
@@ -357,11 +361,15 @@ impl Controls {
             focused: false,
             checked: primary.checked,
         };
-        let style = self.controls[&split.primary].button_style.resolve_chrome(
-            self.theme,
-            state,
-            ButtonChrome::Flat,
-        );
+        let primary = &self.controls[&split.primary];
+        let ribbon = primary.ribbon_command && self.theme.uses_fluent_shades();
+        let style = if ribbon {
+            primary.button_style.resolve_ribbon(self.theme, state)
+        } else {
+            primary
+                .button_style
+                .resolve_chrome(self.theme, state, ButtonChrome::Flat)
+        };
         editor_fill(
             &mut self.scene,
             bounds,
@@ -370,20 +378,25 @@ impl Controls {
             style.background,
         );
         if state.hovered || state.checked {
+            let divider = if ribbon {
+                self.theme.table().inspector_line
+            } else {
+                self.theme.tokens().border
+            };
             shape_border(
                 &mut self.scene,
                 bounds,
                 clip,
                 style.corner_radius,
                 1.0,
-                self.theme.tokens().border,
+                divider,
             );
             let Some(dropdown_bounds) = self.runtime.bounds(split.dropdown) else {
                 return;
             };
-            let rule = if self.controls[&split.dropdown].button_content_layout
-                == ButtonContentLayout::Above
-            {
+            let above =
+                self.controls[&split.dropdown].button_content_layout == ButtonContentLayout::Above;
+            let rule = if above {
                 Rect::new(
                     bounds.x + 3.0,
                     dropdown_bounds.y,
@@ -398,7 +411,15 @@ impl Controls {
                     (bounds.height - 6.0).max(0.0),
                 )
             };
-            fill_clipped(&mut self.scene, rule, clip, self.theme.tokens().border);
+            if ribbon {
+                if let Some(strip) = rule.intersection(clip) {
+                    use rust_desktop_ui_core::RuleEdge;
+                    let edge = if above { RuleEdge::Top } else { RuleEdge::Left };
+                    self.scene.fill_rect(strip, divider, Some(edge));
+                }
+            } else {
+                fill_clipped(&mut self.scene, rule, clip, divider);
+            }
         }
     }
 
@@ -776,9 +797,15 @@ pub(super) fn paint_group_caption(
     };
     let (caption, size) = limited_caption(engine, label, width, font_size, 1)?;
     if !caption.is_empty() {
+        let space = ((bounds.height - size.height) * 0.5).max(0.);
+        let offset = if theme.uses_fluent_shades() {
+            space.min(3.)
+        } else {
+            0.
+        };
         let text_bounds = Rect::new(
             bounds.x + 4.0,
-            bounds.y + ((bounds.height - size.height) * 0.5).max(0.0),
+            bounds.y + space + offset,
             width,
             size.height.min(bounds.height),
         );
@@ -790,7 +817,11 @@ pub(super) fn paint_group_caption(
                 .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
             text: caption,
             font_size,
-            color: theme.tokens().muted,
+            color: if theme.uses_fluent_shades() {
+                theme.tokens().text
+            } else {
+                theme.tokens().muted
+            },
             weight: 400,
             align: TextAlign::Center,
             wrap: false,
