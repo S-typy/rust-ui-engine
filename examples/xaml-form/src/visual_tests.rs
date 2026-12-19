@@ -888,3 +888,213 @@ fn render_icon_visual_states() {
         }
     }
 }
+
+/// Capture the same animation time at every DPI, independent of GPU latency.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_motion_visual_states() {
+    use rust_desktop_ui_controls::{
+        ButtonIcon, Controls, GroupTab, IconSymbol, MenuEntry, MenuItem, Theme,
+    };
+    use rust_desktop_ui_core::{
+        InputEvent, LayoutStyle, Length, Modifiers, Mutation, Point, PointerButton, Rect, Scene,
+        TextAlign, TextRun,
+    };
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use std::time::{Duration, Instant};
+
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    let (width, height) = (832., 264.);
+    let field = || LayoutStyle {
+        width: Length::Px(216.),
+        height: Length::Px(36.),
+        ..Default::default()
+    };
+    for (theme, name) in [(Theme::FluentLight, "light"), (Theme::FluentDark, "dark")] {
+        let tokens = theme.tokens();
+        let zero = Instant::now() + Duration::from_secs(60);
+        let mut views = Vec::new();
+        for index in 0..6 {
+            let mut ui = Controls::new(theme).unwrap();
+            ui.set_visual_transitions(true);
+            let root = ui.root();
+            let (x, y, size) = match index {
+                4 => (256., 40., Size::new(304., 212.)),
+                5 => (576., 40., Size::new(244., 212.)),
+                _ => (12., 40. + index as f32 * 52., Size::new(232., 52.)),
+            };
+            let start = |ui: &mut Controls| {
+                ui.update(size).unwrap();
+                ui.tick(zero).unwrap();
+            };
+            match index {
+                0 | 1 => {
+                    let (label, icon) = if index == 0 {
+                        ("Наведение", IconSymbol::Pin)
+                    } else {
+                        ("Нажатие", IconSymbol::Save)
+                    };
+                    let id = ui.button(root, label, None, field()).unwrap();
+                    ui.set_button_icon(id, Some(ButtonIcon::new(icon))).unwrap();
+                    start(&mut ui);
+                    let position = Point::new(32., 26.);
+                    ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+                    if index == 1 {
+                        ui.dispatch(InputEvent::PointerDown {
+                            position,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::default(),
+                        })
+                        .unwrap();
+                    }
+                }
+                2 => {
+                    let id = ui
+                        .edit_box(root, "Автор", "Анна Смирнова", field())
+                        .unwrap();
+                    start(&mut ui);
+                    ui.runtime.apply(Mutation::Focus(Some(id))).unwrap();
+                }
+                3 => {
+                    let id = ui.switch(root, "Уведомления", false, field()).unwrap();
+                    start(&mut ui);
+                    ui.set_checked(id, true).unwrap();
+                }
+                4 => {
+                    let tabs = ui
+                        .tabbed_group(
+                            root,
+                            vec![
+                                GroupTab::new("Общее"),
+                                GroupTab::new("Вид"),
+                                GroupTab::new("Печать"),
+                            ],
+                            0,
+                            LayoutStyle {
+                                width: Length::Px(288.),
+                                height: Length::Px(192.),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    ui.label(tabs.contents[2], "Параметры страницы", field())
+                        .unwrap();
+                    ui.checkbox(tabs.contents[2], "Печатать фон", true, field())
+                        .unwrap();
+                    ui.checkbox(tabs.contents[2], "Номера страниц", false, field())
+                        .unwrap();
+                    start(&mut ui);
+                    ui.select_tab(tabs.container, 2).unwrap();
+                    assert_eq!(ui.selected_tab(tabs.container), Some(2));
+                }
+                _ => {
+                    ui.commands_mut().register("save", "Сохранить");
+                    ui.commands_mut().register_toggle("pin", "Закрепить", true);
+                    ui.commands_mut()
+                        .set_menu_icon(&"save".into(), Some(IconSymbol::Save));
+                    ui.commands_mut()
+                        .set_menu_icon(&"pin".into(), Some(IconSymbol::Pin));
+                    let m = ui
+                        .dropdown_button(
+                            root,
+                            "Действия",
+                            &[
+                                MenuEntry::Item(MenuItem::new("Сохранить", "save")),
+                                MenuEntry::Item(MenuItem::new("Закрепить", "pin")),
+                                MenuEntry::Separator,
+                                MenuEntry::Submenu {
+                                    label: "Отправить".into(),
+                                    items: vec![MenuEntry::Item(MenuItem::new("Копия", "save"))],
+                                    enabled: true,
+                                },
+                            ],
+                            field(),
+                        )
+                        .unwrap();
+                    start(&mut ui);
+                    ui.expand_popup(m).unwrap();
+                    assert_eq!(ui.popup_depth(), 1);
+                }
+            }
+            ui.update(size).unwrap();
+            views.push((x, y, size, ui));
+        }
+        let mut last_width = [0; 5];
+        for ms in (0..=160).step_by(16) {
+            let mut scene = Scene::default();
+            scene.fill(Rect::new(0., 0., width, height), tokens.canvas);
+            for (x, label) in [
+                (20., "Кнопки и редакторы"),
+                (264., "Переключение вкладок"),
+                (584., "Раскрытие меню"),
+            ] {
+                let header = Rect::new(x, 18., 232., 24.);
+                scene.text(TextRun {
+                    bounds: header,
+                    clip: header,
+                    text: label.into(),
+                    font_size: 14.,
+                    weight: 600,
+                    align: TextAlign::Start,
+                    color: tokens.text,
+                    wrap: false,
+                    sensitive: false,
+                });
+            }
+            for (x, y, size, ui) in &mut views {
+                ui.tick(zero + Duration::from_millis(ms)).unwrap();
+                ui.update(*size).unwrap();
+                scene
+                    .append_view(
+                        ui.scene(),
+                        Point::new(*x, *y),
+                        Rect::new(*x, *y, size.width, size.height),
+                    )
+                    .unwrap();
+            }
+            for (i, scale) in [1., 1.25, 1.5, 1.75, 2.].into_iter().enumerate() {
+                let bitmap = gpu
+                    .render(
+                        &scene,
+                        [(width * scale) as u32, (height * scale) as u32],
+                        scale,
+                    )
+                    .unwrap();
+                if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                    std::fs::write(
+                        std::path::Path::new(&dir)
+                            .join(format!("motion-{name}-{}-{ms}.png", (scale * 100.) as u32)),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+                // The focused editor grows an accent from its center.
+                let y = (188. * scale) as u32 - 1;
+                let count = ((20. * scale) as u32..(236. * scale) as u32)
+                    .filter(|x| {
+                        let offset = ((y * bitmap.width() + x) * 4) as usize;
+                        bitmap.pixels()[offset..offset + 3]
+                            .iter()
+                            .zip([tokens.focus.r, tokens.focus.g, tokens.focus.b])
+                            .all(|(byte, channel)| {
+                                byte.abs_diff((channel * 255.).round() as u8) <= 1
+                            })
+                    })
+                    .count();
+                assert!(count >= last_width[i], "{name} {scale} at {ms}ms");
+                if ms == 0 {
+                    assert!(
+                        (30. ..60.).contains(&(count as f32 / scale)),
+                        "{name} {scale} focus {count}"
+                    );
+                }
+                if ms >= 128 {
+                    assert!(count as f32 / scale > 200.);
+                }
+                last_width[i] = count;
+            }
+        }
+    }
+}

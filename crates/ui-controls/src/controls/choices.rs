@@ -542,11 +542,13 @@ impl Controls {
             } else {
                 diameter
             };
-            let x = match state {
-                CheckState::Unchecked => inset,
-                CheckState::Checked => width - thumb_width - inset,
-                CheckState::Indeterminate => (width - thumb_width) / 2.0,
+            let position = match state {
+                CheckState::Unchecked => 0.,
+                CheckState::Checked => 1.,
+                CheckState::Indeterminate => 0.5,
             };
+            let position = self.motion.thumb(id, position, visual.enabled);
+            let x = inset + (width - thumb_width - 2. * inset) * position;
             editor_fill(
                 &mut self.scene,
                 Rect::new(indicator.x + x, indicator.y + inset, thumb_width, diameter),

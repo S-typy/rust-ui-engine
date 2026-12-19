@@ -1143,3 +1143,10 @@ Microsoft. [OSP](https://learn.microsoft.com/en-us/openspecs/dev_center/ms-devce
 [FAQ](https://learn.microsoft.com/en-us/openspecs/dev_center/ms-devcentlp/03347966-f8ff-4d53-a05e-63419d4132e2)
 
 Архитектурное решение: [ADR-005](adr/ADR-005-compiled-xaml.md).
+
+## Переходы в примере формы
+
+Приложение `xaml-form` включает [переходы Fluent](controls.md#переходы-между-состояниями)
+при создании формы и использует общий таймер для перерисовки.
+Разметка и привязки остаются прежними. Собственное приложение управляет
+движением через `Controls::set_visual_transitions` и `Controls::set_reduced_motion`.

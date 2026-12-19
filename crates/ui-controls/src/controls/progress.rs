@@ -38,6 +38,7 @@ impl Controls {
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         if self.progress_animation.reduced_motion != reduced {
             self.progress_animation.reduced_motion = reduced;
+            self.motion.reset();
             self.progress_animation.last_frame = None;
             self.scene_dirty = true;
         }

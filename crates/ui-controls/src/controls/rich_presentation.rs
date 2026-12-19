@@ -99,7 +99,10 @@ impl Controls {
                 }
                 return Ok(true);
             }
-            style.paint_frame(&mut self.scene, bounds, clip, self.theme);
+            let focus =
+                self.motion
+                    .editor(id, &mut style, enabled, control.validation_error.is_some());
+            style.paint_frame(&mut self.scene, bounds, clip, self.theme, focus);
             return Ok(true);
         }
         if self.rich.lists.contains_key(&id) {
@@ -161,12 +164,20 @@ impl Controls {
         let fluent = self.theme.is_fluent() && !calendar_cell;
         if fluent {
             appearance::RowState {
+                disabled: !enabled,
                 selected,
                 hovered,
                 pressed: hovered && self.pressed == Some(id),
                 focused: focused && enabled,
             }
-            .paint(&mut self.scene, bounds, clip, self.theme);
+            .paint(
+                &mut self.scene,
+                bounds,
+                clip,
+                self.theme,
+                &mut self.motion,
+                id,
+            );
         } else if selected {
             editor_fill(&mut self.scene, bounds, clip, radius, tokens.selected);
         }

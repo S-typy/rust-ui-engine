@@ -55,6 +55,34 @@ pub(super) enum CloseReason {
     Unavailable,
 }
 
+/// Reveal from the actual placement edge, including a flipped submenu.
+pub(super) fn reveal_panel(
+    mut panel: Rect,
+    anchor: Rect,
+    nested: bool,
+    progress: f32,
+) -> Option<Rect> {
+    if progress >= 1. {
+        return None;
+    }
+    // A compact menu starts with enough space for its first row. Keep
+    // the opposite edge fixed when placement flips at the window boundary.
+    let extent = if nested { panel.width } else { panel.height };
+    let hidden = (extent - (extent * 0.25).max(40.)).max(0.) * (1. - progress);
+    if nested {
+        if panel.x + panel.width * 0.5 < anchor.x + anchor.width * 0.5 {
+            panel.x += hidden;
+        }
+        panel.width -= hidden;
+    } else {
+        if panel.y + panel.height * 0.5 < anchor.y + anchor.height * 0.5 {
+            panel.y += hidden;
+        }
+        panel.height -= hidden;
+    }
+    (hidden > 0.).then_some(panel)
+}
+
 /// Prefer below/right, then flip when the opposite side has more usable room.
 /// The final box is clamped to the viewport even when neither side can fit it.
 pub(super) fn place_overlay(anchor: Rect, desired: Size, viewport: Size, submenu: bool) -> Rect {
@@ -198,6 +226,17 @@ impl Controls {
             current = self.runtime.tree().parent(id);
         }
         self.commands.menu_icon(command)
+    }
+
+    pub(super) fn menu_level_anchor(&self, id: WidgetId) -> Option<(Rect, bool)> {
+        let (index, level) = self
+            .popup
+            .as_ref()?
+            .levels
+            .iter()
+            .enumerate()
+            .find(|(_, level)| level.container == id)?;
+        Some((self.runtime.bounds(level.anchor)?, index != 0))
     }
 
     pub(super) fn menu_root_anchor(&self) -> Option<WidgetId> {

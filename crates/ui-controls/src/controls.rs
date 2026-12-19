@@ -683,6 +683,7 @@ pub struct Controls {
     barcodes: HashMap<WidgetId, barcode::BarcodeState>,
     badges: HashMap<WidgetId, badges::BadgeState>,
     button_contents: button_content::ButtonContents,
+    motion: timing::Motion,
     progress_animation: progress::ProgressAnimation,
     async_editors: editor_async::AsyncEditorStore,
     choices: choices::ChoiceControls,
@@ -794,6 +795,7 @@ impl Controls {
             temporal_parsers: HashMap::new(),
             choices: Default::default(),
             async_editors: Default::default(),
+            motion: Default::default(),
             progress_animation: Default::default(),
             button_contents: Default::default(),
             sliders: Default::default(),
@@ -1533,6 +1535,7 @@ impl Controls {
             }
         }
         self.theme = theme;
+        self.motion.reset();
         self.scene_dirty = true;
         self.refresh_paints()
     }
@@ -2542,6 +2545,7 @@ impl Controls {
         self.sync_numeric()?;
         self.sync_temporal_popups()?;
         if viewport != self.viewport {
+            self.motion.reset();
             for control in self.controls.values_mut() {
                 control.caret_reveal = true;
             }
@@ -2680,7 +2684,16 @@ impl Controls {
         }
         self.tooltip_before_input(&event);
         if let InputEvent::WindowFocused(focused) = &event {
+            if self.window_focused != *focused {
+                self.motion.reset();
+                self.scene_dirty = true;
+            }
             self.window_focused = *focused;
+        } else if matches!(
+            event,
+            InputEvent::PointerDown { .. } | InputEvent::Wheel { .. } | InputEvent::KeyDown { .. }
+        ) {
+            self.scene_dirty |= self.motion.finish_menus();
         }
         self.update(self.viewport)?;
         self.caret_visible = true;
@@ -3466,6 +3479,10 @@ impl Controls {
         Ok(())
     }
     fn rebuild_scene(&mut self) -> Result<(), ControlError> {
+        self.motion.begin(
+            self.window_focused && !self.reduced_motion() && self.theme.uses_fluent_shades(),
+        );
+        let mut revealing: Option<(WidgetId, Scene, Rect)> = None;
         self.scene.clear();
         let mut other_layer = std::mem::take(&mut self.overlay_scene);
         other_layer.clear();
@@ -3487,8 +3504,16 @@ impl Controls {
                 painting_overlay = overlay;
             }
             if after_children {
+                self.motion.paint_marker(id, &mut self.scene);
                 self.paint_scroll_bars(id);
                 self.paint_badge(id);
+                if revealing.as_ref().is_some_and(|(level, _, _)| *level == id) {
+                    let (_, mut scene, reveal) = revealing.take().unwrap();
+                    scene
+                        .append_view(&self.scene, Point::new(0., 0.), reveal)
+                        .map_err(|e| ControlError::Invalid(e.into()))?;
+                    self.scene = scene;
+                }
                 continue;
             }
             let mut children = self
@@ -3507,6 +3532,11 @@ impl Controls {
                 self.controls.get(&id).map(|c| &c.kind),
                 Some(Kind::Scroll { .. })
             ) || self.badges.contains_key(&id)
+                || (self.visual_transitions()
+                    && self
+                        .controls
+                        .get(&id)
+                        .is_some_and(|c| c.role == Some(Role::TabList)))
             {
                 pending.push((id, overlay, true));
             }
@@ -3588,12 +3618,26 @@ impl Controls {
             }
             if let Some(control) = self.controls.get(&id) {
                 if control.popup_surface && self.theme.is_fluent() {
+                    // Each menu level owns a scroll viewport. Grow the rounded
+                    // surface and its shadow, clipping only the contents inside.
+                    let panel = self.menu_level_anchor(id).and_then(|(anchor, nested)| {
+                        popup::reveal_panel(bounds, anchor, nested, self.motion.reveal(id))
+                    });
                     appearance::paint_flyout(
                         &mut self.scene,
-                        bounds,
+                        panel.unwrap_or(bounds),
                         Rect::new(0.0, 0.0, self.viewport.width, self.viewport.height),
                         self.theme,
                     );
+                    if let Some(panel) = panel {
+                        let inner = Rect::new(
+                            panel.x + 1.,
+                            panel.y + 1.,
+                            (panel.width - 2.).max(0.),
+                            (panel.height - 2.).max(0.),
+                        );
+                        revealing = Some((id, std::mem::take(&mut self.scene), inner));
+                    }
                     continue;
                 }
                 if control.ribbon_surface {
@@ -3816,6 +3860,9 @@ impl Controls {
                         crate::theme::Elevation::Button
                     });
                 }
+                if !indicator && !color_cell {
+                    self.motion.button(id, &mut style, state);
+                }
                 let text_bounds = paint_button(
                     &mut self.scene,
                     button_bounds,
@@ -3827,21 +3874,40 @@ impl Controls {
                 );
                 if control.button_chrome == ButtonChrome::Tab && state.checked {
                     let inset = 8.0_f32.min(bounds.width * 0.5);
-                    self.scene.rounded_fill(
-                        Rect::new(
-                            bounds.x + inset,
-                            bounds.y + (bounds.height - 3.0).max(0.0),
-                            (bounds.width - inset * 2.0).max(0.0),
-                            3.0_f32.min(bounds.height),
-                        ),
-                        clip,
-                        1.5,
-                        if state.enabled {
-                            style.accent
-                        } else {
-                            tokens.muted
-                        },
+                    let line = Rect::new(
+                        bounds.x + inset,
+                        bounds.y + (bounds.height - 3.0).max(0.0),
+                        (bounds.width - inset * 2.0).max(0.0),
+                        3.0_f32.min(bounds.height),
                     );
+                    let color = if state.enabled {
+                        style.accent
+                    } else {
+                        tokens.muted
+                    };
+                    // Ribbon headers are re-created when the selected page changes.
+                    // The surrounding container survives that rebuild.
+                    let animated = self.runtime.tree().parent(id).is_some_and(|strip| {
+                        let Some(owner) = self.runtime.tree().parent(strip) else {
+                            return false;
+                        };
+                        self.ribbon_menu_icons.contains_key(&owner)
+                            && self
+                                .controls
+                                .get(&strip)
+                                .is_some_and(|c| c.role == Some(Role::TabList))
+                            && self.motion.tab(
+                                owner,
+                                (strip, self.runtime.bounds(strip).unwrap_or(clip)),
+                                line,
+                                self.runtime.clip(strip).unwrap_or(clip),
+                                color,
+                                state.enabled,
+                            )
+                    });
+                    if !animated {
+                        self.scene.rounded_fill(line, clip, 1.5, color);
+                    }
                 }
                 // Composite editors own a dedicated disclosure button. Their
                 // shared expand semantics must not add arrows to every child.
@@ -3997,6 +4063,7 @@ impl Controls {
                 }
                 continue;
             }
+            let enabled = self.effective_enabled(id);
             let editor_style = self.edit_box_visual_state(id).map(|state| {
                 let control = &self.controls[&id];
                 let mut style = control.edit_box_style.resolve(self.theme, state);
@@ -4015,9 +4082,15 @@ impl Controls {
                 .get(&id)
                 .filter(|c| self.theme.is_fluent() && matches!(c.kind, Kind::MenuItem));
             let menu = menu_item.is_some();
-            if let Some(style) = editor_style {
+            if let Some(mut style) = editor_style {
                 if self.rich_owner(id).is_none() {
-                    style.paint_frame(&mut self.scene, bounds, clip, self.theme);
+                    let focus = self.motion.editor(
+                        id,
+                        &mut style,
+                        enabled,
+                        self.controls[&id].validation_error.is_some(),
+                    );
+                    style.paint_frame(&mut self.scene, bounds, clip, self.theme, focus);
                 }
             } else {
                 if menu {
@@ -4025,14 +4098,32 @@ impl Controls {
                     let hovered = enabled && self.runtime.hovered() == Some(id);
                     let focused = enabled && self.runtime.focused() == Some(id);
                     appearance::RowState {
+                        disabled: !enabled,
                         hovered: hovered || focused,
                         pressed: self.pressed == Some(id)
                             && (hovered || (focused && self.keyboard_pressed)),
                         focused: focused && self.theme.is_high_contrast(),
                         ..Default::default()
                     }
-                    .paint(&mut self.scene, bounds, clip, self.theme);
+                    .paint(
+                        &mut self.scene,
+                        bounds,
+                        clip,
+                        self.theme,
+                        &mut self.motion,
+                        id,
+                    );
                 } else if let Some(color) = color {
+                    let color = if self
+                        .controls
+                        .get(&id)
+                        .is_some_and(|c| matches!(c.kind, Kind::Tab { .. }))
+                    {
+                        self.motion
+                            .fill(id, color, enabled, self.pressed == Some(id))
+                    } else {
+                        color
+                    };
                     fill_clipped(&mut self.scene, bounds, clip, color);
                 }
                 if let Some(border) = paint.border.filter(|_| !menu) {
@@ -4048,7 +4139,6 @@ impl Controls {
             if let Some(custom) = self.custom_scenes.get(&id) {
                 append_clipped(&mut self.scene, custom, clip);
             }
-            let enabled = self.effective_enabled(id);
             let expanded = self
                 .popup_expanded(id)
                 .filter(|_| self.rich_owner(id).is_none());
@@ -4471,6 +4561,7 @@ impl Controls {
         self.base_scene = other_layer;
         self.scene = self.base_scene.clone();
         self.scene.append(&self.overlay_scene);
+        self.motion.finish();
         Ok(())
     }
     pub fn semantics(&self) -> Vec<SemanticNode> {

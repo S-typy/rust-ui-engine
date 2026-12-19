@@ -2242,3 +2242,44 @@ fn nested_menu_prefers_its_ribbon_then_restores_the_check_and_default_symbol() {
     assert_eq!(callbacks.get(), 0);
     assert!(ui.commands_mut().drain_invocations().is_empty());
 }
+
+#[test]
+fn active_line_travels_across_rebuilt_ribbon_headers() {
+    use std::time::{Duration, Instant};
+    let (mut ui, mut ribbon, _) = fixture();
+    ui.set_visual_transitions(true);
+    ribbon.model.tabs.push(RibbonTab {
+        id: "view".into(),
+        label: "View".into(),
+        key_tip: "V".into(),
+        context: None,
+        groups: vec![],
+    });
+    ribbon.dirty = true;
+    frame(&mut ui, &mut ribbon, 900.);
+    let zero = Instant::now() + Duration::from_secs(60);
+    ui.tick(zero).unwrap();
+    let line = |ui: &Controls| {
+        ui.scene()
+            .rounded_rectangles
+            .iter()
+            .find(|r| r.bounds.height == 3. && r.color == ui.theme().tokens().focus)
+            .unwrap()
+            .bounds
+    };
+    let before = line(&ui);
+    let home = ribbon.tabs["home"];
+    assert!(ribbon.set_active_tab("view"));
+    frame(&mut ui, &mut ribbon, 900.);
+    assert_ne!(home, ribbon.tabs["home"]);
+    assert_eq!(ribbon.active_tab(), "view");
+    assert_eq!(before, line(&ui));
+    ui.tick(zero + Duration::from_millis(32)).unwrap();
+    frame(&mut ui, &mut ribbon, 900.);
+    let middle = line(&ui);
+    ui.tick(zero + Duration::from_millis(160)).unwrap();
+    frame(&mut ui, &mut ribbon, 900.);
+    let end = line(&ui);
+    assert!(before.x < middle.x && middle.x < end.x);
+    assert_eq!(ui.next_deadline(), None);
+}

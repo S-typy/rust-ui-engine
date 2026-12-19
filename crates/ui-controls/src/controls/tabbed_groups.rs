@@ -507,6 +507,23 @@ impl Controls {
                 1.0,
                 chrome.surface_border,
             );
+            // One continuous baseline also covers the unused space after the
+            // last header, without seams at fractional device scales.
+            if let Some(header) = self.runtime.bounds(state.header)
+                && let Some(strip) = Rect::new(
+                    header.x + 1.,
+                    header.y + header.height - 1.,
+                    (header.width - 2.).max(0.),
+                    1.,
+                )
+                .intersection(clip)
+            {
+                self.scene.fill_rect(
+                    strip,
+                    chrome.divider,
+                    Some(rust_desktop_ui_core::RuleEdge::Bottom),
+                );
+            }
             return Ok(true);
         }
         let Some(owner) = self.tab_owner(id) else {
@@ -525,12 +542,19 @@ impl Controls {
         let selected = index == state.selected;
         let icon = state.icons[index];
         let enabled = self.is_enabled(id);
-        if enabled && (self.runtime.hovered() == Some(id) || self.pressed == Some(id)) {
-            let fill = if self.pressed == Some(id) {
-                chrome.subtle_pressed
-            } else {
-                chrome.subtle_hover
-            };
+        let pressed = self.pressed == Some(id);
+        let fill = if enabled && pressed {
+            chrome.subtle_pressed
+        } else if enabled && self.runtime.hovered() == Some(id) {
+            chrome.subtle_hover
+        } else {
+            Color {
+                a: 0.,
+                ..chrome.subtle_hover
+            }
+        };
+        let fill = self.motion.fill(id, fill, enabled, pressed);
+        if fill.a > 0. {
             editor_fill(
                 &mut self.scene,
                 Rect::new(
@@ -544,33 +568,35 @@ impl Controls {
                 fill,
             );
         }
-        if let Some(strip) =
-            Rect::new(bounds.x, bounds.y + bounds.height - 1., bounds.width, 1.).intersection(clip)
-        {
-            self.scene.fill_rect(
-                strip,
-                chrome.divider,
-                Some(rust_desktop_ui_core::RuleEdge::Bottom),
-            );
-        }
         if selected {
             let inset = 16.0_f32.min(bounds.width / 3.0);
-            editor_fill(
-                &mut self.scene,
-                Rect::new(
-                    bounds.x + inset,
-                    bounds.y + bounds.height - 3.0,
-                    (bounds.width - inset * 2.0).max(0.0),
-                    3.0,
-                ),
-                clip,
-                1.5,
-                if enabled {
-                    tokens.focus
-                } else {
-                    chrome.disabled_text
-                },
+            let line = Rect::new(
+                bounds.x + inset,
+                bounds.y + bounds.height - 3.,
+                (bounds.width - inset * 2.).max(0.),
+                3.,
             );
+            let color = if enabled {
+                tokens.focus
+            } else {
+                chrome.disabled_text
+            };
+            let animated = self.runtime.tree().parent(id).is_some_and(|strip| {
+                let Some(header) = self.runtime.tree().parent(strip) else {
+                    return false;
+                };
+                self.motion.tab(
+                    owner,
+                    (header, self.runtime.bounds(strip).unwrap_or(clip)),
+                    line,
+                    self.runtime.clip(strip).unwrap_or(clip),
+                    color,
+                    enabled,
+                )
+            });
+            if !animated {
+                editor_fill(&mut self.scene, line, clip, 1.5, color);
+            }
         }
         if enabled && self.runtime.focused() == Some(id) {
             shape_border(

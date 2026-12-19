@@ -93,6 +93,8 @@ impl Form {
             definition.accent_color,
         )?;
         let mut ui = Controls::new(theme).map_err(err)?;
+        // This host forwards next_deadline and Tick to the event loop.
+        ui.set_visual_transitions(true);
         crate::visual_model::register_images(&mut ui)?;
         for (name, source) in sources {
             ui.register_data_source(name, source).map_err(err)?;

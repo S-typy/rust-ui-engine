@@ -47,7 +47,14 @@ impl ControlFrame {
 }
 
 impl crate::editor::ResolvedEditBoxStyle {
-    pub(super) fn paint_frame(self, scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
+    pub(super) fn paint_frame(
+        self,
+        scene: &mut Scene,
+        bounds: Rect,
+        clip: Rect,
+        theme: Theme,
+        focus: f32,
+    ) {
         let outline = self.focus_visible && !theme.is_fluent();
         ControlFrame {
             fill: self.background,
@@ -62,11 +69,15 @@ impl crate::editor::ResolvedEditBoxStyle {
             shadow: None,
         }
         .paint(scene, bounds, clip);
-        if self.focus_visible && theme.is_fluent() {
+        if (self.focus_visible || focus > 0.) && theme.is_fluent() {
             let radius = self
                 .corner_radius
                 .min(bounds.width.min(bounds.height) * 0.5);
             let indent = radius.max(2.).min((bounds.width - 2.).max(0.) * 0.5);
+            // Keep a visible focus cue on the first frame and extend it
+            // symmetrically. A lost focus contracts and fades immediately.
+            let fraction = 0.22 + 0.78 * focus;
+            let indent = indent + (bounds.width * 0.5 - indent) * (1. - fraction);
             let thickness = 2.0_f32.min(bounds.height);
             fill_clipped(
                 scene,
@@ -77,7 +88,14 @@ impl crate::editor::ResolvedEditBoxStyle {
                     thickness,
                 ),
                 clip,
-                self.accent,
+                if self.focus_visible {
+                    self.accent
+                } else {
+                    Color {
+                        a: self.accent.a * focus,
+                        ..self.accent
+                    }
+                },
             );
         }
     }
@@ -406,13 +424,22 @@ pub(super) fn paint_card(scene: &mut Scene, bounds: Rect, clip: Rect, theme: The
 /// shrinking the layout or the hit area.
 #[derive(Default)]
 pub(super) struct RowState {
+    pub disabled: bool,
     pub selected: bool,
     pub hovered: bool,
     pub pressed: bool,
     pub focused: bool,
 }
 impl RowState {
-    pub fn paint(&self, scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
+    pub fn paint(
+        &self,
+        scene: &mut Scene,
+        bounds: Rect,
+        clip: Rect,
+        theme: Theme,
+        motion: &mut timing::Motion,
+        id: WidgetId,
+    ) {
         if bounds.width <= 0. || bounds.height <= 0. {
             return;
         }
@@ -425,14 +452,20 @@ impl RowState {
             bounds.height - vertical * 2.,
         );
         let radius = 4.0_f32.min(face.height.min(face.width) * 0.5);
-        if self.selected || self.hovered || self.pressed {
-            let fill = if self.selected {
-                theme.selection_fill(self.hovered, self.pressed)
-            } else if self.pressed {
-                chrome.subtle_pressed
-            } else {
-                chrome.subtle_hover
-            };
+        let fill = if self.selected {
+            theme.selection_fill(self.hovered, self.pressed)
+        } else if self.pressed {
+            chrome.subtle_pressed
+        } else if self.hovered {
+            chrome.subtle_hover
+        } else {
+            Color {
+                a: 0.,
+                ..chrome.subtle_hover
+            }
+        };
+        let fill = motion.fill(id, fill, !self.disabled, self.pressed);
+        if fill.a > 0. {
             editor_fill(scene, face, clip, radius, fill);
         }
         if self.focused {
