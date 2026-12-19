@@ -139,6 +139,7 @@ impl FrameRenderer {
                     shape: [0.0; 4],
                     radius: -1.0,
                     stroke_width: -1.0,
+                    shadow: [0.0; 4],
                 }
             })
             .collect();
@@ -146,7 +147,10 @@ impl FrameRenderer {
             scene
                 .rounded_rectangles
                 .iter()
-                .map(|rectangle| rounded_instance(rectangle, scale_factor, viewport)),
+                .enumerate()
+                .map(|(i, rectangle)| {
+                    surface_instance(rectangle, scene.surface_shadow(i), scale_factor, viewport)
+                }),
         );
         instances.extend(
             scene

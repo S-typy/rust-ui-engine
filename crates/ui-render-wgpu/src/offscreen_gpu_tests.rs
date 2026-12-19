@@ -190,3 +190,59 @@ fn small_text_coverage_precedes_opacity_and_leaves_light_ink_and_large_text_alon
         assert!(partial > 0);
     }
 }
+
+#[test]
+#[ignore = "requires a native hardware GPU"]
+fn rounded_surface_shadow_fades_once_and_respects_clip_order_and_dpi() {
+    use rust_desktop_ui_core::SurfaceShadow;
+    let mut renderer = block_on(OffscreenRenderer::new()).unwrap();
+    let face = Rect::new(16., 12., 48., 24.);
+    let shadow = SurfaceShadow {
+        offset: Point::new(0., 2.),
+        blur: 10.,
+        opacity: 0.4,
+    };
+    let clip = Rect::new(12., 0., 68., 52.);
+    let mut scene = Scene::default();
+    scene.rounded_surface(face, clip, 6., Color::rgb(255, 255, 255), Some(shadow));
+    scene.fill(Rect::new(48., 38., 4., 5.), Color::rgb(255, 0, 0));
+    // The second copy has a translucent blue face. At its centre the black
+    // shadow covers 40% of white, followed by a 50% blue fill in linear light.
+    scene.rounded_surface(
+        Rect::new(96., 12., 48., 24.),
+        Rect::new(80., 0., 80., 52.),
+        6.,
+        Color {
+            a: 0.5,
+            ..Color::rgb(0, 0, 255)
+        },
+        Some(shadow),
+    );
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.] {
+        let w = (160. * scale) as u32;
+        let frame = renderer
+            .render(&scene, [w, (52. * scale) as u32], scale)
+            .unwrap();
+        let pixel = |x: u32, y: u32| {
+            let p = ((y * w + x) * 4) as usize;
+            <[u8; 3]>::try_from(&frame.pixels()[p..p + 3]).unwrap()
+        };
+        let at = |x: f32, y: f32| pixel((x * scale) as u32, (y * scale) as u32);
+        assert_eq!(at(32., 24.), [255; 3]);
+        assert_eq!(at(10., 24.), [255; 3]);
+        assert!(at(14., 24.)[0] < 255);
+        assert!(at(16., 12.)[0] < 255);
+        assert!(at(32., 37.)[0] < at(32., 10.)[0]);
+        assert_eq!(at(49., 40.), [255, 0, 0]);
+        let ramp: Vec<_> = ((36. * scale) as u32..=(48. * scale) as u32)
+            .map(|y| pixel((32. * scale) as u32, y)[0])
+            .collect();
+        assert_eq!(ramp.last(), Some(&255));
+        assert!(ramp.windows(2).all(|p| p[0] <= p[1]), "{scale}: {ramp:?}");
+        assert!(ramp.windows(2).filter(|p| p[0] != p[1]).count() >= 8);
+        for (byte, value) in at(120., 24.).into_iter().zip([0.3, 0.3, 0.8]) {
+            assert!(byte.abs_diff((linear_to_srgb(value) * 255.).round() as u8) <= 2);
+        }
+        assert_eq!(renderer.stats().rectangles, 3);
+    }
+}

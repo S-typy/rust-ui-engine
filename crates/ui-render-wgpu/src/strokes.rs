@@ -437,6 +437,7 @@ mod tests {
                         shape: [0.0; 4],
                         radius: -1.0,
                         stroke_width: -1.0,
+                        shadow: [0.0; 4],
                     }
                 })
                 .collect();

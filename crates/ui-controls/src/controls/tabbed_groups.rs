@@ -497,8 +497,8 @@ impl Controls {
             if state.legacy_layout {
                 return Ok(false);
             }
-            let radius = if self.theme.is_fluent() { 8.0 } else { 0.0 };
-            editor_fill(&mut self.scene, bounds, clip, radius, chrome.card_surface);
+            let radius = self.theme.metrics().surface_radius;
+            super::appearance::paint_card_fill(&mut self.scene, bounds, clip, radius, self.theme);
             shape_border(
                 &mut self.scene,
                 bounds,

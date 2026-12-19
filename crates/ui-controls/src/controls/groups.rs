@@ -741,13 +741,18 @@ impl Controls {
         let expanded = group.expanded;
         let header_id = group.parts.header;
         let chrome = self.theme.chrome();
-        let radius =
-            settings
-                .corner_radius
-                .unwrap_or(if self.theme.is_fluent() { 8.0 } else { 0.0 });
+        let radius = settings
+            .corner_radius
+            .unwrap_or(self.theme.metrics().surface_radius);
         if id == owner {
             if settings.appearance == GroupAppearance::Card {
-                editor_fill(&mut self.scene, bounds, clip, radius, chrome.card_surface);
+                super::appearance::paint_card_fill(
+                    &mut self.scene,
+                    bounds,
+                    clip,
+                    radius,
+                    self.theme,
+                );
             }
             if settings.appearance == GroupAppearance::Standard
                 && settings.expand_direction == ExpandDirection::Down

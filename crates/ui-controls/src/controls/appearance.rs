@@ -1,5 +1,6 @@
 use super::*;
-use rust_desktop_ui_core::RuleEdge;
+use crate::theme::Elevation;
+use rust_desktop_ui_core::{RuleEdge, SurfaceShadow};
 
 /// Shared surface for a retained control. Frame geometry never grows on
 /// hover or focus, and the optional lower edge stays inside the same clip.
@@ -9,6 +10,7 @@ struct ControlFrame {
     width: f32,
     radius: f32,
     lower: Option<Color>,
+    shadow: Option<SurfaceShadow>,
 }
 
 impl ControlFrame {
@@ -19,7 +21,11 @@ impl ControlFrame {
         }
         let radius = self.radius.min(half);
         let width = self.width.min(half);
-        editor_fill(scene, bounds, clip, radius, self.fill);
+        if self.shadow.is_some() {
+            scene.rounded_surface(bounds, clip, radius, self.fill, self.shadow);
+        } else {
+            editor_fill(scene, bounds, clip, radius, self.fill);
+        }
         if width <= 0. || self.border.a == 0. {
             return;
         }
@@ -53,6 +59,7 @@ impl crate::editor::ResolvedEditBoxStyle {
             },
             radius: self.corner_radius,
             lower: self.bottom_border,
+            shadow: None,
         }
         .paint(scene, bounds, clip);
         if self.focus_visible && theme.is_fluent() {
@@ -84,6 +91,7 @@ impl crate::button::ResolvedButtonStyle {
             width: self.border_width,
             radius,
             lower: Some(self.bottom_border),
+            shadow: self.shadow,
         }
         .paint(scene, bounds, clip);
     }
@@ -354,34 +362,36 @@ pub(super) fn paint_ribbon(scene: &mut Scene, bounds: Rect, clip: Rect, theme: T
     let chrome = theme.chrome();
     let metrics = theme.metrics();
     let radius = metrics.surface_radius;
-    if theme.uses_fluent_shades() {
-        // Use the reserved margin, keeping the shadow inside the ancestor clip.
-        for (dy, opacity) in [(2., 0.18), (1., 0.28)] {
-            scene.rounded_fill(
-                Rect::new(bounds.x, bounds.y + dy, bounds.width, bounds.height),
-                clip,
-                radius,
-                Color {
-                    a: chrome.shadow.a * opacity,
-                    ..chrome.shadow
-                },
-            );
-        }
-    }
     ControlFrame {
         fill: chrome.ribbon_surface,
         border: chrome.surface_border,
         width: metrics.border_width,
         radius,
         lower: None,
+        shadow: theme.elevation(Elevation::Ribbon),
     }
     .paint(scene, bounds, clip);
+}
+
+pub(super) fn paint_card_fill(
+    scene: &mut Scene,
+    bounds: Rect,
+    clip: Rect,
+    radius: f32,
+    theme: Theme,
+) {
+    let color = theme.chrome().card_surface;
+    if let Some(shadow) = theme.elevation(Elevation::Card) {
+        scene.rounded_surface(bounds, clip, radius, color, Some(shadow));
+    } else {
+        editor_fill(scene, bounds, clip, radius, color);
+    }
 }
 
 pub(super) fn paint_card(scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
     let chrome = theme.chrome();
     let radius = theme.metrics().surface_radius;
-    editor_fill(scene, bounds, clip, radius, chrome.card_surface);
+    paint_card_fill(scene, bounds, clip, radius, theme);
     shape_border(
         scene,
         bounds,
@@ -444,31 +454,13 @@ pub(super) fn paint_flyout(scene: &mut Scene, bounds: Rect, viewport: Rect, them
         .metrics()
         .surface_radius
         .min(bounds.width.min(bounds.height) * 0.5);
-    if theme.is_fluent() && !theme.is_high_contrast() && chrome.shadow.a > 0. {
-        for (spread, offset, opacity) in [
-            (6.0, 3.0, 0.08),
-            (4.0, 3.0, 0.16),
-            (3.0, 2.0, 0.20),
-            (2.0, 2.0, 0.24),
-            (1.0, 1.0, 0.32),
-        ] {
-            scene.rounded_fill(
-                Rect::new(
-                    bounds.x - spread,
-                    bounds.y + offset - spread,
-                    bounds.width + spread * 2.0,
-                    bounds.height + spread * 2.0,
-                ),
-                viewport,
-                radius + spread,
-                Color {
-                    a: chrome.shadow.a * opacity,
-                    ..chrome.shadow
-                },
-            );
-        }
-    }
-    editor_fill(scene, bounds, viewport, radius, chrome.flyout_surface);
+    scene.rounded_surface(
+        bounds,
+        viewport,
+        radius,
+        chrome.flyout_surface,
+        theme.elevation(Elevation::Flyout),
+    );
     shape_border(
         scene,
         bounds,

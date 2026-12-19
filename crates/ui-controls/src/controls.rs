@@ -3777,6 +3777,24 @@ impl Controls {
                 } else {
                     bounds
                 };
+                if !indicator
+                    && !embedded
+                    && !control.explicit_button_style
+                    && control.button_chrome == ButtonChrome::Standard
+                    && control.split_owner.is_none()
+                    && control.inspector_part.is_none()
+                    && state.enabled
+                    && !state.pressed
+                    && !state.checked
+                    && style.background.a == 1.0
+                    && style.border_width > 0.0
+                {
+                    style.shadow = self.theme.elevation(if state.hovered {
+                        crate::theme::Elevation::HoveredButton
+                    } else {
+                        crate::theme::Elevation::Button
+                    });
+                }
                 let text_bounds = paint_button(
                     &mut self.scene,
                     button_bounds,
@@ -4828,7 +4846,16 @@ fn paint_button(
     } else {
         style.corner_radius.min(shape.width.min(shape.height) * 0.5)
     };
-    style.paint_frame(scene, shape, clip, radius);
+    style.paint_frame(
+        scene,
+        shape,
+        if style.shadow.is_some() {
+            ancestor_clip
+        } else {
+            clip
+        },
+        radius,
+    );
     if indicator {
         if checked {
             if radio {
@@ -5052,11 +5079,12 @@ fn append_clipped(target: &mut Scene, source: &Scene, clip: Rect) {
                             rounded.color,
                         );
                     } else {
-                        target.rounded_fill(
+                        target.rounded_surface(
                             rounded.bounds,
                             effective,
                             rounded.radius,
                             rounded.color,
+                            source.surface_shadow(index),
                         );
                     }
                 }

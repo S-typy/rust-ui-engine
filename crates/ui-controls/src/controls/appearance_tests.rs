@@ -517,3 +517,88 @@ fn ribbon_explicit_default_foreground_keeps_icons_monochrome_until_style_is_rese
         assert_eq!(ui.runtime.tree().preorder(), nodes);
     }
 }
+
+#[test]
+fn fluent_depth_preserves_surface_geometry_and_omits_custom_and_contrast_effects() {
+    use crate::{ThemeConfig, ThemeMode, ThemePalette};
+    let bounds = Rect::new(12., 20., 100., 48.);
+    let clip = Rect::new(0., 0., 180., 120.);
+    let custom = Theme::Configured(
+        ThemeConfig::new(ThemeMode::Light)
+            .with_palette(ThemePalette::for_mode(ThemeMode::Light))
+            .unwrap(),
+    );
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+        Theme::HighContrastDark,
+        custom,
+    ] {
+        let mut scene = Scene::default();
+        appearance::paint_card(&mut scene, bounds, clip, theme);
+        appearance::paint_ribbon(&mut scene, bounds, clip, theme);
+        appearance::paint_flyout(&mut scene, bounds, clip, theme);
+        // Each face and border retain their order without extra rectangle layers.
+        assert_eq!(scene.rounded_rectangles.len(), 6);
+        for (index, item) in scene.rounded_rectangles.iter().enumerate() {
+            assert_eq!(item.bounds, bounds);
+            assert_eq!(item.radius, theme.metrics().surface_radius);
+            assert_eq!(item.stroke_width.is_none(), index % 2 == 0);
+            assert_eq!(
+                scene.surface_shadow(index).is_some(),
+                matches!(theme, Theme::FluentLight | Theme::FluentDark) && index % 2 == 0
+            );
+        }
+        if let Some(menu) = scene.surface_shadow(4) {
+            assert!(menu.blur > scene.surface_shadow(0).unwrap().blur);
+            assert!(menu.opacity > scene.surface_shadow(2).unwrap().opacity);
+        }
+    }
+}
+
+#[test]
+fn button_elevation_tracks_pointer_without_changing_hit_bounds() {
+    use rust_desktop_ui_core::{InputEvent, PointerButton};
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let button = ui
+        .button(ui.root(), "Save", None, layout(120., 36.))
+        .unwrap();
+    frame(&mut ui, 320.);
+    let bounds = ui.runtime.bounds(button).unwrap();
+    let shadow = |ui: &Controls| {
+        let index = ui
+            .scene()
+            .rounded_rectangles
+            .iter()
+            .position(|r| r.bounds == bounds && r.stroke_width.is_none())
+            .unwrap();
+        ui.scene().surface_shadow(index)
+    };
+    let idle = shadow(&ui).unwrap();
+    let position = Point::new(bounds.x + 12., bounds.y + 12.);
+    ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+    frame(&mut ui, 320.);
+    let hover = shadow(&ui).unwrap();
+    assert!(hover.opacity > idle.opacity && hover.blur > idle.blur);
+    assert_eq!(ui.runtime.bounds(button), Some(bounds));
+    ui.dispatch(InputEvent::PointerDown {
+        position,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
+    frame(&mut ui, 320.);
+    assert_eq!(shadow(&ui), None);
+    assert_eq!(ui.runtime.bounds(button), Some(bounds));
+    ui.dispatch(InputEvent::PointerUp {
+        position,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
+    ui.set_enabled(button, false).unwrap();
+    frame(&mut ui, 320.);
+    assert_eq!(shadow(&ui), None);
+    assert_eq!(ui.runtime.bounds(button), Some(bounds));
+}

@@ -831,7 +831,13 @@ fn transform_scene(source: &Scene, scale: f32, x: f32, y: f32) -> Result<Scene, 
                         r.color,
                     );
                 } else {
-                    out.rounded_fill(rect(r.bounds), rect(r.clip), r.radius * scale, r.color);
+                    out.rounded_surface(
+                        rect(r.bounds),
+                        rect(r.clip),
+                        r.radius * scale,
+                        r.color,
+                        source.surface_shadow(i).map(|s| s.scaled(scale)),
+                    );
                 }
             }
             DrawCommand::Text(i) => {

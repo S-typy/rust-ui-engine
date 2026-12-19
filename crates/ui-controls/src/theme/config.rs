@@ -46,7 +46,7 @@ impl ThemePalette {
     pub const fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Light => Self {
-                canvas: [243, 243, 243],
+                canvas: [242, 244, 247],
                 surface: [255, 255, 255],
                 text: [27, 27, 27],
                 muted: [105, 105, 105],
@@ -273,6 +273,33 @@ impl ThemeConfig {
                 Theme::FluentLight.chrome()
             };
             if self.accent.is_some() {
+                // An explicit accent also determines the tint of quiet interaction
+                // states, keeping the base control and card surfaces neutral.
+                let dark = self.mode.is_dark();
+                chrome.control_hover = mix(
+                    chrome.control_fill,
+                    tokens.focus,
+                    if dark { 0.14 } else { 0.05 },
+                );
+                chrome.control_pressed = if dark {
+                    mix(tokens.canvas, tokens.focus, 0.07)
+                } else {
+                    mix(chrome.control_fill, tokens.focus, 0.10)
+                };
+                chrome.editor_hover = mix(
+                    chrome.editor_fill,
+                    tokens.focus,
+                    if dark { 0.08 } else { 0.035 },
+                );
+                let overlay = mix(tokens.focus, tokens.text, if dark { 0.55 } else { 0.2 });
+                chrome.subtle_hover = Color {
+                    a: chrome.subtle_hover.a,
+                    ..overlay
+                };
+                chrome.subtle_pressed = Color {
+                    a: chrome.subtle_pressed.a,
+                    ..overlay
+                };
                 chrome.checked_hover =
                     selection(tokens.surface, tokens.text, tokens.focus, 0.20, false);
                 chrome.checked_pressed =

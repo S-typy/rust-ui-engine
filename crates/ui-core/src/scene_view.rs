@@ -68,10 +68,16 @@ impl Scene {
                         .rounded_rectangles
                         .get(index)
                         .ok_or("Invalid rounded rectangle reference")?;
-                    if !item.is_valid() {
+                    if !item.is_valid()
+                        || (item.stroke_width.is_some() && source.surface_shadow(index).is_some())
+                    {
                         return Err("Invalid scene rounded rectangle");
                     }
                     let bounds = translate(item.bounds)?;
+                    let shadow = source.surface_shadow(index).map(|s| s.scaled(scale));
+                    if shadow.is_some_and(|s| s.paint_bounds(bounds).is_none()) {
+                        return Err("Invalid surface shadow transform");
+                    }
                     if let Some(clip) = translate(item.clip)?.intersection(clip) {
                         if let Some(width) = item.stroke_width {
                             view.rounded_stroke(
@@ -82,7 +88,13 @@ impl Scene {
                                 item.color,
                             );
                         } else {
-                            view.rounded_fill(bounds, clip, item.radius * scale, item.color);
+                            view.rounded_surface(
+                                bounds,
+                                clip,
+                                item.radius * scale,
+                                item.color,
+                                shadow,
+                            );
                         }
                     }
                 }
@@ -206,6 +218,106 @@ impl Scene {
 mod tests {
     use super::*;
     use crate::{Color, TextRun};
+
+    #[test]
+    fn surface_shadow_tracks_views_and_survives_when_only_the_penumbra_is_visible() {
+        use crate::SurfaceShadow;
+        let face = Rect::new(0., 0., 40., 20.);
+        let clip = Rect::new(0., 22., 60., 4.);
+        let white = Color::rgb(255, 255, 255);
+        let shadow = SurfaceShadow {
+            offset: Point::new(-1., 3.),
+            blur: 4.,
+            opacity: 0.25,
+        };
+        assert_eq!(
+            shadow.paint_bounds(face),
+            Some(Rect::new(-5., -1., 48., 28.))
+        );
+        let mut source = Scene::default();
+        source.rounded_surface(face, clip, 6., white, Some(shadow));
+        assert_eq!(source.commands(), &[DrawCommand::RoundedRectangle(0)]);
+        let mut out = Scene::default();
+        out.rounded_fill(face, face, 2., white);
+        out.append(&source);
+        out.append_transformed_view(
+            &source,
+            Point::new(10., 10.),
+            2.,
+            Rect::new(0., 55., 70., 3.),
+        )
+        .unwrap();
+        assert_eq!(out.surface_shadow(0), None);
+        assert_eq!(out.surface_shadow(1), Some(shadow));
+        assert_eq!(out.surface_shadow(2), Some(shadow.scaled(2.)));
+        assert_eq!(
+            out.rounded_rectangles[2].bounds,
+            Rect::new(10., 10., 80., 40.)
+        );
+        assert_eq!(out.rounded_rectangles[2].clip, Rect::new(10., 55., 60., 3.));
+        assert_eq!(out.rounded_rectangles[2].radius, 12.);
+        let saved = out.clone();
+        source.rounded_rectangles[0].stroke_width = Some(1.);
+        assert!(out.append_view(&source, Point::ZERO, face).is_err());
+        assert_eq!(out, saved);
+        out.clear();
+        out.rounded_fill(face, face, 3., white);
+        assert_eq!(out.surface_shadow(0), None);
+        assert_eq!(out.surface_shadow(1), None);
+        assert_eq!(out.surface_shadow(2), None);
+    }
+
+    #[test]
+    fn invalid_or_invisible_surface_effects_do_not_leave_commands() {
+        use crate::SurfaceShadow;
+        let face = Rect::new(5., 5., 20., 20.);
+        let ink = Color::rgb(40, 40, 40);
+        let normal = SurfaceShadow {
+            offset: Point::ZERO,
+            blur: 3.,
+            opacity: 0.2,
+        };
+        let mut scene = Scene::default();
+        for shadow in [
+            SurfaceShadow { blur: 0., ..normal },
+            SurfaceShadow {
+                blur: f32::NAN,
+                ..normal
+            },
+            SurfaceShadow {
+                blur: f32::MAX,
+                ..normal
+            },
+            SurfaceShadow {
+                offset: Point::new(0., f32::INFINITY),
+                ..normal
+            },
+            SurfaceShadow {
+                opacity: -0.1,
+                ..normal
+            },
+            SurfaceShadow {
+                opacity: 1.1,
+                ..normal
+            },
+            SurfaceShadow {
+                opacity: f32::NAN,
+                ..normal
+            },
+        ] {
+            scene.rounded_surface(face, face, 4., ink, Some(shadow));
+        }
+        let clear = SurfaceShadow {
+            opacity: 0.,
+            ..normal
+        };
+        scene.rounded_surface(face, Rect::new(1., 5., 3., 5.), 4., ink, Some(clear));
+        scene.rounded_surface(face, Rect::new(40., 5., 3., 5.), 4., ink, Some(normal));
+        assert!(scene.commands().is_empty());
+        scene.rounded_surface(face, face, 4., ink, Some(clear));
+        assert_eq!(scene.surface_shadow(0), None);
+        assert_eq!(scene.commands().len(), 1);
+    }
 
     #[test]
     fn pixel_rules_keep_their_edges_after_reindexing_and_clipping() {

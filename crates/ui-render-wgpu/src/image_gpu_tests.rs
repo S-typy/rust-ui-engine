@@ -122,6 +122,7 @@ fn readback_scene(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> 
             shape: [0.0; 4],
             radius: -1.0,
             stroke_width: -1.0,
+            shadow: [0.0; 4],
         })
         .collect();
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

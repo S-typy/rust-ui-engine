@@ -139,7 +139,13 @@ pub fn transform_page(
                 if let Some(w) = r.stroke_width {
                     out.rounded_stroke(rect(r.bounds), c, r.radius * scale, w * scale, r.color);
                 } else {
-                    out.rounded_fill(rect(r.bounds), c, r.radius * scale, r.color);
+                    out.rounded_surface(
+                        rect(r.bounds),
+                        c,
+                        r.radius * scale,
+                        r.color,
+                        source.surface_shadow(i).map(|s| s.scaled(scale)),
+                    );
                 }
             }
             DrawCommand::Ellipse(i) => {

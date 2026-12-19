@@ -131,8 +131,11 @@ TextEngine. Явные размеры controls автоматически не �
 приложение может затем назначить собственный LayoutStyle.
 
 `set_surface(id, SurfaceKind::Card)` добавляет существующему Panel заливку
-`card_surface` и рамку `surface_border` текущей темы. В Fluent радиус равен
-8 logical pixels; Light/Dark/Compact используют прямые углы.
+`card_surface` и рамку `surface_border` текущей темы. Радиус задаёт
+`Theme::metrics().surface_radius`. Во встроенных темах Fluent он равен
+10 логическим пикселям, при компактной плотности, высокой контрастности
+или явной палитре — 8. Light/Dark/Compact используют прямые углы.
+Тень карточки следует её контуру и ограничена областью отсечения родителя.
 `SurfaceKind::Transparent` убирает оформление поверхности.
 `surface(id)` возвращает явную настройку, а `None` означает исходное оформление
 контейнера. Настройка не создаёт дополнительных semantic nodes, не меняет
@@ -750,7 +753,8 @@ Compact уменьшает default heights; явные размеры прило
 | `subtle_hover`, `subtle_pressed` | Фон наведённой/нажатой плоской команды |
 | `checked_hover`, `checked_pressed` | Сохранение выбранного оформления при наведении/нажатии |
 | `disabled_text` | Приглушённый текст Button, Label и Editor |
-| `flyout_surface`, `flyout_border`, `shadow` | Popup/ToolTip и их тень |
+| `flyout_surface`, `flyout_border` | Заливка и контур всплывающей панели и подсказки |
+| `shadow` | Базовая непрозрачность тени для встроенных поверхностей Fluent |
 | `editor_fill`, `editor_hover`, `editor_read_only` | Состояния поверхности редактора |
 
 FluentLight/FluentDark различают фон окна, командную область, карточку, редактор

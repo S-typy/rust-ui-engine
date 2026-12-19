@@ -1,4 +1,4 @@
-use rust_desktop_ui_core::{Color, Edges};
+use rust_desktop_ui_core::{Color, Edges, Point, SurfaceShadow};
 
 mod config;
 pub use config::*;
@@ -75,7 +75,35 @@ pub struct ChromeTokens {
     pub shadow: Color,
 }
 
+/// Decorative depth, resolved separately from hit geometry and layout.
+#[derive(Clone, Copy)]
+pub(crate) enum Elevation {
+    Card,
+    Ribbon,
+    Flyout,
+    Button,
+    HoveredButton,
+}
+
 impl Theme {
+    pub(crate) fn elevation(self, level: Elevation) -> Option<SurfaceShadow> {
+        if !self.uses_fluent_shades() {
+            return None;
+        }
+        let (offset, blur, strength) = match level {
+            Elevation::Card => (1.5, 5.0, 0.58),
+            Elevation::Ribbon => (1.0, 4.0, 0.62),
+            Elevation::Flyout => (3.0, 11.0, 1.0),
+            Elevation::Button => (0.75, 2.0, 0.48),
+            Elevation::HoveredButton => (1.25, 3.5, 0.72),
+        };
+        Some(SurfaceShadow {
+            offset: Point::new(0.0, offset),
+            blur,
+            opacity: self.chrome().shadow.a * strength,
+        })
+    }
+
     /// Defaults in logical pixels. Explicit style values take precedence.
     pub fn metrics(self) -> ControlMetrics {
         let fluent = self.is_fluent();
@@ -92,7 +120,13 @@ impl Theme {
             button_padding: padding(8.),
             editor_padding: padding(if fluent && !compact { 12. } else { 8. }),
             control_radius: if fluent { 4. } else { 0. },
-            surface_radius: if fluent { 8. } else { 0. },
+            surface_radius: if !fluent {
+                0.
+            } else if compact || !self.uses_fluent_shades() {
+                8.
+            } else {
+                10.
+            },
             border_width: if self.is_high_contrast() { 2. } else { 1. },
             small_icon: if touch { 20. } else { 16. },
             large_icon: if touch { 36. } else { 32. },
@@ -110,49 +144,49 @@ impl Theme {
         let translucent = |color: Color, a| Color { a, ..color };
         if self == Self::FluentLight {
             ChromeTokens {
-                ribbon_surface: Color::rgb(252, 252, 252),
+                ribbon_surface: Color::rgb(251, 252, 254),
                 card_surface: Color::rgb(255, 255, 255),
-                surface_border: Color::rgb(225, 225, 225),
+                surface_border: Color::rgb(220, 224, 229),
                 divider: Color::rgb(219, 219, 219),
                 control_fill: Color::rgb(255, 255, 255),
-                control_hover: Color::rgb(248, 248, 248),
-                control_pressed: Color::rgb(239, 239, 239),
+                control_hover: Color::rgb(242, 247, 252),
+                control_pressed: Color::rgb(230, 238, 246),
                 control_border: Color::rgb(220, 220, 220),
                 control_bottom_border: Color::rgb(188, 188, 188),
-                subtle_hover: translucent(Color::rgb(0, 0, 0), 0.045),
-                subtle_pressed: translucent(Color::rgb(0, 0, 0), 0.075),
+                subtle_hover: translucent(Color::rgb(38, 101, 159), 0.10),
+                subtle_pressed: translucent(Color::rgb(38, 101, 159), 0.17),
                 checked_hover: Color::rgb(183, 217, 241),
                 checked_pressed: Color::rgb(168, 207, 234),
                 disabled_text: Color::rgb(151, 151, 151),
-                flyout_surface: Color::rgb(253, 253, 253),
+                flyout_surface: Color::rgb(255, 255, 255),
                 flyout_border: Color::rgb(216, 216, 216),
                 editor_fill: Color::rgb(255, 255, 255),
-                editor_hover: Color::rgb(252, 252, 252),
+                editor_hover: Color::rgb(246, 249, 253),
                 editor_read_only: Color::rgb(246, 246, 246),
-                shadow: translucent(Color::rgb(0, 0, 0), 0.12),
+                shadow: translucent(Color::rgb(0, 0, 0), 0.19),
             }
         } else if self == Self::FluentDark {
             ChromeTokens {
-                ribbon_surface: Color::rgb(42, 42, 42),
+                ribbon_surface: Color::rgb(43, 45, 48),
                 card_surface: Color::rgb(46, 46, 46),
                 surface_border: Color::rgb(62, 62, 62),
                 divider: Color::rgb(66, 66, 66),
                 control_fill: Color::rgb(49, 49, 49),
-                control_hover: Color::rgb(57, 57, 57),
-                control_pressed: Color::rgb(43, 43, 43),
+                control_hover: Color::rgb(56, 63, 70),
+                control_pressed: Color::rgb(36, 44, 52),
                 control_border: Color::rgb(68, 68, 68),
                 control_bottom_border: Color::rgb(88, 88, 88),
-                subtle_hover: translucent(Color::rgb(255, 255, 255), 0.020),
-                subtle_pressed: translucent(Color::rgb(255, 255, 255), 0.035),
+                subtle_hover: translucent(Color::rgb(187, 219, 255), 0.046),
+                subtle_pressed: translucent(Color::rgb(187, 219, 255), 0.075),
                 checked_hover: Color::rgb(39, 86, 119),
                 checked_pressed: Color::rgb(29, 67, 96),
                 disabled_text: Color::rgb(118, 118, 118),
-                flyout_surface: Color::rgb(48, 48, 48),
+                flyout_surface: Color::rgb(51, 53, 56),
                 flyout_border: Color::rgb(72, 72, 72),
                 editor_fill: Color::rgb(39, 39, 39),
-                editor_hover: Color::rgb(45, 45, 45),
+                editor_hover: Color::rgb(44, 49, 55),
                 editor_read_only: Color::rgb(35, 35, 35),
-                shadow: translucent(Color::rgb(0, 0, 0), 0.30),
+                shadow: translucent(Color::rgb(0, 0, 0), 0.44),
             }
         } else {
             ChromeTokens {
@@ -244,7 +278,7 @@ impl Theme {
                 canvas: if dark {
                     Color::rgb(32, 32, 32)
                 } else {
-                    Color::rgb(243, 243, 243)
+                    Color::rgb(242, 244, 247)
                 },
                 surface: if dark {
                     Color::rgb(45, 45, 45)

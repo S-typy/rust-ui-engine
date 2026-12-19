@@ -20,7 +20,7 @@ mod strokes;
 use fills::FillRenderer;
 use glyphs::GlyphRenderer;
 use images::ImageRenderer;
-use rust_desktop_ui_core::{Color, DrawCommand, Rect, RoundedRect, Scene};
+use rust_desktop_ui_core::{Color, DrawCommand, Rect, RoundedRect, Scene, SurfaceShadow};
 use std::{
     fmt,
     iter::Peekable,
@@ -42,6 +42,7 @@ struct VertexOut {
     @location(1) @interpolate(flat) shape: vec4<f32>,
     @location(2) @interpolate(flat) radius: f32,
     @location(3) @interpolate(flat) stroke_width: f32,
+    @location(4) @interpolate(flat) shadow: vec4<f32>,
 };
 
 @vertex
@@ -52,6 +53,7 @@ fn vs_main(
     @location(2) shape: vec4<f32>,
     @location(3) radius: f32,
     @location(4) stroke_width: f32,
+    @location(5) shadow: vec4<f32>,
 ) -> VertexOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
@@ -69,10 +71,11 @@ fn vs_main(
     out.shape = shape;
     out.radius = radius;
     out.stroke_width = stroke_width;
+    out.shadow = shadow;
     return out;
 }
 
-fn rounded_coverage(position: vec2<f32>, shape: vec4<f32>, radius: f32) -> f32 {
+fn rounded_distance(position: vec2<f32>, shape: vec4<f32>, radius: f32, limit: f32) -> f32 {
     let q = abs(position - shape.xy) - shape.zw + vec2(radius);
     let positive = max(q, vec2(0.0));
     // Scale before taking length and clamp before rescaling. This avoids both
@@ -80,8 +83,11 @@ fn rounded_coverage(position: vec2<f32>, shape: vec4<f32>, radius: f32) -> f32 {
     let unit = max(max(positive.x, positive.y), max(radius, 1.0));
     let normalized = length(positive / unit)
         + min(max(q.x, q.y), 0.0) / unit - radius / unit;
-    let distance = clamp(normalized, -1.0 / unit, 1.0 / unit) * unit;
-    return clamp(0.5 - distance, 0.0, 1.0);
+    return clamp(normalized, -limit / unit, limit / unit) * unit;
+}
+
+fn rounded_coverage(position: vec2<f32>, shape: vec4<f32>, radius: f32) -> f32 {
+    return clamp(0.5 - rounded_distance(position, shape, radius, 1.0), 0.0, 1.0);
 }
 
 // Implicit ellipse distance divided by its gradient gives pixel-sized AA.
@@ -121,7 +127,18 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
             coverage = max(coverage - inner, 0.0);
         }
     }
-    return vec4(input.color.rgb, input.color.a * coverage);
+    let face = input.color.a * coverage;
+    if input.shadow.w > 0.0 && face < 1.0 {
+        // Evaluate a broad penumbra and a tighter contact edge analytically.
+        // Combine the face over black in linear light and blend the pair once.
+        let caster = vec4(input.shape.xy + input.shadow.xy, input.shape.zw);
+        let blur = max(input.shadow.z, 0.5);
+        let d = rounded_distance(input.position.xy, caster, input.radius, blur) / blur;
+        let falloff = 1.0 - mix(smoothstep(-1.0, 1.0, d), smoothstep(-0.4, 0.4, d), 0.35);
+        let alpha = face + (1.0 - face) * input.shadow.w * falloff;
+        return vec4(input.color.rgb * (face / max(alpha, 0.000001)), alpha);
+    }
+    return vec4(input.color.rgb, face);
 }
 "#;
 
@@ -133,6 +150,7 @@ struct RectInstance {
     shape: [f32; 4],
     radius: f32,
     stroke_width: f32,
+    shadow: [f32; 4],
 }
 
 fn rectangle_pipeline(
@@ -149,7 +167,7 @@ fn rectangle_pipeline(
         bind_group_layouts: &[Some(viewport_layout)],
         immediate_size: 0,
     });
-    const RECT_ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
+    const RECT_ATTRIBUTES: [wgpu::VertexAttribute; 6] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x4,
             offset: 0,
@@ -174,6 +192,11 @@ fn rectangle_pipeline(
             format: wgpu::VertexFormat::Float32,
             offset: 52,
             shader_location: 4,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 56,
+            shader_location: 5,
         },
     ];
     let rect_vertex_layout = wgpu::VertexBufferLayout {
@@ -446,14 +469,27 @@ fn physical_rect(bounds: Rect, scale: f32) -> Option<Rect> {
 }
 
 fn rounded_instance(rectangle: &RoundedRect, scale: f32, viewport: Rect) -> RectInstance {
+    surface_instance(rectangle, None, scale, viewport)
+}
+
+fn surface_instance(
+    rectangle: &RoundedRect,
+    shadow: Option<SurfaceShadow>,
+    scale: f32,
+    viewport: Rect,
+) -> RectInstance {
     // check_scene validates all physical values before this conversion.
     let bounds = physical_rect(rectangle.bounds, scale).unwrap();
     let clip = physical_rect(rectangle.clip, scale).unwrap();
+    let shadow = shadow.map(|s| s.scaled(scale));
+    let area = shadow
+        .and_then(|s| s.paint_bounds(bounds))
+        .unwrap_or(bounds);
     let visible = Rect::new(
-        bounds.x - 0.5,
-        bounds.y - 0.5,
-        bounds.width + 1.0,
-        bounds.height + 1.0,
+        area.x - 0.5,
+        area.y - 0.5,
+        area.width + 1.0,
+        area.height + 1.0,
     )
     .intersection(clip)
     .and_then(|bounds| bounds.intersection(viewport))
@@ -469,6 +505,7 @@ fn rounded_instance(rectangle: &RoundedRect, scale: f32, viewport: Rect) -> Rect
         ],
         radius: rectangle.radius * scale,
         stroke_width: rectangle.stroke_width.map_or(-1.0, |width| width * scale),
+        shadow: shadow.map_or([0.0; 4], |s| [s.offset.x, s.offset.y, s.blur, s.opacity]),
     }
 }
 
@@ -564,9 +601,12 @@ fn check_scene(scene: &Scene, scale: f32) -> Result<(), GpuError> {
             return Err(GpuError::InvalidScene);
         }
     }
-    for rectangle in &scene.rounded_rectangles {
+    for (index, rectangle) in scene.rounded_rectangles.iter().enumerate() {
+        let bounds = physical_rect(rectangle.bounds, scale).ok_or(GpuError::InvalidScene)?;
         if !rectangle.is_valid()
-            || physical_rect(rectangle.bounds, scale).is_none()
+            || scene.surface_shadow(index).is_some_and(|s| {
+                rectangle.stroke_width.is_some() || s.scaled(scale).paint_bounds(bounds).is_none()
+            })
             || physical_rect(rectangle.clip, scale).is_none()
             || !(rectangle.radius * scale).is_finite()
             || rectangle

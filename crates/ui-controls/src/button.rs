@@ -110,6 +110,7 @@ pub(crate) struct ResolvedButtonStyle {
     pub checkmark: Color,
     pub focus_visible: bool,
     pub compact_focus: bool,
+    pub shadow: Option<rust_desktop_ui_core::SurfaceShadow>,
 }
 
 impl ButtonStyle {
@@ -264,6 +265,7 @@ impl ButtonStyle {
             checkmark: theme.on_accent(),
             focus_visible: state.focused,
             compact_focus: fluent && self.normal.border.is_none(),
+            shadow: None,
         };
         result.apply(self.normal);
         if state.checked {

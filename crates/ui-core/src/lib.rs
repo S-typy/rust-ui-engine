@@ -122,6 +122,50 @@ pub enum RuleEdge {
     Left,
 }
 
+/// A soft black shadow behind a rounded surface. Offset and blur are in
+/// logical pixels. The finite falloff reaches zero one blur radius outside
+/// the shifted contour. The effect occupies no layout or hit-test space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceShadow {
+    pub offset: Point,
+    pub blur: f32,
+    pub opacity: f32,
+}
+
+impl SurfaceShadow {
+    /// Scale lengths with the surface while retaining the same opacity.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self {
+            offset: Point::new(self.offset.x * scale, self.offset.y * scale),
+            blur: self.blur * scale,
+            opacity: self.opacity,
+        }
+    }
+
+    /// Union of the surface and its shadow, before the ancestor clip.
+    pub fn paint_bounds(self, face: Rect) -> Option<Rect> {
+        if !self.offset.is_finite()
+            || !self.blur.is_finite()
+            || self.blur <= 0.0
+            || !(0.0..=1.0).contains(&self.opacity)
+            || !face.is_valid()
+            || face.width <= 0.0
+            || face.height <= 0.0
+        {
+            return None;
+        }
+        let left = (self.blur - self.offset.x).max(0.0);
+        let top = (self.blur - self.offset.y).max(0.0);
+        let area = Rect::new(
+            face.x - left,
+            face.y - top,
+            face.width + left + (self.blur + self.offset.x).max(0.0),
+            face.height + top + (self.blur + self.offset.y).max(0.0),
+        );
+        area.is_valid().then_some(area)
+    }
+}
+
 /// A uniformly rounded fill or inset stroke with a rectangular ancestor clip,
 /// in logical pixels. The clip never changes the original corner geometry and
 /// does not provide a rounded clip for descendants.
@@ -187,6 +231,7 @@ pub struct Scene {
     pub texts: Vec<TextRun>,
     pub images: Vec<ImagePrimitive>,
     rule_edges: std::collections::BTreeMap<usize, RuleEdge>,
+    surface_shadows: std::collections::BTreeMap<usize, SurfaceShadow>,
     text_spans: std::collections::BTreeMap<usize, Vec<TextSpan>>,
     commands: Vec<DrawCommand>,
 }
@@ -247,6 +292,20 @@ impl Scene {
     /// clamped to half the smaller dimension; negative/non-finite radii, invalid
     /// colors/geometry and entirely clipped fills are ignored.
     pub fn rounded_fill(&mut self, bounds: Rect, clip: Rect, radius: f32, color: Color) {
+        self.rounded_surface(bounds, clip, radius, color, None);
+    }
+
+    /// Record a fill and its optional decoration as a single rounded rectangle.
+    /// The clip applies to both, even if only the shadow intersects it.
+    /// Invalid geometry or shadow parameters reject the entire surface.
+    pub fn rounded_surface(
+        &mut self,
+        bounds: Rect,
+        clip: Rect,
+        radius: f32,
+        color: Color,
+        shadow: Option<SurfaceShadow>,
+    ) {
         if !radius.is_finite() || radius < 0.0 {
             return;
         }
@@ -257,11 +316,24 @@ impl Scene {
             stroke_width: None,
             color,
         };
-        if rectangle.is_valid() && bounds.intersection(clip).is_some() {
-            self.commands
-                .push(DrawCommand::RoundedRectangle(self.rounded_rectangles.len()));
+        let Some(area) = shadow.map_or(Some(bounds), |s| s.paint_bounds(bounds)) else {
+            return;
+        };
+        let shadow = shadow.filter(|s| s.opacity > 0.0);
+        let visible_bounds = if shadow.is_some() { area } else { bounds };
+        if rectangle.is_valid() && visible_bounds.intersection(clip).is_some() {
+            let index = self.rounded_rectangles.len();
+            if let Some(shadow) = shadow {
+                self.surface_shadows.insert(index, shadow);
+            }
+            self.commands.push(DrawCommand::RoundedRectangle(index));
             self.rounded_rectangles.push(rectangle);
         }
+    }
+
+    /// Optional screen decoration indexed by rounded rectangle, in painter order.
+    pub fn surface_shadow(&self, index: usize) -> Option<SurfaceShadow> {
+        self.surface_shadows.get(&index).copied()
     }
 
     /// Add an antialiased inset rounded border without painting its interior.
@@ -354,6 +426,7 @@ impl Scene {
         self.rectangles.clear();
         self.rule_edges.clear();
         self.rounded_rectangles.clear();
+        self.surface_shadows.clear();
         self.ellipses.clear();
         self.stroke_paths.clear();
         self.fill_paths.clear();
@@ -381,6 +454,12 @@ impl Scene {
         );
         self.rounded_rectangles
             .extend_from_slice(&other.rounded_rectangles);
+        self.surface_shadows.extend(
+            other
+                .surface_shadows
+                .iter()
+                .map(|(index, shadow)| (rounded_rectangles + index, *shadow)),
+        );
         self.stroke_paths.extend_from_slice(&other.stroke_paths);
         self.fill_paths.extend_from_slice(&other.fill_paths);
         self.texts.extend_from_slice(&other.texts);
