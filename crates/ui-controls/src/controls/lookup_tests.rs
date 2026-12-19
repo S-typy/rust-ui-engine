@@ -485,3 +485,73 @@ fn density_resizes_lookup_header_and_limits_the_open_list_to_eight_rows() {
         assert_eq!(visible_keys(&ui, parts.container).len(), 12);
     }
 }
+
+#[test]
+fn popup_check_follows_accepted_key_while_cursor_previews_another_row() {
+    let (mut ui, parts) = setup(data());
+    ui.set_selected_keys(parts.container, &["a".into()])
+        .unwrap();
+    ui.open_editor_popup(parts.container).unwrap();
+    frame(&mut ui);
+    let list = popup(&ui, parts.container);
+    let accepted = ui.list_row_widget(list, "a").unwrap();
+    let preview = ui.list_row_widget(list, "b").unwrap();
+    key(&mut ui, Key::ArrowDown);
+    assert_eq!(ui.popup_check(accepted), Some(true));
+    assert_eq!(ui.popup_check(preview), Some(false));
+    assert!(ui.controls[&preview].checked && !ui.controls[&accepted].checked);
+    for mode in [
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+        Theme::FluentLight,
+    ] {
+        ui.set_theme(mode).unwrap();
+        frame(&mut ui);
+        assert_eq!(
+            ui.popup_check(accepted),
+            mode.uses_fluent_shades().then_some(true)
+        );
+        let city = ui
+            .overlay_scene()
+            .texts
+            .iter()
+            .find(|r| r.text == "Москва")
+            .unwrap();
+        let row = ui.runtime.bounds(accepted).unwrap();
+        if mode.uses_fluent_shades() {
+            assert!(city.bounds.x + city.bounds.width <= row.x + row.width - 32.);
+        }
+    }
+    key(&mut ui, Key::Escape);
+    assert_eq!(ui.selected_keys(parts.container).unwrap(), ["a"]);
+}
+
+#[test]
+fn empty_popup_describes_the_result_without_inventing_a_selectable_row() {
+    let (mut ui, parts) = setup(vec![]);
+    ui.open_editor_popup(parts.container).unwrap();
+    frame(&mut ui);
+    let check = |ui: &Controls, text: &str| {
+        let list = popup(ui, parts.container);
+        assert!(ui.rich.lists[&list].rows.is_empty());
+        assert!(
+            ui.semantics()
+                .iter()
+                .any(|n| n.id == list && n.label == text)
+        );
+        assert!(ui.overlay_scene().texts.iter().any(|r| r.text == text));
+    };
+    check(&ui, "Нет вариантов");
+    ui.set_selection_items(parts.container, data()).unwrap();
+    query(&mut ui, parts.clone(), "xxx");
+    check(&ui, "Нет совпадений");
+    query(&mut ui, parts.clone(), "Бор");
+    assert_eq!(visible_keys(&ui, parts.container), ["b"]);
+    assert!(
+        !ui.overlay_scene()
+            .texts
+            .iter()
+            .any(|r| r.text.starts_with("Нет "))
+    );
+    assert!(ui.selected_keys(parts.container).unwrap().is_empty());
+}

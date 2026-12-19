@@ -795,3 +795,63 @@ fn direct_inner_editor_read_only_closes_temporal_popup_without_accepting_draft()
     assert!(!ui.temporal_popup_is_open(c.container));
     assert_eq!(ui.date_time_value(c.container), Some(Some(original)));
 }
+
+#[test]
+fn calendar_keeps_weekdays_aligned_and_separates_range_endpoints_and_adjacent_days() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let range = DateRangeValue::new(d(2024, 2, 25), d(2024, 2, 27)).unwrap();
+    let c = ui
+        .calendar(
+            ui.root(),
+            "Dates",
+            CalendarSelection::Range(Some(range)),
+            Default::default(),
+            LayoutStyle::default(),
+        )
+        .unwrap();
+    ui.set_calendar_display_date(c.container, d(2024, 2, 25))
+        .unwrap();
+    for theme in [Theme::FluentLight, Theme::FluentDark] {
+        ui.set_theme(theme).unwrap();
+        frame(&mut ui);
+        let tokens = theme.tokens();
+        let value = |date| {
+            let b = ui.runtime.bounds(calendar_cell(&ui, &c, date)).unwrap();
+            ui.scene()
+                .texts
+                .iter()
+                .find(|r| r.text == date.day.to_string() && r.clip.intersection(b).is_some())
+                .unwrap()
+                .color
+        };
+        assert_eq!(value(d(2024, 2, 25)), theme.on_accent());
+        assert_eq!(value(d(2024, 2, 26)), tokens.text);
+        assert_eq!(value(d(2024, 2, 27)), theme.on_accent());
+        assert_eq!(value(d(2024, 3, 1)), tokens.muted);
+        for (index, title) in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+            .iter()
+            .enumerate()
+        {
+            let run = ui.scene().texts.iter().find(|r| r.text == *title).unwrap();
+            let b = ui.runtime.bounds(c.cells[index]).unwrap();
+            assert!(matches!(run.align, TextAlign::Center));
+            assert!((run.bounds.x + run.bounds.width * 0.5 - b.x - b.width * 0.5).abs() < 0.1);
+        }
+    }
+    ui.set_calendar_view(c.container, CalendarView::Months)
+        .unwrap();
+    frame(&mut ui);
+    assert_eq!(
+        ui.scene()
+            .texts
+            .iter()
+            .find(|r| r.text == "Февраль")
+            .unwrap()
+            .color,
+        ui.theme().on_accent()
+    );
+    assert_eq!(
+        ui.calendar_selection(c.container),
+        Some(CalendarSelection::Range(Some(range)))
+    );
+}

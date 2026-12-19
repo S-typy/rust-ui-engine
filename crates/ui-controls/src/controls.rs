@@ -613,6 +613,7 @@ struct Control {
     button_chrome: ButtonChrome,
     inspector_part: Option<property_grid::InspectorPart>,
     cell_editor: Option<CellEditor>,
+    calendar_part: Option<calendar_view::CalendarPart>,
     key_tip: Option<String>,
     split_parts: Option<SplitButton>,
     split_owner: Option<WidgetId>,
@@ -1624,6 +1625,7 @@ impl Controls {
                 button_chrome: ButtonChrome::default(),
                 inspector_part: None,
                 cell_editor: None,
+                calendar_part: None,
                 key_tip: None,
                 split_parts: None,
                 split_owner: None,
@@ -4097,6 +4099,8 @@ impl Controls {
                         font_size: style.font_size,
                         color: style.foreground,
                         weight: if control.button_chrome == ButtonChrome::Tab && state.checked
+                            || (control.calendar_part == Some(calendar_view::CalendarPart::Title)
+                                && self.theme.uses_fluent_shades())
                             || matches!(
                                 control.inspector_part,
                                 Some(property_grid::InspectorPart::ColorCell { active: true, .. })
@@ -4234,6 +4238,7 @@ impl Controls {
                 .filter(|_| self.rich_owner(id).is_none());
             let has_content = self.button_content(id).is_some();
             let readable_label = self.readable_label(id, enabled);
+            let column_limit = self.popup_column_limit(id);
             let menu_symbol = menu_item
                 .and_then(Control::metadata_command)
                 .and_then(|command| self.menu_symbol(command));
@@ -4291,6 +4296,9 @@ impl Controls {
                 (bounds.width - padding.horizontal()).max(0.0),
                 (bounds.height - padding.vertical()).max(0.0),
             );
+            if let Some(limit) = column_limit {
+                text_bounds.width = text_bounds.width.min((limit - text_bounds.x).max(0.));
+            }
             text_bounds = popup::paint_indicator(
                 &mut self.scene,
                 control,
@@ -4306,7 +4314,9 @@ impl Controls {
             };
             let editable = matches!(control.kind, Kind::TextBox(_));
             let cell = control.cell_presentation(self.theme);
-            let align = if cell == Some(CellEditor::Number) {
+            let align = if control.calendar_part == Some(calendar_view::CalendarPart::Weekday) {
+                TextAlign::Center
+            } else if cell == Some(CellEditor::Number) {
                 TextAlign::End
             } else if control.kind.clickable()
                 && !matches!(control.kind, Kind::CheckBox | Kind::MenuItem)
@@ -4836,6 +4846,7 @@ impl Controls {
                     label: self
                         .group_automation_name(id)
                         .or(control.automation_name.as_deref())
+                        .or_else(|| self.empty_popup_label(id))
                         .unwrap_or_else(|| control.display_label(&self.commands))
                         .to_owned(),
                     value,

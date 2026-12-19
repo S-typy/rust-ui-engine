@@ -1,7 +1,57 @@
 //! Selection rows and composite chrome share one retained interaction model.
 use super::*;
 
+const MARK_SPACE: f32 = 32.;
+
 impl Controls {
+    // The preview cursor follows the keyboard. Only the accepted key earns
+    // a check, even when the popup is refiltered or a row is recycled.
+    pub(super) fn popup_check(&self, row: WidgetId) -> Option<bool> {
+        let popup = self.rich.popup.as_ref()?;
+        let selection::RichAction::Select { owner, key } = self.rich.actions.get(&row)? else {
+            return None;
+        };
+        if popup.list != Some(*owner)
+            || self.combo_multiple(popup.owner)
+            || !self.theme.uses_fluent_shades()
+            || self.list_row_presentation(row) != ListItemPresentation::Plain
+            || self.runtime.bounds(row)?.width < 64.
+        {
+            return None;
+        }
+        Some(
+            self.selected_keys(popup.owner)
+                .is_some_and(|keys| keys.contains(key)),
+        )
+    }
+
+    pub(super) fn popup_column_limit(&self, id: WidgetId) -> Option<f32> {
+        if self.rich.popup.is_none()
+            || !matches!(
+                self.controls.get(&id)?.column_label,
+                Some(selection::ColumnLabel::Value)
+            )
+        {
+            return None;
+        }
+        let parent = self.runtime.tree().parent(id)?;
+        self.popup_check(parent)?;
+        let b = self.runtime.bounds(parent)?;
+        Some(b.x + b.width - MARK_SPACE)
+    }
+
+    pub(super) fn empty_popup_label(&self, id: WidgetId) -> Option<&'static str> {
+        let popup = self.rich.popup.as_ref()?;
+        if popup.list != Some(id) || !self.rich.lists.get(&id)?.items.is_empty() {
+            return None;
+        }
+        Some(if popup.query.is_empty() {
+            "Нет вариантов"
+        } else {
+            "Нет совпадений"
+        })
+    }
+
     pub(super) fn paint_rich_surface(
         &mut self,
         id: WidgetId,
@@ -115,6 +165,20 @@ impl Controls {
             style.paint_frame(&mut self.scene, bounds, clip, self.theme, focus);
             return Ok(true);
         }
+        if self.rich.popup.as_ref().and_then(|p| p.header) == Some(id)
+            && self.theme.uses_fluent_shades()
+        {
+            if bounds.width > 8. && bounds.height > 6. {
+                let band = Rect::new(
+                    bounds.x + 4.,
+                    bounds.y + 3.,
+                    bounds.width - 8.,
+                    bounds.height - 6.,
+                );
+                editor_fill(&mut self.scene, band, clip, 4., self.theme.surface_hover());
+            }
+            return Ok(true);
+        }
         if self.rich.lists.contains_key(&id) {
             if self
                 .rich
@@ -122,6 +186,29 @@ impl Controls {
                 .as_ref()
                 .is_some_and(|popup| popup.list == Some(id))
             {
+                if let Some(message) = self.empty_popup_label(id) {
+                    let tokens = self.theme.tokens();
+                    let mut run = TextRun {
+                        bounds,
+                        clip: bounds
+                            .intersection(clip)
+                            .unwrap_or(Rect::new(0., 0., 0., 0.)),
+                        align: TextAlign::Center,
+                        font_size: tokens.font_size,
+                        weight: 400,
+                        wrap: false,
+                        sensitive: false,
+                        color: tokens.muted,
+                        text: message.into(),
+                    };
+                    let h = self
+                        .engine
+                        .prepare(&run, 1.)
+                        .map_err(|e| ControlError::Text(e.to_string()))?
+                        .height;
+                    run.bounds.y += ((bounds.height - h) * 0.5).max(0.);
+                    self.scene.text(run);
+                }
                 return Ok(true);
             }
             let chrome = self.theme.chrome();
@@ -151,7 +238,7 @@ impl Controls {
         }
         let enabled = self.is_enabled(id);
         let selected = control.checked;
-        let calendar_cell = self.is_calendar_cell(id);
+        let calendar_cell = control.calendar_part.is_some();
         let hovered = self.runtime.hovered() == Some(id) && enabled;
         let owner = self.rich.actions.get(&id).and_then(|a| match a {
             selection::RichAction::Select { owner, .. } => Some(*owner),
@@ -172,15 +259,25 @@ impl Controls {
         let tokens = self.theme.tokens();
         let radius = if self.theme.is_fluent() { 4.0 } else { 0.0 };
         let fluent = self.theme.is_fluent() && !calendar_cell;
-        if fluent {
-            appearance::RowState {
-                disabled: !enabled,
-                selected,
-                hovered,
-                pressed: hovered && self.pressed == Some(id),
-                focused: focused && enabled,
-            }
-            .paint(
+        let state = appearance::RowState {
+            disabled: !enabled,
+            selected,
+            hovered,
+            pressed: hovered && self.pressed == Some(id),
+            focused: focused && enabled,
+        };
+        let calendar = control
+            .calendar_part
+            .filter(|_| self.theme.uses_fluent_shades());
+        let mut foreground = if enabled {
+            tokens.text
+        } else {
+            chrome.disabled_text
+        };
+        if let Some(part) = calendar {
+            foreground = part.paint_cell(&mut self.scene, bounds, clip, self.theme, &state);
+        } else if fluent {
+            state.paint(
                 &mut self.scene,
                 bounds,
                 clip,
@@ -191,7 +288,7 @@ impl Controls {
         } else if selected {
             editor_fill(&mut self.scene, bounds, clip, radius, tokens.selected);
         }
-        if hovered && !fluent {
+        if hovered && !fluent && calendar.is_none() {
             editor_fill(
                 &mut self.scene,
                 bounds,
@@ -226,8 +323,27 @@ impl Controls {
                 },
             );
         }
-        if focused && enabled && !fluent {
+        if focused && enabled && !fluent && calendar.is_none() {
             shape_border(&mut self.scene, bounds, clip, radius, 1.0, tokens.focus);
+        }
+        let check = self.popup_check(id);
+        if check == Some(true) && bounds.height >= 16. {
+            let mark = Rect::new(
+                bounds.x + bounds.width - 27.,
+                bounds.y + (bounds.height - 16.) * 0.5,
+                16.,
+                16.,
+            );
+            paint_checkmark(
+                &mut self.scene,
+                mark,
+                clip,
+                if enabled {
+                    tokens.focus
+                } else {
+                    chrome.disabled_text
+                },
+            );
         }
         let label = control.label.clone();
         let indicator_width = self.paint_list_item_indicator(id, bounds, clip);
@@ -242,8 +358,17 @@ impl Controls {
             let text_bounds = Rect::new(
                 bounds.x + (indicator_width + inset).min(bounds.width),
                 bounds.y,
-                (bounds.width - indicator_width - inset - if calendar_cell { 4. } else { 8. })
-                    .max(0.0),
+                (bounds.width
+                    - indicator_width
+                    - inset
+                    - if calendar_cell {
+                        4.
+                    } else if check.is_some() {
+                        MARK_SPACE
+                    } else {
+                        8.
+                    })
+                .max(0.0),
                 bounds.height,
             );
             let mut run = TextRun {
@@ -254,12 +379,12 @@ impl Controls {
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
                 text: label,
                 font_size: tokens.font_size,
-                color: if enabled {
-                    tokens.text
+                color: foreground,
+                weight: if calendar.is_some() && selected {
+                    600
                 } else {
-                    chrome.disabled_text
+                    400
                 },
-                weight: 400,
                 align: if calendar_cell {
                     TextAlign::Center
                 } else {

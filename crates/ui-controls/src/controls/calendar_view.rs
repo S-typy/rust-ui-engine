@@ -19,6 +19,87 @@ const MONTHS: [&str; 12] = [
     "Декабрь",
 ];
 
+/// Rendering metadata for the retained buttons. A month change repopulates
+/// the same cell IDs, including the dates on either side of the visible month.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CalendarPart {
+    Title,
+    Weekday,
+    Day { adjacent: bool, interior: bool },
+    Period,
+}
+
+impl CalendarPart {
+    pub(super) fn paint_cell(
+        self,
+        scene: &mut Scene,
+        bounds: Rect,
+        clip: Rect,
+        theme: Theme,
+        state: &appearance::RowState,
+    ) -> Color {
+        let tokens = theme.tokens();
+        let size = (bounds.width.min(bounds.height) - 4.).clamp(0., 34.);
+        let interior = matches!(self, Self::Day { interior: true, .. });
+        let (face, radius) = if self == Self::Period || interior {
+            (
+                Rect::new(
+                    bounds.x + 1.,
+                    bounds.y + (bounds.height - size) * 0.5,
+                    (bounds.width - 2.).max(0.),
+                    size,
+                ),
+                5.,
+            )
+        } else {
+            (
+                Rect::new(
+                    bounds.x + (bounds.width - size) * 0.5,
+                    bounds.y + (bounds.height - size) * 0.5,
+                    size,
+                    size,
+                ),
+                size * 0.5,
+            )
+        };
+        let accent = state.selected && !state.disabled && !interior;
+        let fill = if accent {
+            Some(theme.indicator_fill(state.hovered, state.pressed))
+        } else if state.selected {
+            Some(theme.selection_fill(state.hovered, state.pressed))
+        } else if state.pressed {
+            Some(theme.chrome().subtle_pressed)
+        } else if state.hovered {
+            Some(theme.chrome().subtle_hover)
+        } else {
+            None
+        };
+        if size > 0. {
+            if let Some(color) = fill {
+                editor_fill(scene, face, clip, radius, color);
+            }
+            if state.focused {
+                let ring = Rect::new(
+                    face.x - 1.5,
+                    face.y - 1.5,
+                    face.width + 3.,
+                    face.height + 3.,
+                );
+                shape_border(scene, ring, clip, radius + 1.5, 1., tokens.focus);
+            }
+        }
+        if state.disabled {
+            theme.chrome().disabled_text
+        } else if accent {
+            theme.on_accent()
+        } else if !state.selected && matches!(self, Self::Day { adjacent: true, .. }) {
+            tokens.muted
+        } else {
+            tokens.text
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Calendar {
     pub container: WidgetId,
@@ -134,17 +215,19 @@ impl Controls {
             }
             self.set_automation_name(previous, "Предыдущая страница календаря")?;
             self.set_automation_name(next, "Следующая страница календаря")?;
+            self.controls.get_mut(&header).unwrap().calendar_part = Some(CalendarPart::Title);
             let headings = self.transparent_panel(
                 container,
                 LayoutStyle {
                     kind: LayoutKind::Flex(Axis::Horizontal),
                     height: Length::Px(22.0),
+                    gap: 1.0,
                     flex_shrink: 0.0,
                     ..Default::default()
                 },
             )?;
             for day in ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"] {
-                self.label(
+                let label = self.label(
                     headings,
                     day,
                     LayoutStyle {
@@ -154,6 +237,15 @@ impl Controls {
                         ..Default::default()
                     },
                 )?;
+                let weekday = self.controls.get_mut(&label).unwrap();
+                weekday.calendar_part = Some(CalendarPart::Weekday);
+                weekday.label_inset = 0.;
+                weekday.text_style = TextStyle {
+                    tone: TextTone::Secondary,
+                    font_weight: Some(600),
+                    wrap: false,
+                    ..Default::default()
+                };
             }
             let grid = self.transparent_panel(
                 container,
@@ -474,7 +566,23 @@ impl Controls {
                 CalendarView::Months => date.month == model.cursor.month,
                 CalendarView::Years => date.year == model.cursor.year,
             });
-            self.controls.get_mut(&cell).unwrap().checked = selected;
+            let control = self.controls.get_mut(&cell).unwrap();
+            control.checked = selected;
+            control.calendar_part = Some(
+                if let Some(d) = date
+                    && model.view == CalendarView::Days
+                {
+                    CalendarPart::Day {
+                        adjacent: d.month != model.cursor.month,
+                        interior: selected
+                            && [-1, 1].into_iter().all(|n| {
+                                d.checked_add_days(n).is_some_and(|day| model.selected(day))
+                            }),
+                    }
+                } else {
+                    CalendarPart::Period
+                },
+            );
             if enabled {
                 enabled_cells.push(cell);
             }
@@ -529,12 +637,6 @@ impl Controls {
         }
         self.scene_dirty = true;
         Ok(())
-    }
-    pub(super) fn is_calendar_cell(&self, id: WidgetId) -> bool {
-        self.calendars
-            .entries
-            .values()
-            .any(|e| e.parts.cells.contains(&id))
     }
     pub(super) fn calendar_read_only(&self, id: WidgetId) -> bool {
         self.calendars.entries.values().any(|e| {

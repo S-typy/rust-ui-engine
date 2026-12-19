@@ -492,6 +492,10 @@ impl Controls {
                 },
                 0.0,
             )?;
+            // The flyout owns the surface, including its corners and shadow.
+            for part in [scroll.viewport, scroll.content] {
+                self.controls.get_mut(&part).unwrap().transparent_panel = true;
+            }
             self.edit_props(scroll.content, |p| {
                 p.clip = false;
                 p.style.kind = LayoutKind::Flex(Axis::Vertical);
@@ -581,6 +585,17 @@ impl Controls {
                 "Последние принятые цвета"
             };
             let recent_label = self.label(content, recent_caption, row(22.0))?;
+            for label in [palette_label, recent_label] {
+                self.set_label_inset(label, 2.)?;
+                self.set_text_style(
+                    label,
+                    TextStyle {
+                        font_weight: Some(600),
+                        wrap: false,
+                        ..Default::default()
+                    },
+                )?;
+            }
             let recent_host =
                 self.transparent_panel(content, swatch_grid(settings.recent_limit))?;
             let mut recent = Vec::new();
@@ -1264,16 +1279,19 @@ impl Controls {
                         .position(|b| *b == id)
                         .and_then(|i| e.recent.get(i).copied())
                 })?;
-            let selected = e.property_cell && e.draft.value == Some(BrushValue::Solid(color));
+            let selected = (e.property_cell || self.theme.uses_fluent_shades())
+                && e.draft.value == Some(BrushValue::Solid(color));
             Some((None, Some(color), e.property_cell, selected))
         });
         let Some((image, color, property_swatch, selected)) = paint else {
             return false;
         };
+        let fluent = self.theme.uses_fluent_shades() && color.is_some();
         let emphasized = selected
             || self.runtime.focused() == Some(id)
             || (property_swatch && self.runtime.hovered() == Some(id));
         let inset = match (property_swatch, color) {
+            _ if fluent => 2.,
             (true, _) if emphasized => 3.,
             (false, Some(_)) => 4.,
             _ => 1.,
@@ -1312,6 +1330,42 @@ impl Controls {
             }
         }
         if let Some(color) = color {
+            if fluent {
+                // Keep the color sample fixed while the keyboard focus and
+                // pointer move independently of the current draft.
+                let radius = if color.a == 255 { 3. } else { 0. };
+                let fill = Color::from(color);
+                editor_fill(&mut self.scene, area, clip, radius, fill);
+                let focused = self.runtime.focused() == Some(id);
+                let hovered = self.runtime.hovered() == Some(id);
+                let ink = self.theme.tokens();
+                let edge = if hovered {
+                    ink.text
+                } else {
+                    self.theme.chrome().control_border
+                };
+                shape_border(&mut self.scene, area, clip, radius, 1., edge);
+                if focused {
+                    shape_border(&mut self.scene, bounds, clip, radius + 2., 1.5, ink.focus);
+                }
+                if selected && area.width.min(area.height) >= 12. {
+                    let size = area.width.min(area.height).min(16.);
+                    let mark = Rect::new(
+                        area.x + (area.width - size) * 0.5,
+                        area.y + (area.height - size) * 0.5,
+                        size,
+                        size,
+                    );
+                    let foreground = if color.a < 255 {
+                        editor_fill(&mut self.scene, mark, clip, size * 0.5, ink.surface);
+                        ink.text
+                    } else {
+                        Theme::on_fill(fill)
+                    };
+                    paint_checkmark(&mut self.scene, mark, clip, foreground);
+                }
+                return true;
+            }
             if let Some(area) = area.intersection(clip) {
                 self.scene.fill(area, color.into());
             }

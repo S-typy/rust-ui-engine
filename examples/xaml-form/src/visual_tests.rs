@@ -1494,3 +1494,174 @@ pub(crate) fn render_hover(
     form.update(size, scale).unwrap();
     form.ui.set_visual_transitions(transitions);
 }
+
+/// Exercise popup rendering and hit targets on a GPU texture, without a window.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_editor_flyouts() {
+    use rust_desktop_ui_controls::{Controls, DateValue, SelectionItem, Theme};
+    use rust_desktop_ui_core::{InputEvent, LayoutStyle, Length, Point, Srgba8};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_platform_winit::PlatformEvent;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::Theme as WindowTheme;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    for (theme, name, mode) in [
+        (Theme::FluentLight, "light", WindowTheme::Light),
+        (Theme::FluentDark, "dark", WindowTheme::Dark),
+    ] {
+        let mut capture = |ui: &Controls, size: Size, state: &str| {
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                let frame = gpu
+                    .render(
+                        ui.scene(),
+                        [
+                            (size.width * scale).round() as u32,
+                            (size.height * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                // Sample a region inside each mark, away from neighboring
+                // text and borders. Allow antialiasing at fractional scales.
+                let accent = theme.tokens().focus;
+                let rgb = [accent.r, accent.g, accent.b].map(|v| (v * 255.).round() as u8);
+                let (x, y, ink) = match state {
+                    "combo" => (263., 100., rgb),
+                    "lookup" => (433., 132., rgb),
+                    "calendar" => (256., 209., rgb),
+                    "palette" => (461., 359., [0; 3]),
+                    _ => unreachable!(),
+                };
+                let mut hits = 0;
+                for line in ((y - 6.) * scale).round() as usize..((y + 6.) * scale).round() as usize
+                {
+                    for col in
+                        ((x - 7.) * scale).round() as usize..((x + 7.) * scale).round() as usize
+                    {
+                        let offset = (line * frame.width() as usize + col) * 4;
+                        if frame.pixels()[offset..offset + 3]
+                            .iter()
+                            .zip(ink)
+                            .all(|(a, b)| a.abs_diff(b) < 36)
+                        {
+                            hits += 1;
+                        }
+                    }
+                }
+                assert!(hits >= 5, "{state} {name} {scale}: missing selection mark");
+                if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                    let file = format!("{state}-{name}-{}.png", (scale * 100.) as u32);
+                    std::fs::write(
+                        std::path::Path::new(&dir).join(file),
+                        encode_bitmap_png(&frame).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        };
+        for (state, width, height, hover) in [
+            ("combo", 310., 254., "Договор"),
+            ("lookup", 480., 286., "Анна"),
+            ("calendar", 380., 394., "21"),
+        ] {
+            let size = Size::new(width, height);
+            let mut ui = Controls::new(theme).unwrap();
+            ui.set_visual_transitions(false);
+            ui.dispatch(InputEvent::WindowFocused(true)).unwrap();
+            let root = ui.root();
+            let style = LayoutStyle {
+                width: Length::Px(width - 32.),
+                height: Length::Px(36.),
+                ..Default::default()
+            };
+            let items = || {
+                [
+                    "Договор",
+                    "Счёт на оплату",
+                    "Заявка на поставку",
+                    "Акт приёмки",
+                    "Архив",
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, title)| {
+                    let mut row = SelectionItem::new(i.to_string(), title);
+                    row.enabled = i != 4;
+                    if state == "lookup" {
+                        row.columns
+                            .push(["Анна", "Алексей", "Ирина", "Елена", "Виктор"][i].into());
+                    }
+                    row
+                })
+                .collect()
+            };
+            let parts = match state {
+                "calendar" => ui
+                    .date_edit(
+                        root,
+                        "Дата",
+                        Some(DateValue::new(2026, 12, 19).unwrap()),
+                        Default::default(),
+                        style,
+                    )
+                    .unwrap(),
+                "combo" => ui
+                    .combo_box(root, "Документ", items(), Default::default(), style)
+                    .unwrap(),
+                _ => ui
+                    .lookup_box(
+                        root,
+                        "Документ",
+                        items(),
+                        vec!["Документ".into(), "Исполнитель".into()],
+                        style,
+                    )
+                    .unwrap(),
+            };
+            if state != "calendar" {
+                ui.set_selected_keys(parts.container, &["1".into()])
+                    .unwrap();
+            }
+            ui.update(size).unwrap();
+            ui.open_editor_popup(parts.container).unwrap();
+            ui.update(size).unwrap();
+            ui.update(size).unwrap();
+            let run = ui.scene().texts.iter().find(|r| r.text == hover).unwrap();
+            let position = Point::new(run.bounds.x + 8., run.bounds.y + 7.);
+            ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+            ui.update(size).unwrap();
+            assert!(ui.popup_open());
+            capture(&ui, size, state);
+        }
+        let mut definition = crate::generated_property_editors::window_definition();
+        definition.theme = mode;
+        let size = Size::new(660., 542.);
+        let mut form = Form::new(definition, false).unwrap();
+        form.ui.set_visual_transitions(false);
+        form.event(PlatformEvent::Input(InputEvent::WindowFocused(true)))
+            .unwrap();
+        form.update(size, 1.).unwrap();
+        form.update(size, 1.).unwrap();
+        let pg = form.view.property_grids.values_mut().next().unwrap();
+        let id = pg.property("accent").unwrap();
+        pg.begin_edit(&mut form.ui, "accent").unwrap();
+        form.update(size, 1.).unwrap();
+        form.ui.open_color_popup(id).unwrap();
+        form.ui
+            .set_color_draft(id, Srgba8::rgb(35, 131, 194))
+            .unwrap();
+        form.update(size, 1.).unwrap();
+        form.update(size, 1.).unwrap();
+        let button = form.ui.color_popup(id).unwrap().palette[9];
+        let b = form.ui.runtime.bounds(button).unwrap();
+        let position = Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5);
+        assert_eq!(form.ui.runtime.hit_test(position), Some(button));
+        form.event(PlatformEvent::Input(InputEvent::PointerMoved { position }))
+            .unwrap();
+        form.update(size, 1.).unwrap();
+        assert!(form.ui.color_popup_is_open(id));
+        capture(&form.ui, size, "palette");
+    }
+}

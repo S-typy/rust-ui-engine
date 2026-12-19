@@ -249,9 +249,12 @@ fn color_property_quick_palette_navigates_and_accepts_the_visible_swatch() {
         assert_eq!(current.label, "#FFFFFFFF");
         assert!(semantics.iter().all(|node| node.id != popup.hex));
         let b = ui.runtime.bounds(popup.palette[0]).unwrap();
-        assert!(ui.scene().rectangles.iter().any(
-            |r| r.color == theme.tokens().focus && r.bounds == Rect::new(b.x, b.y, b.width, 1.)
-        ));
+        assert!(ui.scene().rounded_rectangles.iter().any(|r| {
+            r.color == theme.tokens().focus
+                && r.bounds == b
+                && r.radius > 0.
+                && r.stroke_width == Some(1.5)
+        }));
     }
     for (key, index) in [(Key::ArrowDown, 8), (Key::ArrowRight, 9)] {
         ui.dispatch(InputEvent::KeyDown {
@@ -262,6 +265,37 @@ fn color_property_quick_palette_navigates_and_accepts_the_visible_swatch() {
         .unwrap();
         assert_eq!(ui.runtime.focused(), Some(popup.palette[index]));
         assert_eq!(ui.color_value(owner), Some(Some(Srgba8::WHITE)));
+        ui.update(Size::new(900., 800.)).unwrap();
+        let focused = ui.runtime.bounds(popup.palette[index]).unwrap();
+        let has_ring = |bounds| {
+            ui.scene().rounded_rectangles.iter().any(|r| {
+                r.color == ui.theme().tokens().focus
+                    && r.bounds == bounds
+                    && r.stroke_width == Some(1.5)
+            })
+        };
+        assert!(has_ring(focused) && !has_ring(first));
+        let sample = Rect::new(
+            first.x + 2.,
+            first.y + 2.,
+            first.width - 4.,
+            first.height - 4.,
+        );
+        assert!(
+            ui.scene()
+                .rounded_rectangles
+                .iter()
+                .any(|r| r.bounds == sample && r.stroke_width.is_none())
+        );
+        assert!(
+            ui.scene()
+                .stroke_paths
+                .iter()
+                .any(|path| path.bounds().is_some_and(|ink| ink.x >= sample.x
+                    && ink.y >= sample.y
+                    && ink.x + ink.width <= sample.x + sample.width
+                    && ink.y + ink.height <= sample.y + sample.height))
+        );
     }
     for (shift, target) in [
         (false, popup.more_colors.unwrap()),

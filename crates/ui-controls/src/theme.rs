@@ -293,10 +293,12 @@ impl Theme {
     }
     /// Highest-contrast monochrome foreground for the current accent fill.
     pub fn on_accent(self) -> Color {
-        let accent = self.tokens().focus;
+        Self::on_fill(self.tokens().focus)
+    }
+    pub(crate) fn on_fill(fill: Color) -> Color {
         let black = Color::rgb(0, 0, 0);
         let white = Color::rgb(255, 255, 255);
-        if config::contrast(black, accent) >= config::contrast(white, accent) {
+        if config::contrast(black, fill) >= config::contrast(white, fill) {
             black
         } else {
             white
