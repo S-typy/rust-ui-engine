@@ -15,6 +15,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn show_density(ui: &mut Controls, density: rust_desktop_ui_xaml::ThemeDensity) {
+    use rust_desktop_ui_xaml::ThemeDensity;
+    for (name, value) in [
+        ("Compact", ThemeDensity::Compact),
+        ("Comfortable", ThemeDensity::Comfortable),
+        ("Touch", ThemeDensity::Touch),
+    ] {
+        ui.commands_mut()
+            .set_checked(&name.into(), Some(density == value));
+    }
+}
+
 /// The mounted XAML tree plus the example's explicit Message/Confirm behavior.
 pub(crate) struct Form {
     pub(crate) workspace: crate::workspace_model::WorkspaceState,
@@ -166,6 +178,7 @@ impl Form {
         ] {
             ui.commands_mut().register(id, label);
         }
+        show_density(&mut ui, definition.density);
         ui.commands_mut().set_enabled(&"Disabled".into(), false);
         ui.runtime
             .apply(Mutation::SetStyle {
@@ -641,6 +654,7 @@ impl Form {
                 let theme = match crate::visual_model::theme(mode, density, self.theme_accent) {
                     Ok(theme) => theme,
                     Err(error) => {
+                        show_density(&mut self.ui, self.theme_density);
                         self.last_notice =
                             "Тема не изменена: цвет акцента недостаточно контрастен.";
                         if self.diagnostics {
@@ -652,6 +666,7 @@ impl Form {
                 self.ui.set_theme(theme).map_err(err)?;
                 self.theme_mode = mode;
                 self.theme_density = density;
+                show_density(&mut self.ui, density);
             }
         }
         for id in self

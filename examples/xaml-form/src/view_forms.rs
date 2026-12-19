@@ -37,8 +37,35 @@ pub(super) struct ScrollLayout {
 
 pub(super) struct AutomaticHeight {
     id: WidgetId,
-    offset: f32,
+    rule: HeightRule,
     applied: f32,
+}
+
+enum HeightRule {
+    Control(f32),
+    List,
+}
+
+impl AutomaticHeight {
+    fn desired(&self, ui: &Controls) -> f32 {
+        match self.rule {
+            HeightRule::Control(offset) => ui.theme().tokens().control_height + offset,
+            HeightRule::List => {
+                let Some(settings) = ui.list_virtualization_settings(self.id) else {
+                    return self.applied;
+                };
+                let row = settings.default_row_height;
+                let items = ui.selection_items(self.id).unwrap_or_default();
+                // Only inspect the leading page, even for a virtual source.
+                let content = items
+                    .iter()
+                    .take(5)
+                    .map(|item| ui.list_item_height(self.id, &item.key).unwrap_or(row))
+                    .sum::<f32>();
+                content.clamp(row, row * 5.) + 8.
+            }
+        }
+    }
 }
 
 pub(super) fn alignment(value: x::Alignment) -> Align {
@@ -274,6 +301,21 @@ impl MountedView {
         id: WidgetId,
         kind: &ElementKind,
     ) {
+        if matches!(kind, ElementKind::ListBox(_)) {
+            if let Some(Length::Px(applied)) = ui
+                .runtime
+                .tree()
+                .node(id)
+                .map(|node| node.props.style.height)
+            {
+                self.automatic_heights.push(AutomaticHeight {
+                    id,
+                    rule: HeightRule::List,
+                    applied,
+                });
+            }
+            return;
+        }
         let offset = match kind {
             ElementKind::TextBox(_)
             | ElementKind::ComboBox(_)
@@ -304,15 +346,14 @@ impl MountedView {
         };
         self.automatic_heights.push(AutomaticHeight {
             id,
-            offset,
+            rule: HeightRule::Control(offset),
             applied: ui.theme().tokens().control_height + offset,
         });
     }
 
     fn sync_automatic_heights(&mut self, ui: &mut Controls) -> Result<bool, String> {
         let mut mutations = Vec::new();
-        let height = ui.theme().tokens().control_height;
-        self.automatic_heights.retain_mut(|entry| {
+        self.automatic_heights.retain(|entry| {
             let Some(node) = ui.runtime.tree().node(entry.id) else {
                 return false;
             };
@@ -321,7 +362,7 @@ impl MountedView {
             if node.props.style.height != Length::Px(entry.applied) {
                 return false;
             }
-            let desired = height + entry.offset;
+            let desired = entry.desired(ui);
             if desired != entry.applied {
                 let mut style = node.props.style.clone();
                 style.height = Length::Px(desired);
@@ -337,7 +378,7 @@ impl MountedView {
         }
         ui.runtime.apply_batch(&mutations).map_err(err)?;
         for entry in &mut self.automatic_heights {
-            entry.applied = height + entry.offset;
+            entry.applied = entry.desired(ui);
         }
         Ok(true)
     }

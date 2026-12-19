@@ -501,3 +501,53 @@ fn token_extent_is_bounded_and_owner_removal_releases_all_sidecars() {
     assert!(ui.combo_token(combo.container, "0").is_none());
     assert!(ui.rich.popup.is_none());
 }
+
+#[test]
+fn density_resizes_an_open_combo_in_place_without_accepting_its_draft() {
+    use crate::{ThemeConfig, ThemeDensity, ThemeMode};
+    let (mut ui, combo) = fixture();
+    ui.set_selected_keys(combo.container, &["a".into()])
+        .unwrap();
+    ui.drain_selection_changes();
+    ui.open_editor_popup(combo.container).unwrap();
+    ui.toggle_combo_draft(combo.container, "b").unwrap();
+    ui.update(Size::new(640., 480.)).unwrap();
+    let popup = ui.rich.popup.as_ref().unwrap();
+    let surface = popup.surface;
+    let list = popup.list.unwrap();
+    let footer = popup.footer.unwrap();
+    let button = combo.buttons[0];
+    for (density, row, height, width) in [
+        (ThemeDensity::Compact, 24., 28., 26.),
+        (ThemeDensity::Touch, 40., 44., 40.),
+        (ThemeDensity::Comfortable, 32., 36., 30.),
+    ] {
+        ui.set_theme(Theme::Configured(
+            ThemeConfig::new(ThemeMode::Dark).with_density(density),
+        ))
+        .unwrap();
+        ui.update(Size::new(640., 480.)).unwrap();
+        assert_eq!(ui.runtime.bounds(combo.container).unwrap().height, 36.);
+        assert_eq!(ui.runtime.bounds(button).unwrap().width, width);
+        assert_eq!(
+            ui.runtime.bounds(surface).unwrap().height,
+            3. * row + 8. + height
+        );
+        assert_eq!(ui.runtime.bounds(footer).unwrap().height, height);
+        assert_eq!(ui.list_item_height(list, "a"), Some(row));
+        assert_eq!(
+            ui.combo_selection_draft(combo.container).unwrap(),
+            ["a", "b"]
+        );
+        assert_eq!(ui.selected_keys(combo.container).unwrap(), ["a"]);
+        assert!(ui.drain_selection_changes().is_empty());
+    }
+    let custom = ui.editor_button_settings(button).unwrap();
+    ui.set_editor_button_settings(button, custom).unwrap();
+    ui.set_theme(Theme::Configured(
+        ThemeConfig::new(ThemeMode::Dark).with_density(ThemeDensity::Touch),
+    ))
+    .unwrap();
+    ui.update(Size::new(640., 480.)).unwrap();
+    assert_eq!(ui.runtime.bounds(button).unwrap().width, 30.);
+}

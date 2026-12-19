@@ -310,6 +310,35 @@ struct CellSession {
     expected: CellValue,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct GridMetrics {
+    line: f32,
+    header: f32,
+}
+impl GridMetrics {
+    fn new(theme: Theme, typed: bool) -> Self {
+        let metrics = theme.form_metrics();
+        Self {
+            line: if typed {
+                theme.tokens().control_height + 4.
+            } else {
+                metrics.grid_row
+            },
+            header: metrics.grid_header,
+        }
+    }
+
+    fn apply(self, model: &mut TreeGrid, view: GridViewMode) -> Result<(), ControlError> {
+        let (row, header) = if view == GridViewMode::Cards {
+            (12. + model.columns().len() as f32 * self.line, 0.)
+        } else {
+            let lines = model.track_rows() as f32;
+            (self.line * lines, self.header * lines)
+        };
+        model.set_row_metrics(row, header).map_err(error)
+    }
+}
+
 pub(super) struct GridState {
     settings: GridControlSettings,
     auto_columns: bool,
@@ -344,7 +373,7 @@ pub(super) struct GridState {
     typed_editor: Option<editors::TypedEditor>,
     editor_recipes: HashMap<ColumnId, editors::GridRecipe>,
     conditional_editors: HashMap<ColumnId, editors::ConditionalEditor>,
-    editor_height: f32,
+    metrics: GridMetrics,
 }
 
 #[derive(Clone, Copy)]
@@ -903,6 +932,8 @@ impl Controls {
             })
             .collect();
         let mut model = TreeGrid::new(columns).map_err(error)?;
+        let metrics = GridMetrics::new(self.theme, false);
+        metrics.apply(&mut model, GridViewMode::Table)?;
         model.flat_presentation = true;
         let mut snapshot = SnapshotSource::new(source, &settings.columns)?;
         model.refresh(&mut snapshot).map_err(error)?;
@@ -976,7 +1007,7 @@ impl Controls {
                 typed_editor: None,
                 editor_recipes: HashMap::new(),
                 conditional_editors: HashMap::new(),
-                editor_height: 0.0,
+                metrics,
             },
         );
         Ok(id)
@@ -1703,6 +1734,12 @@ impl Controls {
             let grid = self.grids.get_mut(&id).unwrap();
             grid.records.observe(grid.selected_key);
             let was_captured = grid.pointer_captured();
+            let metrics = GridMetrics::new(self.theme, !grid.editor_recipes.is_empty());
+            if grid.metrics != metrics {
+                grid.cancel_pointer();
+                metrics.apply(&mut grid.model, grid.source.presentation.view)?;
+                grid.metrics = metrics;
+            }
             if grid.bounds.is_some_and(|previous| Some(previous) != bounds) {
                 grid.cancel_pointer();
             }

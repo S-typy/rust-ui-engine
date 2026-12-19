@@ -237,10 +237,11 @@ impl Controls {
         let Some(mut display) = self.text_displays.items.get(&id).cloned() else {
             return Ok(false);
         };
+        let inset = self.controls[&id].label_inset.min(bounds.width * 0.5);
         let bounds = Rect::new(
-            bounds.x + 8.0_f32.min(bounds.width),
+            bounds.x + inset,
             bounds.y,
-            (bounds.width - 16.0).max(0.0),
+            (bounds.width - inset * 2.).max(0.0),
             bounds.height,
         );
         let Some(clip) = bounds.intersection(clip) else {

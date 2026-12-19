@@ -26,6 +26,8 @@ impl Controls {
             owner,
             surface,
             list: None,
+            header: None,
+            footer: None,
             desired,
             query: String::new(),
             month: Some(month),

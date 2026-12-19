@@ -245,3 +245,94 @@ fn xaml_bars_preserve_explicit_bound_and_runtime_heights_when_density_changes() 
     assert_eq!(height(&form, "BoundMenu"), 68.0);
     assert_eq!(height(&form, "BoundTools"), 68.0);
 }
+
+#[test]
+fn density_switch_keeps_short_lists_fitted_and_respects_the_explicit_viewport() {
+    let definition = definition(
+        r#"<StackPanel>
+      <TextBox x:Name="Message" Text="draft"/>
+      <ListBox x:Name="Short"><ListBoxItem Value="A" Content="A"/><ListBoxItem Value="B" Content="B"/></ListBox>
+      <ListBox x:Name="Fixed" Height="171"><ListBoxItem Value="X" Content="X"/></ListBox>
+      <ListBox x:Name="Other"/>
+    </StackPanel>"#,
+    );
+    let mut form = Form::new(definition, false).unwrap();
+    frame(&mut form);
+    let list = form.find_name("Short").unwrap();
+    let other = form.find_name("Other").unwrap();
+    let editor = form.find_name("Message").unwrap();
+    form.ui.set_text(editor, "Несохранённое значение").unwrap();
+    form.ui.set_list_item_height(list, "A", Some(42.)).unwrap();
+    for (command, row) in [
+        ("Compact", 24.),
+        ("Compact", 24.),
+        ("Touch", 40.),
+        ("Comfortable", 32.),
+    ] {
+        assert!(form.ui.commands_mut().activate(&command.into()));
+        frame(&mut form);
+        assert_eq!(height(&form, "Short"), 42. + row + 8.);
+        assert_eq!(height(&form, "Fixed"), 171.);
+        assert_eq!(height(&form, "Other"), row + 8.);
+        assert_eq!(
+            form.ui.document(editor).unwrap().text(),
+            "Несохранённое значение"
+        );
+        for item in ["Compact", "Touch", "Comfortable"] {
+            assert_eq!(
+                form.ui.commands().checked(&item.into()),
+                Some(item == command)
+            );
+        }
+    }
+    form.ui
+        .set_selection_items(
+            other,
+            (1..=12)
+                .map(|id| rust_desktop_ui_controls::SelectionItem::new(id.to_string(), "Value"))
+                .collect(),
+        )
+        .unwrap();
+    frame(&mut form);
+    assert_eq!(height(&form, "Other"), 5. * 32. + 8.);
+    let mut style = form
+        .ui
+        .runtime
+        .tree()
+        .node(other)
+        .unwrap()
+        .props
+        .style
+        .clone();
+    style.height = Length::Px(197.);
+    form.ui
+        .runtime
+        .apply(Mutation::SetStyle { node: other, style })
+        .unwrap();
+    form.ui.commands_mut().activate(&"Compact".into());
+    frame(&mut form);
+    assert_eq!(height(&form, "Other"), 197.);
+}
+
+#[test]
+fn density_switch_reflows_existing_group_and_tab_headers_without_remounting() {
+    let mut form = Form::new_with_model(
+        crate::generated_groups::window_definition(),
+        false,
+        Some(crate::forms_model::model().unwrap()),
+    )
+    .unwrap();
+    let editor = form.find_name("TabReferenceEditor").unwrap();
+    let tabs = form.find_name("DocumentTabs").unwrap();
+    let first = form.ui.tab_order(tabs).unwrap()[0];
+    let group = form.find_name("PrimaryGroup").unwrap();
+    let header = form.ui.runtime.tree().children(group).unwrap()[0];
+    form.ui.set_text(editor, "D-27").unwrap();
+    for (command, expected) in [("Touch", 56.), ("Compact", 36.), ("Comfortable", 48.)] {
+        form.ui.commands_mut().activate(&command.into());
+        form.update(Size::new(1200., 880.), 1.25).unwrap();
+        assert_eq!(form.ui.runtime.bounds(header).unwrap().height, expected);
+        assert_eq!(form.ui.runtime.bounds(first).unwrap().height, expected);
+        assert_eq!(form.ui.document(editor).unwrap().text(), "D-27");
+    }
+}

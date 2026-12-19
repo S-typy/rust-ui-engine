@@ -134,11 +134,12 @@ impl GroupSettings {
         Ok(())
     }
 
-    fn header_height(&self) -> f32 {
+    fn header_height(&self, theme: Theme) -> f32 {
+        let metrics = theme.form_metrics();
         if self.header_style == GroupHeaderStyle::Light {
-            36.0
+            metrics.light_header
         } else {
-            48.0
+            metrics.group_header
         }
     }
 }
@@ -230,7 +231,7 @@ impl Controls {
         self.controls.get_mut(&container).unwrap().label = settings.header.clone();
         self.set_surface(container, SurfaceKind::Transparent)?;
         let header_style = LayoutStyle {
-            height: Length::Px(settings.header_height()),
+            height: Length::Px(settings.header_height(self.theme)),
             flex_shrink: 0.0,
             ..Default::default()
         };
@@ -337,8 +338,9 @@ impl Controls {
         }
         let parts = group.parts;
         self.finish_expander_transition(owner)?;
+        let height = settings.header_height(self.theme);
         self.edit_props(parts.header, |props| {
-            props.style.height = Length::Px(settings.header_height());
+            props.style.height = Length::Px(height);
             props.collapsed = !settings.show_header;
         })?;
         self.edit_props(parts.content, |props| {
@@ -622,12 +624,32 @@ impl Controls {
         self.scene_dirty = true;
         Ok(())
     }
+    pub(super) fn group_density_changes(&self, theme: Theme, changes: &mut Vec<Mutation>) {
+        for group in self.groups.values() {
+            if matches!(
+                group.settings.expand_direction,
+                ExpandDirection::Left | ExpandDirection::Right
+            ) {
+                continue;
+            }
+            let node = group.parts.header;
+            let Some(current) = self.runtime.tree().node(node) else {
+                continue;
+            };
+            let mut style = current.props.style.clone();
+            if style.height == Length::Px(group.settings.header_height(self.theme)) {
+                style.height = Length::Px(group.settings.header_height(theme));
+                changes.push(Mutation::SetStyle { node, style });
+            }
+        }
+    }
+
     fn apply_expand_direction(&mut self, owner: WidgetId) -> Result<(), ControlError> {
         let group = &self.groups[&owner];
         let parts = group.parts;
         let direction = group.settings.expand_direction;
         let horizontal = matches!(direction, ExpandDirection::Left | ExpandDirection::Right);
-        let extent = group.settings.header_height();
+        let extent = group.settings.header_height(self.theme);
         self.edit_props(owner, |props| {
             props.style.kind = LayoutKind::Flex(if horizontal {
                 Axis::Horizontal

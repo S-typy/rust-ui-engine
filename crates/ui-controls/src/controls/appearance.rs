@@ -273,6 +273,21 @@ impl Controls {
         Some(self.controls[&id].text_style)
     }
 
+    /// Set equal left and right text insets in logical pixels (default 8).
+    /// Use zero to align standalone field captions with their editor frames.
+    pub fn set_label_inset(&mut self, id: WidgetId, inset: f32) -> Result<(), ControlError> {
+        self.require_label(id)?;
+        if !inset.is_finite() || !(0.0..=16_384.0).contains(&inset) {
+            return Err(ControlError::Invalid("Invalid label inset".into()));
+        }
+        let control = self.controls.get_mut(&id).unwrap();
+        if control.label_inset != inset {
+            control.label_inset = inset;
+            self.scene_dirty = true;
+        }
+        Ok(())
+    }
+
     /// Opt into height measured from the current label, typography and width.
     /// Explicit heights remain application-owned until this is enabled.
     pub fn set_text_auto_height(
@@ -309,7 +324,7 @@ impl Controls {
     }
 
     /// Measures the exact font size, weight and wrapping used by label painting.
-    /// Width excludes the label's eight-pixel left/right content inset.
+    /// Width excludes both horizontal label insets.
     pub fn measure_styled_text(
         &mut self,
         text: &str,
@@ -354,14 +369,12 @@ impl Controls {
                 self.runtime.bounds(id).map(|bounds| {
                     (
                         id,
-                        control.label.clone(),
-                        control.text_style,
-                        (bounds.width - 16.0).clamp(0.0, 16_384.0),
+                        (bounds.width - 2. * control.label_inset).clamp(0.0, 16_384.0),
                     )
                 })
             })
             .collect();
-        for (id, _, _, width) in labels {
+        for (id, width) in labels {
             let height = self.measure_text_display(id, width)?.height.ceil();
             if self
                 .runtime

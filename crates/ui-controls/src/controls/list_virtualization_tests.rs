@@ -355,3 +355,53 @@ fn popup_candidate_preflight_never_mutates_live_source_or_visuals() {
     assert_eq!(ui.list_virtualization_stats(list), Some(stats));
     assert_eq!(ui.scroll_offset(list), offset);
 }
+
+fn density_theme(density: crate::ThemeDensity) -> Theme {
+    Theme::Configured(crate::ThemeConfig::new(crate::ThemeMode::Light).with_density(density))
+}
+
+#[test]
+fn density_keeps_the_scroll_anchor_selection_sparse_heights_and_explicit_defaults() {
+    use crate::ThemeDensity::{Compact, Touch};
+    let (mut ui, list) = setup(100_000);
+    ui.set_list_item_height(list, "12", Some(55.)).unwrap();
+    ui.set_selected_keys(list, &["70000".into()]).unwrap();
+    let offset = |row: f32| 4. + 69_999. * row + 55. + 3.5;
+    scroll(&mut ui, list, offset(32.));
+    let retained = ui.list_row_widget(list, "70000").unwrap();
+    for (density, row) in [(Compact, 24.), (Touch, 40.)] {
+        ui.set_theme(density_theme(density)).unwrap();
+        frame(&mut ui);
+        assert_eq!(ui.list_item_height(list, "12"), Some(55.));
+        assert_eq!(ui.list_item_height(list, "70000"), Some(row));
+        assert_eq!(ui.runtime.bounds(retained).unwrap().height, row);
+        assert_eq!(ui.list_row_widget(list, "70000"), Some(retained));
+        assert_eq!(ui.selected_keys(list).unwrap(), ["70000"]);
+        assert_eq!(ui.scroll_offset(list).unwrap().y, offset(row));
+        assert!(ui.list_virtualization_stats(list).unwrap().realized_rows < 100);
+    }
+    let settings = ui.list_virtualization_settings(list).unwrap();
+    ui.set_list_virtualization(list, settings).unwrap();
+    ui.set_theme(density_theme(Compact)).unwrap();
+    frame(&mut ui);
+    assert_eq!(ui.list_item_height(list, "70000"), Some(40.));
+}
+
+#[test]
+fn oversized_density_change_rejects_before_replacing_the_theme_or_any_list() {
+    let (mut ui, list) = setup(100_000);
+    // 100k x 40 + 50 measured rows exceed MAX_LIST_EXTENT in touch density.
+    for i in 0..50 {
+        ui.set_list_item_height(list, &i.to_string(), Some(4096.))
+            .unwrap();
+    }
+    let id = ui.list_row_widget(list, "0").unwrap();
+    assert!(
+        ui.set_theme(density_theme(crate::ThemeDensity::Touch))
+            .is_err()
+    );
+    frame(&mut ui);
+    assert_eq!(ui.theme(), Theme::FluentLight);
+    assert_eq!(ui.list_item_height(list, "99"), Some(32.));
+    assert_eq!(ui.list_row_widget(list, "0"), Some(id));
+}

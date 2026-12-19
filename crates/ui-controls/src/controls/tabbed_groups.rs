@@ -104,7 +104,7 @@ impl Controls {
         let header_height = if legacy_layout {
             self.theme.tokens().control_height
         } else {
-            48.0
+            self.theme.form_metrics().group_header
         };
         let header = self.panel(
             container,
@@ -816,7 +816,7 @@ impl Controls {
             let height = if legacy {
                 self.theme.tokens().control_height
             } else {
-                self.theme.tokens().control_height.max(48.0)
+                self.theme.form_metrics().group_header
             };
             let mut widths = Vec::with_capacity(tabs.len());
             for (index, tab) in tabs.iter().enumerate() {

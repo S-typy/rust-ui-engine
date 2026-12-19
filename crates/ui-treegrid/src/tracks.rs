@@ -140,6 +140,14 @@ impl ColumnTracks {
     }
 }
 impl TreeGrid {
+    /// Maximum number of vertically stacked fields in one visible column track.
+    pub fn track_rows(&self) -> usize {
+        self.tracks
+            .as_ref()
+            .and_then(|t| t.slots.values().map(|slot| slot.rows).max())
+            .unwrap_or(1)
+    }
+
     pub(crate) fn header_track(&self, column: &GridColumn) -> (usize, ColumnId) {
         match &self.tracks {
             Some(tracks) => (

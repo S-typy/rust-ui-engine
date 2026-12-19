@@ -943,3 +943,61 @@ mod advanced_tests;
 
 #[path = "workflow_tests.rs"]
 mod workflow_tests;
+
+#[test]
+fn density_reflows_typed_cells_and_cards_without_losing_the_editor_session() {
+    use crate::{ThemeConfig, ThemeDensity, ThemeMode};
+    let (mut ui, id, source) = fixture();
+    ui.set_grid_editor_factory(id, "amount", "Auto", &DataFormFactories::default())
+        .unwrap();
+    for (view, stacked_fields) in [
+        (
+            GridViewMode::Table,
+            vec![("amount".to_string(), "category".to_string())],
+        ),
+        (GridViewMode::Cards, vec![]),
+    ] {
+        ui.set_grid_presentation(
+            id,
+            GridPresentationSettings {
+                view,
+                stacked_fields,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ui.update(Size::new(600., 400.)).unwrap();
+        ui.begin_grid_edit(id, 0, "amount").unwrap();
+        let editor = ui.grid_editor(id).unwrap();
+        ui.set_text(editor, "47").unwrap();
+        for (density, line, header) in [
+            (ThemeDensity::Compact, 32., 28.),
+            (ThemeDensity::Touch, 48., 44.),
+            (ThemeDensity::Comfortable, 40., 32.),
+        ] {
+            ui.set_theme(Theme::Configured(
+                ThemeConfig::new(ThemeMode::Light).with_density(density),
+            ))
+            .unwrap();
+            ui.update(Size::new(600., 400.)).unwrap();
+            let grid = &ui.grids[&id];
+            let config = grid.model.config();
+            let card = view == GridViewMode::Cards;
+            assert_eq!(config.header_height, if card { 0. } else { 2. * header });
+            assert_eq!(
+                config.row_height,
+                if card { 12. + 2. * line } else { 2. * line }
+            );
+            let cell = grid.frame.cell_bounds(row_key(0), ColumnId(1)).unwrap();
+            assert_eq!(cell.height, line);
+            assert_eq!(ui.grid_editor(id), Some(editor));
+            assert_eq!(ui.document(editor).unwrap().text(), "47");
+            assert_eq!(ui.grid_selected_key(id), Some(0));
+            assert_eq!(
+                source.borrow().value(0, "amount"),
+                Some(&CellValue::Integer(2))
+            );
+        }
+        ui.cancel_grid_edit(id).unwrap();
+    }
+}

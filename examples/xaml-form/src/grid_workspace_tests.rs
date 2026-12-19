@@ -47,7 +47,7 @@ fn render_table_visual_states() {
                 };
                 let rgb = [color.r, color.g, color.b].map(|v| (v * 255.).round() as u8);
                 let x = (sample_x * scale).round() as u32;
-                let mut rules = 0;
+                let mut rules = Vec::new();
                 let mut previous = false;
                 for y in 0..bitmap.height() {
                     let offset = ((y * bitmap.width() + x) * 4) as usize;
@@ -59,13 +59,35 @@ fn render_table_visual_states() {
                         !matches || !previous,
                         "double rule in {name} {variant} at {scale}x, y={y}"
                     );
-                    rules += usize::from(matches);
+                    if matches {
+                        rules.push(y);
+                    }
                     previous = matches;
                 }
-                eprintln!("{name} {variant} {scale}x: {rules} single pixels");
+                if name == "grid" {
+                    let frame = form
+                        .ui
+                        .grid_frame(form.view.find_name("WorkspaceGrid").unwrap())
+                        .unwrap();
+                    // Group, 18 full records with typed fields, then a clipped record.
+                    let rows = &frame.semantics.rows;
+                    assert_eq!(rows.len(), 20);
+                    assert_eq!(rows[0].bounds.height, 24.);
+                    for row in &rows[1..19] {
+                        assert_eq!(row.bounds.height, 32.);
+                        if !row.selected {
+                            // A pixel centred on a shared edge belongs to the next row.
+                            let edge = (row.bounds.y + row.bounds.height) * scale;
+                            let bottom = (edge - 0.5).ceil() as u32;
+                            assert!(rules.contains(&(bottom - 1)), "missing rule at {bottom}");
+                        }
+                    }
+                    assert!(rows[19].bounds.height < 32.);
+                }
+                eprintln!("{name} {variant} {scale}x: {} single pixels", rules.len());
                 assert_eq!(
-                    rules,
-                    if name == "inspector" { 13 } else { 23 },
+                    rules.len(),
+                    if name == "inspector" { 13 } else { 24 },
                     "missing rules in {name} {variant} at {scale}x"
                 );
                 // Sample across a blank strip of a row, below the text baseline.

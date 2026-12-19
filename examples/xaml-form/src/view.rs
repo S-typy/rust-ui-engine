@@ -758,6 +758,7 @@ impl MountedView {
             }
             ElementKind::TextBlock(text) => {
                 let id = ui.label(parent, &text.text, style).map_err(err)?;
+                ui.set_label_inset(id, 0.).map_err(err)?;
                 ui.set_text_style(id, text_style(text)).map_err(err)?;
                 extras::configure_text(ui, id, text)?;
                 ui.set_text_auto_height(id, common.height.is_none())

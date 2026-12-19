@@ -317,6 +317,36 @@ impl TreeGrid {
     pub fn config(&self) -> GridConfig {
         self.config
     }
+    /// Change the record and header heights without rebuilding the row index.
+    /// The top record and its intra-row offset are preserved when possible.
+    /// A change invalidates measured row heights, but leaves selection and edits intact.
+    pub fn set_row_metrics(
+        &mut self,
+        row_height: f32,
+        header_height: f32,
+    ) -> Result<(), GridError> {
+        let next = GridConfig {
+            row_height,
+            header_height,
+            ..self.config
+        };
+        next.validate()?;
+        if next == self.config {
+            return Ok(());
+        }
+        let index = self
+            .first_at_offset(self.scroll_y)
+            .min(self.row_count().saturating_sub(1));
+        let within = (self.scroll_y - self.record_top(index)).max(0.);
+        self.config = next;
+        self.row_sizes = None;
+        self.viewport_anchor = None;
+        self.scroll_y =
+            self.record_top(index) + within.min((f64::from(row_height) - 0.001).max(0.));
+        self.clamp_scroll();
+        Ok(())
+    }
+
     /// Change cell typography without rebuilding selection, expansion or the active edit.
     pub fn set_font_size(&mut self, font_size: f32) -> Result<(), GridError> {
         let next = GridConfig {

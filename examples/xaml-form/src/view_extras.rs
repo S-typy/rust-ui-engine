@@ -576,9 +576,9 @@ pub(super) fn text_desired_width(
             .measure_styled_text(&text.text, 16384.0, base)
             .map_err(err)?
             .width
-            + 16.0);
+            .ceil());
     }
-    let mut width = 16.0;
+    let mut width = 0.0;
     for span in &text.inlines {
         let style = TextStyle {
             font_size: span.font_size.or(base.font_size),

@@ -852,3 +852,34 @@ fn inconsistent_source_cycles_are_rejected_before_expansion_changes() {
     assert!(!grid.is_expanded(RowKey(1)));
     assert_eq!(grid.row_count(), 1);
 }
+
+#[test]
+fn changing_row_metrics_preserves_the_top_record_without_reading_the_source() {
+    let mut source = IndexedRows::new(1_000_000);
+    let mut grid = TreeGrid::new(columns(3)).unwrap();
+    grid.refresh(&mut source).unwrap();
+    grid.set_viewport(Size::new(300., 240.)).unwrap();
+    grid.measure_row(3, 83.).unwrap();
+    let top = 73_000;
+    grid.scroll_to(0., grid.record_top(top) + 7.25).unwrap();
+    let reads = (source.reads.get(), source.lookups.get());
+    let saved = grid.config();
+    for (row, header) in [(0., 32.), (28., -1.), (f32::NAN, 0.), (12., f32::INFINITY)] {
+        assert!(grid.set_row_metrics(row, header).is_err());
+        assert_eq!(grid.config(), saved);
+        assert_eq!(grid.record_height(3), 83.);
+    }
+    grid.set_row_metrics(28., 32.).unwrap();
+    assert_eq!(grid.record_height(3), 83.);
+    for (row, header) in [(24., 28.), (48., 44.), (40., 32.)] {
+        grid.set_row_metrics(row, header).unwrap();
+        assert_eq!(grid.first_at_offset(grid.scroll_offset().1), top);
+        assert_eq!(grid.scroll_offset().1, grid.record_top(top) + 7.25);
+        assert_eq!(grid.record_height(3), row);
+    }
+    grid.set_record_lanes(3);
+    grid.scroll_to(0., grid.record_top(123) + 39.5).unwrap();
+    grid.set_row_metrics(24., 0.).unwrap();
+    assert_eq!(grid.first_at_offset(grid.scroll_offset().1), 123);
+    assert_eq!((source.reads.get(), source.lookups.get()), reads);
+}

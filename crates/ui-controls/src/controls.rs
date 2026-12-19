@@ -621,6 +621,7 @@ struct Control {
     text_style: TextStyle,
     column_label: Option<selection::ColumnLabel>,
     text_auto_height: bool,
+    label_inset: f32,
     explicit_button_style: bool,
     single_line: bool,
     text_scroll_x: f32,
@@ -1502,6 +1503,8 @@ impl Controls {
         if self.theme == theme {
             return Ok(());
         }
+        let density_changed = self.theme.form_metrics() != theme.form_metrics();
+        let lists = self.prepare_list_density(theme)?;
         let previous_height = Length::Px(self.theme.tokens().control_height);
         let height = theme.tokens().control_height;
         let ids: Vec<_> = self
@@ -1512,6 +1515,9 @@ impl Controls {
             .collect();
         let mut explicit_heights = Vec::new();
         let mut mutations = Vec::new();
+        if density_changed {
+            self.group_density_changes(theme, &mut mutations);
+        }
         for id in ids {
             if let Some(node) = self.runtime.tree().node(id) {
                 // A runtime SetStyle can turn an initially automatic height
@@ -1539,6 +1545,15 @@ impl Controls {
             }
         }
         self.theme = theme;
+        if density_changed {
+            for id in &self.rich.automatic_button_widths {
+                if let Some(settings) = self.rich.button_settings.get_mut(id) {
+                    settings.width = theme.form_metrics().editor_button;
+                }
+            }
+            self.resize_combo_popup()?;
+        }
+        self.apply_list_density(lists)?;
         self.motion.reset();
         self.scene_dirty = true;
         self.refresh_paints()
@@ -1614,6 +1629,7 @@ impl Controls {
                 text_style: TextStyle::default(),
                 column_label: None,
                 text_auto_height: false,
+                label_inset: 8.0,
                 explicit_button_style: false,
                 single_line: false,
                 text_scroll_x: 0.0,
@@ -4224,10 +4240,15 @@ impl Controls {
                 Kind::TextBox(_) => 5.0,
                 _ => ((bounds.height - tokens.font_size * 1.4) * 0.5).clamp(0.0, 5.0),
             };
+            let inset = if matches!(control.kind, Kind::Label) {
+                control.label_inset
+            } else {
+                8.
+            };
             let padding = editor_style.map_or(
                 Edges {
-                    left: if column.is_some() { 12. } else { 8. },
-                    right: 8.0,
+                    left: if column.is_some() { 12. } else { inset },
+                    right: inset,
                     top: vertical_padding,
                     bottom: vertical_padding,
                 },

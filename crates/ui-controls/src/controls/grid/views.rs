@@ -1,6 +1,6 @@
 //! Table, band and vertical-card presentation using shared TreeGrid identities.
 use super::*;
-use rust_desktop_ui_treegrid::{GridConfig, GridHit, GridHitKind};
+use rust_desktop_ui_treegrid::{GridHit, GridHitKind};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GridCellTemplate {
@@ -61,40 +61,11 @@ impl GridState {
             .iter()
             .filter_map(|f| column_id(f))
             .collect();
-        let mut track_sizes = HashMap::new();
-        for col in &columns {
-            let track = stacks.get(&col.id).copied().unwrap_or(col.id);
-            *track_sizes
-                .entry((
-                    if right.contains(&col.id) {
-                        2
-                    } else if col.pinned {
-                        0
-                    } else {
-                        1
-                    },
-                    track,
-                ))
-                .or_insert(0usize) += 1;
-        }
-        let lines = track_sizes.values().max().copied().unwrap_or(1) as f32;
-        let config = if source.presentation.view == GridViewMode::Cards {
-            GridConfig {
-                header_height: 0.0,
-                row_height: 12.0 + columns.len() as f32 * 28.0_f32.max(self.editor_height),
-                ..Default::default()
-            }
-        } else {
-            GridConfig {
-                header_height: GridConfig::default().header_height * lines,
-                row_height: 28.0_f32.max(self.editor_height) * lines,
-                ..Default::default()
-            }
-        };
-        let mut model = TreeGrid::with_config(columns, config).map_err(error)?;
+        let mut model = TreeGrid::new(columns).map_err(error)?;
         if options.view == GridViewMode::Table {
             model.set_column_tracks(stacks, right).map_err(error)?;
         }
+        self.metrics.apply(&mut model, options.view)?;
         model.flat_presentation = source.presentation.group_fields.is_empty()
             && source.detail.is_none()
             && source.parent_field.is_none();
@@ -149,7 +120,9 @@ impl GridState {
         {
             anchor.key = source.projection.identities.get(&old.identity).copied();
         }
-        anchor.within_row = anchor.within_row.min(f64::from(config.row_height) - 0.001);
+        anchor.within_row = anchor
+            .within_row
+            .min(f64::from(model.config().row_height) - 0.001);
         model.restore_scroll_anchor(source, anchor).map_err(error)?;
         model.retain_selected_records(self.model.selected().iter().copied().filter(|r| {
             self.source.table.row(data_key(*r)).is_some()
@@ -251,7 +224,7 @@ impl GridState {
             source: &self.source,
             model: &self.model,
             cell_templates: &self.cell_templates,
-            editor_height: self.editor_height,
+            line_height: self.metrics.line,
         }
     }
 }
@@ -260,7 +233,7 @@ struct PresentationPainter<'a> {
     source: &'a SnapshotSource,
     model: &'a TreeGrid,
     cell_templates: &'a HashMap<ColumnId, GridCellTemplate>,
-    editor_height: f32,
+    line_height: f32,
 }
 impl PresentationPainter<'_> {
     pub(super) fn decorate_frame(&self, bounds: Rect, frame: &mut GridFrame, group: Color) {
@@ -282,7 +255,7 @@ impl PresentationPainter<'_> {
                     pinned: false,
                 })
                 .collect();
-            let line_height = 28.0_f32.max(self.editor_height);
+            let line_height = self.line_height;
             frame.stats.visible_columns = columns.len();
             for row in &mut frame.semantics.rows {
                 let lane_width = bounds.width / self.model.record_lanes() as f32;
@@ -1117,7 +1090,7 @@ impl Controls {
             source: &source,
             model: &model,
             cell_templates: &grid.cell_templates,
-            editor_height: grid.editor_height,
+            line_height: grid.metrics.line,
         };
         painter.decorate_frame(bounds, &mut frame, self.theme.table().group);
         let mut scene = frame.scene.clone();

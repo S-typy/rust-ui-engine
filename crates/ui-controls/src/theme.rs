@@ -75,6 +75,48 @@ pub struct ChromeTokens {
     pub shadow: Color,
 }
 
+/// Geometry shared by Fluent forms. Legacy themes keep their original defaults.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct FormMetrics {
+    pub row: f32,
+    pub group_header: f32,
+    pub light_header: f32,
+    pub editor_button: f32,
+    pub grid_row: f32,
+    pub grid_header: f32,
+}
+
+impl Theme {
+    pub(crate) fn form_metrics(self) -> FormMetrics {
+        match self.density() {
+            ThemeDensity::Compact if self.is_fluent() => FormMetrics {
+                row: 24.,
+                group_header: 36.,
+                light_header: 28.,
+                editor_button: 26.,
+                grid_row: 24.,
+                grid_header: 28.,
+            },
+            ThemeDensity::Touch => FormMetrics {
+                row: 40.,
+                group_header: 56.,
+                light_header: 44.,
+                editor_button: 40.,
+                grid_row: 40.,
+                grid_header: 44.,
+            },
+            _ => FormMetrics {
+                row: 32.,
+                group_header: 48.,
+                light_header: 36.,
+                editor_button: 30.,
+                grid_row: 28.,
+                grid_header: 32.,
+            },
+        }
+    }
+}
+
 /// Decorative depth, resolved separately from hit geometry and layout.
 #[derive(Clone, Copy)]
 pub(crate) enum Elevation {

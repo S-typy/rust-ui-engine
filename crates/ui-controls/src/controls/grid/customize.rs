@@ -159,7 +159,7 @@ impl GridState {
                         | projection::SyntheticIdentity::Branch(_, _)
                         | projection::SyntheticIdentity::Footer(..)
                 ) {
-                    let height = self.model.config().row_height.min(28.);
+                    let height = self.model.config().row_height.min(self.metrics.header - 4.);
                     changed |= self.model.measure_row(row.index, height).map_err(error)?;
                 }
                 continue;

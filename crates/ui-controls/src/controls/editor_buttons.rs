@@ -98,6 +98,7 @@ impl Controls {
             props,
         });
         self.runtime.apply(Mutation::Batch(mutations))?;
+        self.rich.automatic_button_widths.remove(&button);
         self.rich.button_settings.insert(button, settings);
         self.controls.get_mut(&button).unwrap().enabled = settings.enabled;
         self.refresh_paints()?;

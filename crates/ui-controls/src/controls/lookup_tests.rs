@@ -452,3 +452,36 @@ fn multi_source_changes_prune_disabled_keys_without_losing_query_or_cursor() {
 
 #[path = "lookup_binding_tests.rs"]
 mod binding_tests;
+
+#[test]
+fn density_resizes_lookup_header_and_limits_the_open_list_to_eight_rows() {
+    use crate::{ThemeConfig, ThemeDensity, ThemeMode};
+    let (mut ui, parts) = setup(
+        (0..12)
+            .map(|id| {
+                let mut item = SelectionItem::new(id.to_string(), format!("Name {id}"));
+                item.columns.push("Москва".into());
+                item
+            })
+            .collect(),
+    );
+    query(&mut ui, parts.clone(), "мос");
+    let list = popup(&ui, parts.container);
+    let header = ui.rich.popup.as_ref().unwrap().header.unwrap();
+    for (density, row) in [
+        (ThemeDensity::Compact, 24.),
+        (ThemeDensity::Touch, 40.),
+        (ThemeDensity::Comfortable, 32.),
+    ] {
+        ui.set_theme(Theme::Configured(
+            ThemeConfig::new(ThemeMode::Light).with_density(density),
+        ))
+        .unwrap();
+        frame(&mut ui);
+        assert_eq!(popup(&ui, parts.container), list);
+        assert_eq!(ui.runtime.bounds(header).unwrap().height, row);
+        assert_eq!(ui.runtime.bounds(list).unwrap().height, 8. * row + 8.);
+        assert_eq!(ui.document(parts.editor).unwrap().text(), "мос");
+        assert_eq!(visible_keys(&ui, parts.container).len(), 12);
+    }
+}

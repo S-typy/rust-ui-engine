@@ -747,13 +747,13 @@ impl Controls {
             .unwrap()
             .editor_recipes
             .insert(ColumnId(index as u64), recipe);
-        let previous_height = self.grids[&id].editor_height;
-        self.grids.get_mut(&id).unwrap().editor_height = self.theme.tokens().control_height + 4.0;
+        let previous_metrics = self.grids[&id].metrics;
+        self.grids.get_mut(&id).unwrap().metrics = GridMetrics::new(self.theme, true);
 
         let arrangement = self.grid_arrangement(id).unwrap();
         if let Err(err) = self.install_grid_presentation(id, source, arrangement) {
             let grid = self.grids.get_mut(&id).unwrap();
-            grid.editor_height = previous_height;
+            grid.metrics = previous_metrics;
             if let Some(recipe) = previous {
                 grid.editor_recipes.insert(ColumnId(index as u64), recipe);
             } else {

@@ -4,10 +4,17 @@
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <StackPanel Spacing="6">
-      <TextBlock Text="Группы для любых форм" FontSize="28" FontWeight="SemiBold"/>
-      <TextBlock Text="Карточки, классические рамки, лёгкие заголовки и вкладки. Содержимое сохраняется при переключении." TextTone="Secondary" FontSize="13"/>
-    </StackPanel>
+    <DockPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <ToggleButton Content="Компактно" Command="Compact" Width="112"/>
+        <ToggleButton Content="Обычно" Command="Comfortable" Width="96"/>
+        <ToggleButton Content="Крупно" Command="Touch" Width="96"/>
+      </StackPanel>
+      <StackPanel Spacing="4">
+        <TextBlock Text="Группы для любых форм" FontSize="26" FontWeight="SemiBold"/>
+        <TextBlock Text="Карточки, рамки, вкладки и сворачиваемые разделы." TextTone="Secondary" FontSize="13"/>
+      </StackPanel>
+    </DockPanel>
     <ScrollViewer x:Name="GroupViewport" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
       <Grid Spacing="4" Padding="0,0,12,0">
         <Grid.ColumnDefinitions>
@@ -75,7 +82,7 @@
         </StackPanel>
         <StackPanel Grid.Column="2" Spacing="16" Padding="8,0,8,10">
           <TextBlock Text="ВКЛАДКИ И СВОРАЧИВАНИЕ" FontSize="12" FontWeight="SemiBold" TextTone="Secondary"/>
-          <TabbedGroup x:Name="DocumentTabs" SelectedIndex="{Binding Form.GroupTab}" Height="222" AutomationName="Разделы документа">
+          <TabbedGroup x:Name="DocumentTabs" SelectedIndex="{Binding Form.GroupTab}" Height="236" AutomationName="Разделы документа">
             <GroupTab Header="Данные" HeaderIcon="Edit">
               <StackPanel x:Name="PageDetails" Surface="Card" Padding="12" Spacing="8">
                 <TextBlock Text="Одна группа · несколько страниц" FontSize="12" TextTone="Secondary"/>

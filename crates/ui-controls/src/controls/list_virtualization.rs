@@ -55,8 +55,14 @@ struct ListGeometry {
     heights: HashMap<String, f64>,
     positions: Rc<HashMap<String, usize>>,
 }
+pub(super) struct ListResize {
+    id: WidgetId,
+    geometry: ListGeometry,
+    scroll: f64,
+}
 struct Entry {
     geometry: ListGeometry,
+    automatic_height: bool,
     slots: RecyclingSlots<String>,
     mounted: HashMap<String, MountedRow>,
     created: u64,
@@ -129,13 +135,17 @@ impl Controls {
     ) -> Result<(), ControlError> {
         let geometry = geometry(
             &self.rich.lists[&id].items,
-            ListVirtualizationSettings::default(),
+            ListVirtualizationSettings {
+                default_row_height: self.theme.form_metrics().row,
+                ..Default::default()
+            },
             HashMap::new(),
         )?;
         self.list_virtual.entries.insert(
             id,
             Entry {
                 geometry,
+                automatic_height: true,
                 slots: RecyclingSlots::new(MAX_REALIZED_ITEMS).map_err(error)?,
                 mounted: HashMap::new(),
                 created: 0,
@@ -214,8 +224,58 @@ impl Controls {
             entry.geometry.heights.clone(),
             Rc::clone(&entry.geometry.positions),
         )?;
-        self.replace_list_geometry(id, next)
+        self.replace_list_geometry(id, next)?;
+        // An explicitly supplied default owns the height, even if it matches the theme.
+        self.list_virtual
+            .entries
+            .get_mut(&id)
+            .unwrap()
+            .automatic_height = false;
+        Ok(())
     }
+
+    /// Check every candidate axis before committing a theme switch. Preserve
+    /// sparse measurements, selection and the top visible record by key.
+    pub(super) fn prepare_list_density(
+        &mut self,
+        theme: Theme,
+    ) -> Result<Vec<ListResize>, ControlError> {
+        let row = theme.form_metrics().row;
+        if row == self.theme.form_metrics().row {
+            return Ok(Vec::new());
+        }
+        let mut changes = Vec::new();
+        let ids: Vec<_> = self
+            .list_virtual
+            .entries
+            .iter()
+            .filter_map(|(&id, entry)| entry.automatic_height.then_some(id))
+            .collect();
+        for id in ids {
+            let old = &self.list_virtual.entries[&id].geometry;
+            let next = geometry_with_positions(
+                ListVirtualizationSettings {
+                    default_row_height: row,
+                    ..old.settings
+                },
+                old.heights.clone(),
+                Rc::clone(&old.positions),
+            )?;
+            changes.push(self.prepare_list_geometry(id, next)?);
+        }
+        Ok(changes)
+    }
+
+    pub(super) fn apply_list_density(
+        &mut self,
+        changes: Vec<ListResize>,
+    ) -> Result<(), ControlError> {
+        for change in changes {
+            self.commit_list_geometry(change)?;
+        }
+        Ok(())
+    }
+
     /// Explicit measured height, keyed independently of source order. None forgets it.
     pub fn set_list_item_height(
         &mut self,
@@ -346,6 +406,15 @@ impl Controls {
         id: WidgetId,
         next: ListGeometry,
     ) -> Result<(), ControlError> {
+        let change = self.prepare_list_geometry(id, next)?;
+        self.commit_list_geometry(change)
+    }
+
+    fn prepare_list_geometry(
+        &mut self,
+        id: WidgetId,
+        next: ListGeometry,
+    ) -> Result<ListResize, ControlError> {
         let scroll = self.restored_list_scroll(id, &next);
         let range = self.range_for_list(id, &next, scroll)?;
         // Borrow only the materialized slice; avoid cloning a large source on scroll.
@@ -355,6 +424,19 @@ impl Controls {
             ..range.clone()
         };
         self.preflight_list_rows(id, &preview, &local)?;
+        Ok(ListResize {
+            id,
+            geometry: next,
+            scroll,
+        })
+    }
+
+    fn commit_list_geometry(&mut self, resize: ListResize) -> Result<(), ControlError> {
+        let ListResize {
+            id,
+            geometry: next,
+            scroll,
+        } = resize;
         let extent = next.axis.total_extent() as f32 + 8.0;
         self.list_virtual.entries.get_mut(&id).unwrap().geometry = next;
         self.set_scroll_extent(id, extent)?;

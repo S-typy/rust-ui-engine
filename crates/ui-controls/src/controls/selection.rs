@@ -157,6 +157,8 @@ pub(super) struct RichPopup {
     pub owner: WidgetId,
     pub surface: WidgetId,
     pub list: Option<WidgetId>,
+    pub header: Option<WidgetId>,
+    pub footer: Option<WidgetId>,
     pub desired: Size,
     pub query: String,
     pub month: Option<DateValue>,
@@ -164,6 +166,7 @@ pub(super) struct RichPopup {
 #[derive(Default)]
 pub(super) struct RichControls {
     pub button_settings: HashMap<WidgetId, EditorButtonSettings>,
+    pub automatic_button_widths: HashSet<WidgetId>,
     pub automatic_heights: HashMap<WidgetId, f32>,
     pub lists: HashMap<WidgetId, SelectionState>,
     pub composites: HashMap<WidgetId, Composite>,
@@ -217,7 +220,11 @@ impl Controls {
         style: LayoutStyle,
     ) -> Result<ListBox, ControlError> {
         validate_items(&items)?;
-        let scroll = self.scroll_view(parent, style, items.len() as f32 * 32.0 + 8.0)?;
+        let scroll = self.scroll_view(
+            parent,
+            style,
+            items.len() as f32 * self.theme.form_metrics().row + 8.0,
+        )?;
         self.set_label(scroll.viewport, label)?;
         self.set_role(scroll.viewport, Role::ListBox);
         self.controls
@@ -854,16 +861,21 @@ impl Controls {
             if icon.is_some() { "" } else { label },
             None,
             LayoutStyle {
-                width: Length::Px(30.0),
+                width: Length::Px(self.theme.form_metrics().editor_button),
                 height: Length::Percent(1.0),
                 flex_shrink: 0.0,
                 ..Default::default()
             },
         )?;
         self.set_automation_name(id, label)?;
-        self.rich
-            .button_settings
-            .insert(id, EditorButtonSettings::default());
+        self.rich.automatic_button_widths.insert(id);
+        self.rich.button_settings.insert(
+            id,
+            EditorButtonSettings {
+                width: self.theme.form_metrics().editor_button,
+                ..Default::default()
+            },
+        );
         self.set_button_icon(id, icon.map(ButtonIcon::new))?;
         self.set_button_chrome(id, ButtonChrome::Flat)?;
         Ok(id)
@@ -882,6 +894,9 @@ impl Controls {
         Ok(())
     }
     pub(super) fn retain_rich_controls(&mut self) {
+        self.rich
+            .automatic_button_widths
+            .retain(|id| self.controls.contains_key(id));
         self.rich
             .button_settings
             .retain(|id, _| self.controls.contains_key(id));
@@ -1414,6 +1429,34 @@ impl Controls {
         self.scene_dirty = true;
         Ok(true)
     }
+    pub(super) fn resize_combo_popup(&mut self) -> Result<(), ControlError> {
+        let Some(popup) = self.rich.popup.as_mut() else {
+            return Ok(());
+        };
+        let Some(list) = popup.list else {
+            return Ok(());
+        };
+        let row = self.theme.form_metrics().row;
+        let body = combo_body_height(self.rich.lists[&list].items.len(), row);
+        let mut total = 0.;
+        let mut changes = Vec::new();
+        for (id, height) in [
+            (popup.header, row),
+            (Some(list), body),
+            (popup.footer, self.theme.form_metrics().light_header),
+        ] {
+            if let Some(node) = id {
+                let mut style = self.runtime.tree().node(node).unwrap().props.style.clone();
+                style.height = Length::Px(height);
+                changes.push(Mutation::SetStyle { node, style });
+                total += height;
+            }
+        }
+        self.runtime.apply_batch(&changes)?;
+        popup.desired.height = total;
+        Ok(())
+    }
+
     pub fn open_editor_popup(&mut self, owner: WidgetId) -> Result<(), ControlError> {
         if self.date_time_settings(owner).is_some() || self.date_range_settings(owner).is_some() {
             return self.open_temporal_popup(owner);
@@ -1453,9 +1496,10 @@ impl Controls {
                     String::new()
                 };
                 let filtered = self.filter_editor_items(owner, &items, &query);
-                let header_height = if columns.is_empty() { 0.0 } else { 32.0 };
+                let row_height = self.theme.form_metrics().row;
+                let header_height = if columns.is_empty() { 0.0 } else { row_height };
                 let footer_height = if self.combo_multiple(owner) {
-                    36.0
+                    self.theme.form_metrics().light_header
                 } else {
                     0.0
                 };
@@ -1465,9 +1509,7 @@ impl Controls {
                         .map_or(240.0, |r| r.width)
                         .max(if columns.len() > 1 { 420.0 } else { 180.0 })
                         .max(columns.iter().map(|c| c.width.unwrap_or(80.0)).sum::<f32>() + 8.0),
-                    (filtered.len() as f32 * 32.0 + 8.0).clamp(40.0, 264.0)
-                        + header_height
-                        + footer_height,
+                    combo_body_height(filtered.len(), row_height) + header_height + footer_height,
                 );
                 let surface = self.panel(
                     self.overlay,
@@ -1482,12 +1524,13 @@ impl Controls {
                 // Build and validate an unpublished candidate while the
                 // current popup, cursor and key draft remain authoritative.
                 let candidate = (|| -> Result<RichPopup, ControlError> {
+                    let mut header_row = None;
                     if !columns.is_empty() {
                         let header = self.transparent_panel(
                             surface,
                             LayoutStyle {
                                 kind: LayoutKind::Flex(Axis::Horizontal),
-                                height: Length::Px(32.0),
+                                height: Length::Px(header_height),
                                 flex_shrink: 0.0,
                                 padding: Edges {
                                     left: 4.0,
@@ -1497,6 +1540,7 @@ impl Controls {
                                 ..Default::default()
                             },
                         )?;
+                        header_row = Some(header);
                         for column in &columns {
                             let label = self.label(
                                 header,
@@ -1505,7 +1549,7 @@ impl Controls {
                                     width: Length::Px(column.width.unwrap_or(0.0)),
                                     flex_grow: if column.width.is_some() { 0.0 } else { 1.0 },
                                     flex_shrink: 0.0,
-                                    height: Length::Px(32.0),
+                                    height: Length::Percent(1.0),
                                     ..Default::default()
                                 },
                             )?;
@@ -1567,7 +1611,7 @@ impl Controls {
                         self.rich.lists.get_mut(&list.container).unwrap().cursor = first;
                     }
                     self.rich.changes.retain(|e| e.id != list.container);
-                    self.mount_combo_footer(owner, surface, list.container)?;
+                    let footer = self.mount_combo_footer(owner, surface, list.container)?;
                     let multiple = self.combo_multiple(owner);
                     let state = &self.rich.lists[&list.container];
                     for (row, item) in state
@@ -1590,6 +1634,8 @@ impl Controls {
                         owner,
                         surface,
                         list: Some(list.container),
+                        header: header_row,
+                        footer,
                         desired,
                         query,
                         month: None,
@@ -1744,4 +1790,8 @@ impl Controls {
         }
         Ok(delta)
     }
+}
+
+fn combo_body_height(count: usize, row_height: f32) -> f32 {
+    count.clamp(1, 8) as f32 * row_height + 8.
 }

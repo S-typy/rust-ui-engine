@@ -1242,3 +1242,153 @@ fn render_depth_visual_states() {
         }
     }
 }
+
+/// Real compiled forms at each density, independent of the desktop DPI.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_density_visual_states() {
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::{Theme as WindowTheme, ThemeDensity};
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    for (mode, name) in [(WindowTheme::Light, "light"), (WindowTheme::Dark, "dark")] {
+        for (density, label) in [
+            (ThemeDensity::Compact, "compact"),
+            (ThemeDensity::Comfortable, "comfortable"),
+            (ThemeDensity::Touch, "touch"),
+        ] {
+            for gallery in [false, true] {
+                let (mut window, size, kind) = if gallery {
+                    (
+                        crate::generated_groups::window_definition(),
+                        Size::new(1200., 880.),
+                        "panels",
+                    )
+                } else {
+                    (
+                        crate::generated_editors::window_definition(),
+                        Size::new(1060., 800.),
+                        "editors",
+                    )
+                };
+                window.theme = mode;
+                window.density = density;
+                let mut form =
+                    Form::new_with_model(window, false, Some(crate::forms_model::model().unwrap()))
+                        .unwrap();
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    form.update(size, scale).unwrap();
+                    form.update(size, scale).unwrap();
+                    let bitmap = gpu
+                        .render(
+                            form.ui.scene(),
+                            [(size.width * scale) as u32, (size.height * scale) as u32],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                        let file = format!("{kind}-{label}-{name}-{}.png", (scale * 100.) as u32);
+                        std::fs::write(
+                            std::path::Path::new(&dir).join(file),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    let bounds = |key: &str| {
+                        form.ui
+                            .runtime
+                            .bounds(form.find_name(key).unwrap())
+                            .unwrap()
+                    };
+                    let (field, row, header) = match density {
+                        ThemeDensity::Compact => (28., 24., 36.),
+                        ThemeDensity::Comfortable => (36., 32., 48.),
+                        ThemeDensity::Touch => (44., 40., 56.),
+                    };
+                    if gallery {
+                        let editor = bounds("TabReferenceEditor");
+                        let page = bounds("PageDetails");
+                        assert_eq!(editor.height, field);
+                        assert_eq!(page.y - bounds("DocumentTabs").y, header + 16.);
+                        assert!(editor.y + editor.height < page.y + page.height);
+                    } else {
+                        let title = bounds("TitleEditor");
+                        let team = bounds("TeamList");
+                        let viewport = bounds("EditorsViewport");
+                        assert_eq!(team.y, title.y);
+                        assert_eq!(team.height, 4. * row + 8.);
+                        assert_eq!(bounds("Tags").height, 3. * row + 8.);
+                        assert_eq!(bounds("Quantity").y, bounds("StartTime").y);
+                        for key in [
+                            "TitleEditor",
+                            "PersonCombo",
+                            "PersonLookup",
+                            "ReferenceEditor",
+                            "Quantity",
+                            "StartTime",
+                            "DueDate",
+                            "Note",
+                        ] {
+                            let rect = bounds(key);
+                            assert_eq!(rect.height, field, "{key} {label}");
+                            assert!(
+                                rect.y + rect.height <= viewport.y + viewport.height,
+                                "{key} {label}"
+                            );
+                        }
+                        for (label, field) in [
+                            ("Название", title),
+                            ("Команда", team),
+                            ("Количество", bounds("Quantity")),
+                            ("Время", bounds("StartTime")),
+                        ] {
+                            let caption = form
+                                .ui
+                                .scene()
+                                .texts
+                                .iter()
+                                .find(|r| r.text == label)
+                                .unwrap();
+                            assert_eq!(caption.bounds.x, field.x);
+                            assert!(caption.bounds.y + caption.bounds.height <= field.y);
+                        }
+                        let x = (title.x * scale).round() as u32;
+                        let y = ((title.y + title.height * 0.5) * scale) as u32;
+                        let pixel = |x: u32| {
+                            let index = ((y * bitmap.width() + x) * 4) as usize;
+                            &bitmap.pixels()[index..index + 3]
+                        };
+                        assert_ne!(pixel(x), pixel(x + 5), "{name} {label} {scale}");
+                    }
+                    if scale == 1. && name == "light" {
+                        let keys: &[&str] = if gallery {
+                            &[
+                                "PrimaryGroup",
+                                "DocumentTabs",
+                                "PageDetails",
+                                "TabReferenceEditor",
+                            ]
+                        } else {
+                            &[
+                                "TeamList",
+                                "PersonCombo",
+                                "PersonLookup",
+                                "Tags",
+                                "TitleEditor",
+                                "ReferenceEditor",
+                                "Quantity",
+                                "StartTime",
+                                "DueDate",
+                                "Note",
+                            ]
+                        };
+                        for key in keys {
+                            eprintln!("{kind}-{label} {key} {:?}", bounds(key));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -862,19 +862,19 @@ impl Controls {
         owner: WidgetId,
         surface: WidgetId,
         list: WidgetId,
-    ) -> Result<(), ControlError> {
+    ) -> Result<Option<WidgetId>, ControlError> {
         if let Some(template) = self.combos.templates.get(&owner).cloned() {
             self.set_list_item_template(list, Some(template))?;
         }
         if !self.combo_multiple(owner) {
-            return Ok(());
+            return Ok(None);
         }
         self.set_list_item_presentation(list, ListItemPresentation::CheckBox)?;
         let footer = self.transparent_panel(
             surface,
             LayoutStyle {
                 kind: LayoutKind::Flex(Axis::Horizontal),
-                height: Length::Px(36.0),
+                height: Length::Px(self.theme.form_metrics().light_header),
                 flex_shrink: 0.0,
                 gap: 6.0,
                 ..Default::default()
@@ -897,7 +897,7 @@ impl Controls {
             )?;
             self.combos.actions.insert(button, action);
         }
-        Ok(())
+        Ok(Some(footer))
     }
 
     pub(super) fn activate_combo(&mut self, id: WidgetId) -> Result<bool, ControlError> {
