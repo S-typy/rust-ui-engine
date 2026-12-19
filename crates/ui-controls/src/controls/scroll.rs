@@ -400,7 +400,30 @@ impl Controls {
             return;
         };
         let enabled = self.is_enabled(id);
+        let quiet = self.theme.uses_fluent_shades();
         for bar in self.scroll_bars(id) {
+            if quiet && let Some(track) = bar.track.intersection(clip) {
+                self.scroll_tracks.push(track);
+            }
+            // The full track remains interactive. Only the resting thumb is
+            // narrower. Check the topmost target before showing hover feedback.
+            if quiet && !self.scroll_bar_active(id, bar) {
+                let mut thumb = bar.thumb;
+                if bar.horizontal {
+                    thumb.y += 1.;
+                    thumb.height -= 2.;
+                } else {
+                    thumb.x += 1.;
+                    thumb.width -= 2.;
+                }
+                let ink = if enabled {
+                    self.theme.tokens().muted
+                } else {
+                    self.theme.tokens().border
+                };
+                editor_fill(&mut self.scene, thumb, clip, 2., Color { a: 0.72, ..ink });
+                continue;
+            }
             editor_fill(
                 &mut self.scene,
                 bar.track,
@@ -420,6 +443,18 @@ impl Controls {
                 },
             );
         }
+    }
+
+    fn scroll_bar_active(&self, id: WidgetId, bar: ScrollBar) -> bool {
+        if let Some(drag) = self.scroll_drag {
+            return drag.id == id && drag.horizontal == bar.horizontal;
+        }
+        self.scroll_pointer.is_some_and(|p| {
+            bar.track.contains(p.x, p.y)
+                && self.scroll_bar_at(p).is_some_and(|(owner, target)| {
+                    owner == id && target.horizontal == bar.horizontal
+                })
+        })
     }
 
     fn scroll_bar_at(&self, point: Point) -> Option<(WidgetId, ScrollBar)> {
@@ -530,6 +565,7 @@ impl Controls {
                 grab,
             };
             self.scroll_drag = Some(drag);
+            self.scene_dirty = true;
             self.runtime.apply(Mutation::CapturePointer(Some(id)))?;
             self.scroll_drag_to(drag, *position)?;
             return Ok(true);
@@ -687,6 +723,64 @@ mod tests {
             .unwrap();
         ui.update(Size::new(400.0, 300.0)).unwrap();
         (ui, view)
+    }
+
+    #[test]
+    fn resting_thumb_retains_its_track_and_expands_during_capture() {
+        let (mut ui, view) = viewer(ScrollSettings {
+            horizontal: ScrollBarVisibility::Auto,
+            vertical: ScrollBarVisibility::Auto,
+        });
+        let size = Size::new(400., 300.);
+        ui.set_theme(Theme::FluentLight).unwrap();
+        ui.update(size).unwrap();
+        let bars = ui.scroll_bars(view.viewport);
+        assert_eq!(bars.len(), 2);
+        let full = |ui: &Controls, horizontal: bool| {
+            let bar = ui
+                .scroll_bars(view.viewport)
+                .into_iter()
+                .find(|b| b.horizontal == horizontal)
+                .unwrap();
+            ui.scene()
+                .rounded_rectangles
+                .iter()
+                .any(|r| r.bounds == bar.thumb)
+        };
+        for bar in bars {
+            let horizontal = bar.horizontal;
+            let position = Point::new(bar.thumb.x + 0.5, bar.thumb.y + 0.5);
+            assert!(!full(&ui, horizontal));
+            assert_eq!(ui.scroll_bar_at(position).unwrap().0, view.viewport);
+            ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+            ui.update(size).unwrap();
+            assert!(full(&ui, horizontal));
+            assert!(!full(&ui, !horizontal));
+            ui.dispatch(InputEvent::PointerDown {
+                position,
+                button: PointerButton::Primary,
+                modifiers: Default::default(),
+            })
+            .unwrap();
+            let outside = Point::new(310., 210.);
+            ui.dispatch(InputEvent::PointerMoved { position: outside })
+                .unwrap();
+            ui.update(size).unwrap();
+            assert!(full(&ui, horizontal));
+            ui.dispatch(InputEvent::PointerUp {
+                position: outside,
+                button: PointerButton::Primary,
+                modifiers: Default::default(),
+            })
+            .unwrap();
+            ui.update(size).unwrap();
+            assert!(!full(&ui, horizontal));
+            ui.scroll_to_point(view.viewport, Point::ZERO).unwrap();
+            ui.update(size).unwrap();
+        }
+        ui.set_theme(Theme::HighContrastDark).unwrap();
+        ui.update(size).unwrap();
+        assert!(full(&ui, true) && full(&ui, false));
     }
 
     #[test]

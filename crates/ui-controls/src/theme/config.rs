@@ -533,6 +533,61 @@ impl Theme {
     }
 }
 
+/// Semantic card colors and geometry. Nested panels sit inside a host
+/// surface and share that host's elevation, even across transparent wrappers.
+#[derive(Clone, Copy)]
+pub(crate) struct PanelSurface {
+    pub fill: Color,
+    pub border: Color,
+    pub radius: f32,
+    pub width: f32,
+    pub shadow: Option<rust_desktop_ui_core::SurfaceShadow>,
+    pub header: Option<Color>,
+    pub accent_header: Option<Color>,
+}
+
+impl Theme {
+    pub(crate) fn panel_surface(self, nested: bool) -> PanelSurface {
+        let chrome = self.chrome();
+        let metrics = self.metrics();
+        let mut panel = PanelSurface {
+            fill: chrome.card_surface,
+            border: chrome.surface_border,
+            radius: metrics.surface_radius,
+            width: metrics.border_width,
+            shadow: self.elevation(super::Elevation::Card),
+            header: None,
+            accent_header: None,
+        };
+        // Explicit palettes and high contrast keep their exact colors.
+        if self.uses_fluent_shades() {
+            let tokens = self.tokens();
+            let dark = self.is_dark();
+            if nested {
+                panel.fill = mix(chrome.card_surface, tokens.canvas, 0.56);
+                panel.border = mix(chrome.surface_border, panel.fill, 0.28);
+                panel.radius = (metrics.surface_radius - 3.).max(metrics.control_radius);
+                panel.shadow = None;
+            }
+            panel.header = Some(if dark {
+                mix(panel.fill, chrome.flyout_surface, 0.75)
+            } else if nested {
+                mix(panel.fill, tokens.canvas, 0.7)
+            } else {
+                mix(panel.fill, tokens.canvas, 0.46)
+            });
+            panel.accent_header = Some(selection(
+                panel.fill,
+                tokens.text,
+                tokens.focus,
+                if dark { 0.14 } else { 0.085 },
+                false,
+            ));
+        }
+        panel
+    }
+}
+
 fn color(rgb: [u8; 3]) -> Color {
     Color::rgb(rgb[0], rgb[1], rgb[2])
 }

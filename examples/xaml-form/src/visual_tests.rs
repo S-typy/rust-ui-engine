@@ -1098,3 +1098,147 @@ fn render_motion_visual_states() {
         }
     }
 }
+
+/// Exercise ordinary XAML containers through the same retained view as the demo.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_depth_visual_states() {
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::{Theme as WindowTheme, parse};
+
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    let definition = parse(r#"
+    <Window xmlns="urn:rust-ui-engine:ui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            Width="864" Height="432" Padding="16">
+      <Grid Spacing="4">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <GroupBox x:Name="Document" Header="Свойства документа" HeaderIcon="Edit" Padding="16" Margin="8">
+          <StackPanel Spacing="12">
+            <TextBlock Text="Название" FontWeight="SemiBold"/>
+            <TextBox x:Name="Title" Text="Годовой отчёт"/>
+            <TabbedGroup x:Name="Pages" Height="164">
+              <GroupTab Header="Сведения">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Автор документа" TextTone="Secondary"/>
+                  <TextBox x:Name="Author" Text="Анна Смирнова"/>
+                </StackPanel>
+              </GroupTab>
+              <GroupTab Header="Версии"/>
+              <GroupTab Header="Доступ"/>
+            </TabbedGroup>
+            <CheckBox Content="Сохранять историю версий" IsChecked="True"/>
+          </StackPanel>
+        </GroupBox>
+        <StackPanel Grid.Column="1" Spacing="16" Padding="8">
+          <GroupBox x:Name="Project" Header="Рабочий проект" HeaderIcon="FolderOpen" HeaderStyle="Accent" Padding="16">
+            <StackPanel Spacing="12">
+              <TextBox Text="Бюджет и планирование"/>
+              <StackPanel x:Name="Settings" Surface="Card" Padding="12" Spacing="8">
+                <TextBlock Text="Уведомления" FontWeight="SemiBold"/>
+                <CheckBox Content="При изменении документа" IsChecked="True"/>
+              </StackPanel>
+            </StackPanel>
+          </GroupBox>
+          <Expander x:Name="Security" Header="Доступ к документу" HeaderIcon="Lock" IsExpanded="True" Padding="16">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Права участников проекта" TextTone="Secondary"/>
+              <CheckBox Content="Разрешить редактирование"/>
+            </StackPanel>
+          </Expander>
+        </StackPanel>
+      </Grid>
+    </Window>"#).unwrap();
+    for (mode, name) in [(WindowTheme::Light, "light"), (WindowTheme::Dark, "dark")] {
+        for gallery in [false, true] {
+            let (mut window, model, size, label) = if gallery {
+                (
+                    crate::generated_groups::window_definition(),
+                    Some(crate::forms_model::model().unwrap()),
+                    Size::new(1200., 880.),
+                    "groups",
+                )
+            } else {
+                (definition.clone(), None, Size::new(864., 432.), "depth")
+            };
+            window.theme = mode;
+            let mut form = Form::new_with_model(window, false, model).unwrap();
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                form.update(size, scale).unwrap();
+                form.update(size, scale).unwrap();
+                let bitmap = gpu
+                    .render(
+                        form.ui.scene(),
+                        [(size.width * scale) as u32, (size.height * scale) as u32],
+                        scale,
+                    )
+                    .unwrap();
+                if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                    let file = format!("{label}-{name}-{}.png", (scale * 100.) as u32);
+                    std::fs::write(
+                        std::path::Path::new(&dir).join(file),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+                let bounds = |key: &str| {
+                    form.ui
+                        .runtime
+                        .bounds(form.find_name(key).unwrap())
+                        .unwrap()
+                };
+                if gallery {
+                    let panel = bounds("DocumentTabs");
+                    let view = bounds("GroupViewport");
+                    let inner = bounds("PageDetails");
+                    // The last 10 DIP belong to the overlay scroll track.
+                    assert!(panel.x + panel.width + 10. < view.x + view.width);
+                    assert!(inner.x > panel.x && inner.x + inner.width < panel.x + panel.width);
+                    assert!(inner.y + inner.height < panel.y + panel.height);
+                } else {
+                    let sample = |x: f32, y: f32| -> [u8; 3] {
+                        let offset = (((y * scale) as u32 * bitmap.width() + (x * scale) as u32)
+                            * 4) as usize;
+                        bitmap.pixels()[offset..offset + 3].try_into().unwrap()
+                    };
+                    let outer = bounds("Document");
+                    let tabs = bounds("Pages");
+                    let details = bounds("Settings");
+                    let project = bounds("Project");
+                    let canvas = sample(10., 100.);
+                    let face = sample(outer.x + 8., outer.y + 76.);
+                    let heading = sample(outer.x + outer.width - 36., outer.y + 24.);
+                    let inner = sample(tabs.x + tabs.width - 36., tabs.y + tabs.height - 14.);
+                    // Check each layer well away from text and rounded corners.
+                    assert_ne!(heading, face);
+                    assert_ne!(inner, face);
+                    assert_eq!(
+                        inner,
+                        sample(details.x + details.width - 36., details.y + 20.)
+                    );
+                    assert_ne!(
+                        sample(project.x + project.width - 36., project.y + 24.),
+                        heading
+                    );
+                    assert_eq!(face, sample(tabs.x + 48., tabs.y + tabs.height + 2.));
+                    let shadow = sample(outer.x - 2., outer.y + 76.);
+                    assert!(shadow[0] < canvas[0], "{name} {scale} {shadow:?}");
+                    assert_eq!(sample(outer.x - 12., outer.y + 76.), canvas);
+                }
+                if !gallery && scale == 1. {
+                    for key in [
+                        "Document", "Title", "Pages", "Author", "Project", "Settings", "Security",
+                    ] {
+                        let id = form.find_name(key).unwrap();
+                        let b = form.ui.runtime.bounds(id).unwrap();
+                        eprintln!("{key} {b:?}");
+                        assert!(b.width > 0. && b.height > 0. && b.y + b.height <= size.height);
+                    }
+                }
+            }
+        }
+    }
+}

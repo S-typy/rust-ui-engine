@@ -756,6 +756,8 @@ pub struct Controls {
     custom_scenes: HashMap<WidgetId, Scene>,
     rich: selection::RichControls,
     scroll_drag: Option<scroll::ScrollDrag>,
+    scroll_pointer: Option<Point>,
+    scroll_tracks: Vec<Rect>,
     editor_scroll_drag: Option<editor_navigation::EditorScrollDrag>,
     groups: HashMap<WidgetId, groups::GroupState>,
     status: status::StatusControls,
@@ -878,6 +880,8 @@ impl Controls {
             custom_scenes: HashMap::new(),
             rich: Default::default(),
             scroll_drag: None,
+            scroll_pointer: None,
+            scroll_tracks: Vec::new(),
             editor_scroll_drag: None,
             groups: HashMap::new(),
             status: Default::default(),
@@ -2659,6 +2663,7 @@ impl Controls {
         self.cancel_zoom_gesture()?;
         self.selecting = None;
         self.scroll_drag = None;
+        self.scroll_pointer = None;
         if !self.keyboard_pressed {
             self.pressed = None;
         }
@@ -2696,6 +2701,25 @@ impl Controls {
             self.scene_dirty |= self.motion.finish_menus();
         }
         self.update(self.viewport)?;
+        let previous_pointer = self.scroll_pointer;
+        // Captured drags can consume movement before runtime dispatch.
+        match &event {
+            InputEvent::PointerMoved { position }
+            | InputEvent::PointerDown { position, .. }
+            | InputEvent::PointerUp { position, .. }
+            | InputEvent::Wheel { position, .. } => self.scroll_pointer = Some(*position),
+            InputEvent::WindowFocused(false) | InputEvent::PointerLeft => {
+                self.scroll_pointer = None
+            }
+            _ => {}
+        }
+        // Entering a track can leave the underlying hovered widget unchanged.
+        if self.scroll_pointer != previous_pointer {
+            self.scene_dirty |= self.scroll_tracks.iter().any(|track| {
+                let inside = |p: Point| track.contains(p.x, p.y);
+                previous_pointer.is_some_and(inside) != self.scroll_pointer.is_some_and(inside)
+            });
+        }
         self.caret_visible = true;
         // A generic drag owns this gesture. Do not also select editor text,
         // commit/cancel its draft, or activate the source on pointer release.
@@ -3488,9 +3512,10 @@ impl Controls {
         other_layer.clear();
         let mut painting_overlay = false;
         self.text_layouts.clear();
+        self.scroll_tracks.clear();
         let tokens = self.theme.tokens();
-        let mut pending = vec![(self.overlay, false, false)];
-        while let Some((id, inherited_overlay, after_children)) = pending.pop() {
+        let mut pending = vec![(self.overlay, false, false, appearance::PanelLayer::Canvas)];
+        while let Some((id, inherited_overlay, after_children, inherited_layer)) = pending.pop() {
             let Some(node) = self.runtime.tree().node(id) else {
                 continue;
             };
@@ -3516,6 +3541,8 @@ impl Controls {
                 }
                 continue;
             }
+            let layer = self.panel_layer(id, inherited_layer);
+            let nested = layer == appearance::PanelLayer::Inset;
             let mut children = self
                 .runtime
                 .tree()
@@ -3538,13 +3565,13 @@ impl Controls {
                         .get(&id)
                         .is_some_and(|c| c.role == Some(Role::TabList)))
             {
-                pending.push((id, overlay, true));
+                pending.push((id, overlay, true, layer));
             }
             pending.extend(
                 children
                     .into_iter()
                     .rev()
-                    .map(|child| (child, overlay, false)),
+                    .map(|child| (child, overlay, false, layer)),
             );
             let (Some(bounds), Some(clip)) = (self.runtime.bounds(id), self.runtime.clip(id))
             else {
@@ -3593,13 +3620,13 @@ impl Controls {
             if self.paint_inspector_part(id, bounds, clip)? {
                 continue;
             }
-            if self.paint_group(id, bounds, clip)? {
+            if self.paint_group(id, bounds, clip, nested)? {
                 if let Some(custom) = self.custom_scenes.get(&id) {
                     append_clipped(&mut self.scene, custom, clip);
                 }
                 continue;
             }
-            if self.paint_tabbed_group(id, bounds, clip)? {
+            if self.paint_tabbed_group(id, bounds, clip, nested)? {
                 if let Some(custom) = self.custom_scenes.get(&id) {
                     append_clipped(&mut self.scene, custom, clip);
                 }
@@ -3645,7 +3672,13 @@ impl Controls {
                     continue;
                 }
                 if control.surface == Some(SurfaceKind::Card) {
-                    appearance::paint_card(&mut self.scene, bounds, clip, self.theme);
+                    appearance::paint_card(
+                        &mut self.scene,
+                        bounds,
+                        clip,
+                        self.theme.panel_surface(nested),
+                        None,
+                    );
                     if let Some(custom) = self.custom_scenes.get(&id) {
                         append_clipped(&mut self.scene, custom, clip);
                     }
@@ -3709,12 +3742,22 @@ impl Controls {
                                 )
                             }
                         };
-                        fill_clipped(
-                            &mut self.scene,
-                            rule,
-                            clip,
-                            settings.foreground.unwrap_or(self.theme.chrome().divider),
-                        );
+                        if let Some(strip) = rule.intersection(clip) {
+                            // Match panel dividers at every DPI. A custom brush
+                            // or thickness keeps the authored logical stroke.
+                            let hairline = self.theme.uses_fluent_shades()
+                                && settings.foreground.is_none()
+                                && settings.thickness == 1.;
+                            let edge = hairline.then_some(match settings.orientation {
+                                Axis::Horizontal => rust_desktop_ui_core::RuleEdge::Bottom,
+                                Axis::Vertical => rust_desktop_ui_core::RuleEdge::Right,
+                            });
+                            self.scene.fill_rect(
+                                strip,
+                                settings.foreground.unwrap_or(self.theme.chrome().divider),
+                                edge,
+                            );
+                        }
                     }
                     _ => {}
                 }

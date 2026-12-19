@@ -792,12 +792,23 @@ fn standard_frame_leaves_a_real_transparent_caption_gap() {
             .iter()
             .any(|r| r.clip.contains(gap_x, container.y + container.height - 0.5))
     );
-    assert!(
-        !ui.scene()
-            .rounded_rectangles
-            .iter()
-            .any(|r| r.stroke_width.is_none() && r.bounds.intersection(header).is_some())
+    // The folder has a paper fill. No fill may extend under the caption.
+    let icon = Rect::new(
+        header.x + 16.0,
+        header.y + (header.height - 16.0) * 0.5,
+        16.0,
+        16.0,
     );
+    for r in ui
+        .scene()
+        .rounded_rectangles
+        .iter()
+        .filter(|r| r.stroke_width.is_none() && r.bounds.intersection(header).is_some())
+    {
+        assert_eq!(r.clip, icon);
+    }
+    assert!(!ui.scene().fill_paths.is_empty());
+    assert!(ui.scene().fill_paths.iter().all(|p| p.clip == icon));
     let caption = ui
         .scene()
         .texts

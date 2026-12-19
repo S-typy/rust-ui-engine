@@ -8,12 +8,12 @@
       <TextBlock Text="Группы для любых форм" FontSize="28" FontWeight="SemiBold"/>
       <TextBlock Text="Карточки, классические рамки, лёгкие заголовки и вкладки. Содержимое сохраняется при переключении." TextTone="Secondary" FontSize="13"/>
     </StackPanel>
-    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
-      <Grid Spacing="18">
+    <ScrollViewer x:Name="GroupViewport" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+      <Grid Spacing="4" Padding="0,0,12,0">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
-        <StackPanel Spacing="16" DataContext="{Binding Form}">
+        <StackPanel Spacing="16" Padding="8,0,8,10" DataContext="{Binding Form}">
           <TextBlock Text="ПОВЕРХНОСТИ" FontSize="12" FontWeight="SemiBold" TextTone="Secondary"/>
           <GroupBox x:Name="PrimaryGroup" Header="{Binding GroupHeader}" HeaderIcon="Edit" Appearance="Card">
             <StackPanel Spacing="10">
@@ -41,7 +41,7 @@
             </StackPanel>
           </GroupBox>
         </StackPanel>
-        <StackPanel Grid.Column="1" Spacing="16">
+        <StackPanel Grid.Column="1" Spacing="16" Padding="8,0,8,10">
           <TextBlock Text="ЗАГОЛОВКИ И РАМКИ" FontSize="12" FontWeight="SemiBold" TextTone="Secondary"/>
           <GroupBox x:Name="StandardGroup" Header="Учётная запись" HeaderIcon="Lock" Appearance="Standard" HeaderStyle="Light">
             <StackPanel Spacing="10">
@@ -73,11 +73,11 @@
             </StackPanel>
           </GroupBox>
         </StackPanel>
-        <StackPanel Grid.Column="2" Spacing="16">
+        <StackPanel Grid.Column="2" Spacing="16" Padding="8,0,8,10">
           <TextBlock Text="ВКЛАДКИ И СВОРАЧИВАНИЕ" FontSize="12" FontWeight="SemiBold" TextTone="Secondary"/>
           <TabbedGroup x:Name="DocumentTabs" SelectedIndex="{Binding Form.GroupTab}" Height="222" AutomationName="Разделы документа">
             <GroupTab Header="Данные" HeaderIcon="Edit">
-              <StackPanel Spacing="10">
+              <StackPanel x:Name="PageDetails" Surface="Card" Padding="12" Spacing="8">
                 <TextBlock Text="Одна группа · несколько страниц" FontSize="12" TextTone="Secondary"/>
                 <TextBlock Text="Номер документа" FontSize="13"/>
                 <TextBox x:Name="TabReferenceEditor" Text="{Binding Form.Reference}"/>

@@ -536,7 +536,7 @@ fn fluent_depth_preserves_surface_geometry_and_omits_custom_and_contrast_effects
         custom,
     ] {
         let mut scene = Scene::default();
-        appearance::paint_card(&mut scene, bounds, clip, theme);
+        appearance::paint_card(&mut scene, bounds, clip, theme.panel_surface(false), None);
         appearance::paint_ribbon(&mut scene, bounds, clip, theme);
         appearance::paint_flyout(&mut scene, bounds, clip, theme);
         // Each face and border retain their order without extra rectangle layers.
@@ -601,4 +601,240 @@ fn button_elevation_tracks_pointer_without_changing_hit_bounds() {
     frame(&mut ui, 320.);
     assert_eq!(shadow(&ui), None);
     assert_eq!(ui.runtime.bounds(button), Some(bounds));
+}
+
+fn panel_face(ui: &Controls, id: WidgetId) -> (rust_desktop_ui_core::RoundedRect, bool) {
+    let bounds = ui.runtime.bounds(id).unwrap();
+    let (index, face) = ui
+        .scene()
+        .rounded_rectangles
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.bounds == bounds && r.stroke_width.is_none())
+        .expect("visible panel");
+    (*face, ui.scene().surface_shadow(index).is_some())
+}
+
+#[test]
+fn card_layer_tracks_transparent_wrappers_reparenting_and_surface_changes() {
+    for theme in [Theme::FluentLight, Theme::FluentDark] {
+        let mut ui = Controls::new(theme).unwrap();
+        let card = ui.transparent_panel(ui.root(), layout(352., 232.)).unwrap();
+        ui.set_surface(card, SurfaceKind::Card).unwrap();
+        let wrapper = ui.transparent_panel(card, layout(340., 200.)).unwrap();
+        let inner = ui.transparent_panel(wrapper, layout(310., 168.)).unwrap();
+        ui.set_surface(inner, SurfaceKind::Card).unwrap();
+        let third = ui.transparent_panel(inner, layout(250., 86.)).unwrap();
+        ui.set_surface(third, SurfaceKind::Card).unwrap();
+        frame(&mut ui, 480.);
+        let (outer, raised) = panel_face(&ui, card);
+        let (nested, shadow) = panel_face(&ui, inner);
+        assert!(raised && !shadow);
+        assert!(outer.radius > nested.radius);
+        assert_ne!(outer.color, nested.color);
+        assert_eq!(panel_face(&ui, third).0.color, nested.color);
+        assert!(!panel_face(&ui, third).1);
+        let bounds = ui.runtime.bounds(inner);
+        ui.set_surface(card, SurfaceKind::Transparent).unwrap();
+        frame(&mut ui, 480.);
+        assert_eq!(bounds, ui.runtime.bounds(inner));
+        assert!(panel_face(&ui, inner).1);
+        assert_eq!(panel_face(&ui, inner).0.color, outer.color);
+        ui.set_surface(card, SurfaceKind::Card).unwrap();
+        frame(&mut ui, 480.);
+        assert!(!panel_face(&ui, inner).1);
+        ui.runtime
+            .apply(Mutation::Reparent {
+                node: wrapper,
+                parent: ui.root(),
+            })
+            .unwrap();
+        frame(&mut ui, 480.);
+        assert!(panel_face(&ui, inner).1);
+        assert!(!panel_face(&ui, third).1);
+    }
+}
+
+#[test]
+fn plain_and_outline_are_transparent_to_a_child_card_but_tabs_supply_elevation() {
+    for appearance in [
+        GroupAppearance::Plain,
+        GroupAppearance::Outline,
+        GroupAppearance::Standard,
+        GroupAppearance::Card,
+    ] {
+        let mut ui = Controls::new(Theme::FluentLight).unwrap();
+        let group = ui
+            .group_box(
+                ui.root(),
+                GroupSettings {
+                    header: "Host".into(),
+                    appearance,
+                    ..Default::default()
+                },
+                layout(380., 300.),
+            )
+            .unwrap();
+        let tabs = ui
+            .tabbed_group(
+                group.content,
+                vec![GroupTab::new("One"), GroupTab::new("Two")],
+                0,
+                layout(310., 188.),
+            )
+            .unwrap();
+        let child = ui
+            .group_box(
+                tabs.contents[0],
+                GroupSettings {
+                    header: "Explicit".into(),
+                    corner_radius: Some(12.),
+                    ..Default::default()
+                },
+                layout(222., 88.),
+            )
+            .unwrap();
+        frame(&mut ui, 520.);
+        assert_eq!(
+            panel_face(&ui, tabs.container).1,
+            appearance != GroupAppearance::Card
+        );
+        let (face, shadow) = panel_face(&ui, child.container);
+        assert!(!shadow);
+        assert_eq!(face.radius, 12.);
+        assert_eq!(face.color, ui.theme().panel_surface(true).fill);
+    }
+}
+
+#[test]
+fn card_header_band_respects_expansion_side_visibility_and_overrides() {
+    for direction in [
+        ExpandDirection::Down,
+        ExpandDirection::Up,
+        ExpandDirection::Left,
+        ExpandDirection::Right,
+    ] {
+        let theme = Theme::FluentDark;
+        let mut ui = Controls::new(theme).unwrap();
+        let group = ui
+            .expander(
+                ui.root(),
+                GroupSettings {
+                    header: "Project".into(),
+                    expand_direction: direction,
+                    header_style: GroupHeaderStyle::Accent,
+                    ..Default::default()
+                },
+                true,
+                layout(342., 180.),
+            )
+            .unwrap();
+        frame(&mut ui, 500.);
+        let accent = theme.panel_surface(false).accent_header.unwrap();
+        let band = ui
+            .scene()
+            .rounded_rectangles
+            .iter()
+            .find(|r| r.color == accent)
+            .unwrap();
+        let header = ui.runtime.bounds(group.header).unwrap();
+        let owner = ui.runtime.bounds(group.container).unwrap();
+        assert_eq!(band.bounds, appearance::inset(owner, 1.));
+        assert_eq!(band.clip.intersection(header), Some(band.clip));
+        assert!(
+            band.clip
+                .intersection(ui.runtime.bounds(group.content).unwrap())
+                .is_none()
+        );
+        assert_eq!(band.radius, theme.metrics().surface_radius - 1.);
+    }
+
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    for settings in [
+        GroupSettings {
+            show_header: false,
+            ..Default::default()
+        },
+        GroupSettings {
+            header_style: GroupHeaderStyle::Light,
+            ..Default::default()
+        },
+        GroupSettings {
+            header_background: Some(Color::rgb(120, 50, 45)),
+            ..Default::default()
+        },
+    ] {
+        ui.group_box(ui.root(), settings, layout(320., 120.))
+            .unwrap();
+    }
+    frame(&mut ui, 400.);
+    assert!(
+        !ui.scene()
+            .rounded_rectangles
+            .iter()
+            .any(|r| Some(r.color) == ui.theme().panel_surface(false).header)
+    );
+}
+
+#[test]
+fn explicit_palettes_and_high_contrast_keep_exact_flat_surfaces() {
+    use crate::{ThemeConfig, ThemeMode, ThemePalette};
+    let custom = Theme::Configured(
+        ThemeConfig::new(ThemeMode::Light)
+            .with_palette(ThemePalette::for_mode(ThemeMode::Light))
+            .unwrap(),
+    );
+    for theme in [
+        Theme::HighContrastLight,
+        Theme::HighContrastDark,
+        custom,
+        Theme::Light,
+        Theme::Dark,
+    ] {
+        let panel = theme.panel_surface(true);
+        assert_eq!(panel.fill, theme.chrome().card_surface);
+        assert_eq!(panel.border, theme.chrome().surface_border);
+        assert_eq!(panel.radius, theme.metrics().surface_radius);
+        assert_eq!(panel.width, theme.metrics().border_width);
+        assert!(panel.shadow.is_none() && panel.header.is_none() && panel.accent_header.is_none());
+    }
+}
+
+#[test]
+fn only_standard_fluent_separators_use_hairlines() {
+    use rust_desktop_ui_core::RuleEdge;
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+    ] {
+        let mut ui = Controls::new(theme).unwrap();
+        for settings in [
+            SeparatorSettings::default(),
+            SeparatorSettings {
+                orientation: Axis::Vertical,
+                ..Default::default()
+            },
+            SeparatorSettings {
+                foreground: Some(Color::rgb(155, 32, 89)),
+                ..Default::default()
+            },
+            SeparatorSettings {
+                thickness: 2.,
+                ..Default::default()
+            },
+        ] {
+            ui.separator(ui.root(), settings, layout(160., 18.))
+                .unwrap();
+        }
+        frame(&mut ui, 300.);
+        let edges: Vec<_> = (0..ui.scene().rectangles.len())
+            .filter_map(|i| ui.scene().rule_edge(i))
+            .collect();
+        if theme.is_high_contrast() {
+            assert!(edges.is_empty());
+        } else {
+            assert_eq!(edges, [RuleEdge::Bottom, RuleEdge::Right]);
+        }
+    }
 }

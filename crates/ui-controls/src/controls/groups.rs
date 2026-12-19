@@ -1,4 +1,5 @@
 //! Retained groups and disclosure panels with theme-relative chrome.
+use super::appearance::inset;
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -164,6 +165,12 @@ pub(super) struct GroupState {
     expanded: Option<bool>,
     animation: Option<ExpanderAnimation>,
     transition: Option<ExpansionTransition>,
+}
+
+impl GroupState {
+    pub(super) fn is_card(&self) -> bool {
+        self.settings.appearance == GroupAppearance::Card
+    }
 }
 
 impl Controls {
@@ -732,6 +739,7 @@ impl Controls {
         id: WidgetId,
         bounds: Rect,
         clip: Rect,
+        nested: bool,
     ) -> Result<bool, ControlError> {
         let Some(owner) = self.group_owner(id) else {
             return Ok(false);
@@ -741,18 +749,25 @@ impl Controls {
         let expanded = group.expanded;
         let header_id = group.parts.header;
         let chrome = self.theme.chrome();
-        let radius = settings
-            .corner_radius
-            .unwrap_or(self.theme.metrics().surface_radius);
+        let mut panel = self.theme.panel_surface(nested && group.is_card());
+        let radius = settings.corner_radius.unwrap_or(panel.radius);
+        let styled_card =
+            group.is_card() && panel.header.is_some() && settings.header_background.is_none();
         if id == owner {
-            if settings.appearance == GroupAppearance::Card {
-                super::appearance::paint_card_fill(
-                    &mut self.scene,
-                    bounds,
-                    clip,
-                    radius,
-                    self.theme,
-                );
+            if group.is_card() {
+                panel.radius = radius;
+                let band = if settings.show_header && styled_card {
+                    let tint = match settings.header_style {
+                        GroupHeaderStyle::Normal => panel.header,
+                        GroupHeaderStyle::Accent => panel.accent_header,
+                        GroupHeaderStyle::Light => None,
+                    };
+                    self.runtime.bounds(header_id).zip(tint)
+                } else {
+                    None
+                };
+                appearance::paint_card(&mut self.scene, bounds, clip, panel, band);
+                return Ok(true);
             }
             if settings.appearance == GroupAppearance::Standard
                 && settings.expand_direction == ExpandDirection::Down
@@ -826,7 +841,8 @@ impl Controls {
             inset(bounds, 2.0)
         };
         if let Some(background) = settings.header_background.or_else(|| {
-            (settings.header_style == GroupHeaderStyle::Accent).then_some(tokens.selected)
+            (!styled_card && settings.header_style == GroupHeaderStyle::Accent)
+                .then_some(tokens.selected)
         }) {
             editor_fill(
                 &mut self.scene,
@@ -841,15 +857,22 @@ impl Controls {
             );
         }
         if settings.header_style == GroupHeaderStyle::Accent {
-            fill_clipped(
+            let width = 3.0_f32.min(header_surface.width);
+            let margin = if styled_card {
+                4.0_f32.min(header_surface.width - width)
+            } else {
+                0.
+            };
+            editor_fill(
                 &mut self.scene,
                 Rect::new(
-                    header_surface.x,
-                    header_surface.y + 8.0,
-                    3.0_f32.min(header_surface.width),
-                    (header_surface.height - 16.0).max(0.0),
+                    header_surface.x + margin,
+                    header_surface.y + 8.,
+                    width,
+                    (header_surface.height - 16.).max(0.),
                 ),
                 clip,
+                if styled_card { 1.5 } else { 0. },
                 if enabled {
                     tokens.focus
                 } else {
@@ -858,14 +881,19 @@ impl Controls {
             );
         }
         if expanded.is_some() && enabled {
-            let fill = if self.pressed == Some(id) {
-                Some(chrome.subtle_pressed)
+            let pressed = self.pressed == Some(id);
+            let fill = if pressed {
+                chrome.subtle_pressed
             } else if self.runtime.hovered() == Some(id) {
-                Some(chrome.subtle_hover)
+                chrome.subtle_hover
             } else {
-                None
+                Color {
+                    a: 0.,
+                    ..chrome.subtle_hover
+                }
             };
-            if let Some(fill) = fill {
+            let fill = self.motion.fill(id, fill, enabled, pressed);
+            if fill.a > 0. {
                 editor_fill(
                     &mut self.scene,
                     header_surface,
@@ -938,18 +966,34 @@ impl Controls {
                 } else {
                     0.0
                 };
-            crate::primitives::paint_icon(
-                &mut self.scene,
-                icon,
-                Rect::new(
-                    bounds.x + start,
-                    bounds.y + (bounds.height - 16.0) / 2.0,
-                    16.0,
-                    16.0,
-                ),
-                glyph_clip,
-                color,
+            let icon_bounds = Rect::new(
+                bounds.x + start,
+                bounds.y + (bounds.height - 16.0) / 2.0,
+                16.0,
+                16.0,
             );
+            if enabled
+                && settings.header_foreground.is_none()
+                && settings.header_background.is_none()
+                && self.theme.uses_symbol_palette()
+            {
+                crate::primitives::paint_icon_themed(
+                    &mut self.scene,
+                    icon,
+                    icon_bounds,
+                    glyph_clip,
+                    color,
+                    self.theme,
+                );
+            } else {
+                crate::primitives::paint_icon(
+                    &mut self.scene,
+                    icon,
+                    icon_bounds,
+                    glyph_clip,
+                    color,
+                );
+            }
         }
         if let Some(expanded) = expanded {
             let symbol = if expanded {
@@ -1077,15 +1121,4 @@ impl Controls {
             .min(bounds.x + (bounds.width - 12.0).max(0.0));
         Ok((run, caption_end))
     }
-}
-
-fn inset(bounds: Rect, amount: f32) -> Rect {
-    let x = amount.min(bounds.width / 2.0);
-    let y = amount.min(bounds.height / 2.0);
-    Rect::new(
-        bounds.x + x,
-        bounds.y + y,
-        (bounds.width - x * 2.0).max(0.0),
-        (bounds.height - y * 2.0).max(0.0),
-    )
 }

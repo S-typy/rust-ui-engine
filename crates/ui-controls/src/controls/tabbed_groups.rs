@@ -490,6 +490,7 @@ impl Controls {
         id: WidgetId,
         bounds: Rect,
         clip: Rect,
+        nested: bool,
     ) -> Result<bool, ControlError> {
         let chrome = self.theme.chrome();
         let tokens = self.theme.tokens();
@@ -497,19 +498,18 @@ impl Controls {
             if state.legacy_layout {
                 return Ok(false);
             }
-            let radius = self.theme.metrics().surface_radius;
-            super::appearance::paint_card_fill(&mut self.scene, bounds, clip, radius, self.theme);
-            shape_border(
+            let panel = self.theme.panel_surface(nested);
+            let header = self.runtime.bounds(state.header);
+            appearance::paint_card(
                 &mut self.scene,
                 bounds,
                 clip,
-                radius,
-                1.0,
-                chrome.surface_border,
+                panel,
+                header.zip(panel.header),
             );
             // One continuous baseline also covers the unused space after the
             // last header, without seams at fractional device scales.
-            if let Some(header) = self.runtime.bounds(state.header)
+            if let Some(header) = header
                 && let Some(strip) = Rect::new(
                     header.x + 1.,
                     header.y + header.height - 1.,
@@ -623,18 +623,24 @@ impl Controls {
         };
         let icon_space = if icon.is_some() { 24.0 } else { 0.0 };
         if let Some(icon) = icon {
-            crate::primitives::paint_icon(
-                &mut self.scene,
-                icon,
-                Rect::new(
-                    bounds.x + 16.0,
-                    bounds.y + (bounds.height - 16.0) / 2.0,
-                    16.0,
-                    16.0,
-                ),
-                clip,
-                color,
+            let icon_bounds = Rect::new(
+                bounds.x + 16.0,
+                bounds.y + (bounds.height - 16.0) / 2.0,
+                16.0,
+                16.0,
             );
+            if enabled && self.theme.uses_symbol_palette() {
+                crate::primitives::paint_icon_themed(
+                    &mut self.scene,
+                    icon,
+                    icon_bounds,
+                    clip,
+                    color,
+                    self.theme,
+                );
+            } else {
+                crate::primitives::paint_icon(&mut self.scene, icon, icon_bounds, clip, color);
+            }
         }
         let text_bounds = Rect::new(
             bounds.x + 16.0 + icon_space,

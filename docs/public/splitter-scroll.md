@@ -47,6 +47,13 @@ and sizes content to the viewport on that axis. Bars overlay the content and do
 not reserve layout space. `scroll_to_point` clamps both offsets to the measured
 extent. Resize and content extent changes clamp again during the next update.
 
+The built-in Fluent themes draw a 4 DIP thumb at rest. Hovering over the
+8 DIP track or dragging the thumb shows the track and expands the thumb
+to 6 DIP. The same hit area and scroll range apply in both states. High
+contrast and custom palettes keep the full track visible. Reserve at
+least 10 DIP along the trailing edge when placing a card next to a bar.
+Allow extra space for its shadow.
+
 Wheel input passes to an enclosing viewer when the inner viewer cannot move.
 Scroll arrows, PageUp/PageDown, Home/End and thumb dragging use the same offsets.
 Scrolling affects visual translation and clipping without rebuilding children.

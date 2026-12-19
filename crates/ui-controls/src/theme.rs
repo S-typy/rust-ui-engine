@@ -91,9 +91,9 @@ impl Theme {
             return None;
         }
         let (offset, blur, strength) = match level {
-            Elevation::Card => (1.5, 5.0, 0.58),
-            Elevation::Ribbon => (1.0, 4.0, 0.62),
-            Elevation::Flyout => (3.0, 11.0, 1.0),
+            Elevation::Card => (2.0, 7.0, 0.70),
+            Elevation::Ribbon => (1.5, 5.0, 0.64),
+            Elevation::Flyout => (4.0, 13.0, 1.0),
             Elevation::Button => (0.75, 2.0, 0.48),
             Elevation::HoveredButton => (1.25, 3.5, 0.72),
         };

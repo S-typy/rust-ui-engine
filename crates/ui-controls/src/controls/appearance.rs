@@ -391,33 +391,80 @@ pub(super) fn paint_ribbon(scene: &mut Scene, bounds: Rect, clip: Rect, theme: T
     .paint(scene, bounds, clip);
 }
 
-pub(super) fn paint_card_fill(
-    scene: &mut Scene,
-    bounds: Rect,
-    clip: Rect,
-    radius: f32,
-    theme: Theme,
-) {
-    let color = theme.chrome().card_surface;
-    if let Some(shadow) = theme.elevation(Elevation::Card) {
-        scene.rounded_surface(bounds, clip, radius, color, Some(shadow));
-    } else {
-        editor_fill(scene, bounds, clip, radius, color);
+/// Passed down the paint traversal, so transparent layout wrappers do not
+/// reset the surface and reparenting cannot leave a stale depth behind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PanelLayer {
+    Canvas,
+    Raised,
+    Inset,
+}
+
+impl Controls {
+    pub(super) fn panel_layer(&self, id: WidgetId, inherited: PanelLayer) -> PanelLayer {
+        let Some(control) = self.controls.get(&id) else {
+            return inherited;
+        };
+        if control.popup_surface || control.ribbon_surface {
+            return PanelLayer::Raised;
+        }
+        if !matches!(control.kind, Kind::Panel | Kind::Scroll { .. }) {
+            return inherited;
+        }
+        if control.surface == Some(SurfaceKind::Card)
+            || self.groups.get(&id).is_some_and(|group| group.is_card())
+            || self.tabs.get(&id).is_some_and(|tabs| !tabs.legacy_layout)
+        {
+            return match inherited {
+                PanelLayer::Canvas => PanelLayer::Raised,
+                PanelLayer::Raised | PanelLayer::Inset => PanelLayer::Inset,
+            };
+        }
+        inherited
     }
 }
 
-pub(super) fn paint_card(scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
-    let chrome = theme.chrome();
-    let radius = theme.metrics().surface_radius;
-    paint_card_fill(scene, bounds, clip, radius, theme);
-    shape_border(
-        scene,
-        bounds,
-        clip,
-        radius,
-        theme.metrics().border_width,
-        chrome.surface_border,
-    );
+/// Use the same inner rounded outline for the header wash and the card.
+/// Cropping the outline to the actual header also works for side expanders.
+pub(super) fn paint_card(
+    scene: &mut Scene,
+    bounds: Rect,
+    clip: Rect,
+    panel: crate::theme::PanelSurface,
+    header: Option<(Rect, Color)>,
+) {
+    ControlFrame {
+        fill: panel.fill,
+        border: panel.border,
+        width: panel.width,
+        radius: panel.radius,
+        lower: None,
+        shadow: panel.shadow,
+    }
+    .paint(scene, bounds, clip);
+    if let Some((band, color)) = header
+        && let Some(view) = clip.intersection(band)
+    {
+        let inner = inset(bounds, panel.width);
+        editor_fill(
+            scene,
+            inner,
+            view,
+            (panel.radius - panel.width).max(0.),
+            color,
+        );
+    }
+}
+
+pub(super) fn inset(bounds: Rect, amount: f32) -> Rect {
+    let x = amount.min(bounds.width / 2.0);
+    let y = amount.min(bounds.height / 2.0);
+    Rect::new(
+        bounds.x + x,
+        bounds.y + y,
+        (bounds.width - x * 2.0).max(0.0),
+        (bounds.height - y * 2.0).max(0.0),
+    )
 }
 
 /// List and menu rows share the interaction fill and text insets without
