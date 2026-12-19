@@ -1,25 +1,129 @@
-//! Join the retained Ribbon header to the host's native window frame.
+//! Join the retained form or Ribbon header to the host's native window frame.
 use crate::view_ribbon::MountedRibbon;
 #[cfg(test)]
 use rust_desktop_ui_controls::Theme;
 use rust_desktop_ui_controls::{Controls, Ribbon, RibbonHeader};
-use rust_desktop_ui_core::{Rect, Size};
+use rust_desktop_ui_core::{
+    Axis, Edges, LayoutKind, LayoutStyle, Length, Mutation, Rect, Size, TextAlign, WidgetId,
+};
 use rust_desktop_ui_platform_winit::{TitleBar, WindowChrome};
+use rust_desktop_ui_xaml::TitleBar as TitleMode;
 
 // A 32px QAT starts below the native 8px top resize band.
 const HEADER_HEIGHT: f32 = 48.0;
 
 pub(crate) struct FormChrome {
-    requested: bool,
+    mode: TitleMode,
+    title: Option<WidgetId>,
     native: WindowChrome,
 }
 
 impl FormChrome {
-    pub(crate) fn new(mode: rust_desktop_ui_xaml::TitleBar) -> Self {
+    pub(crate) fn new(mode: TitleMode) -> Self {
         Self {
-            requested: mode == rust_desktop_ui_xaml::TitleBar::Ribbon,
+            mode,
+            title: None,
             native: WindowChrome::default(),
         }
+    }
+
+    // Mount the content once. A platform fallback only collapses the caption
+    // row, so switching chrome cannot replace an editor or its selection.
+    pub(crate) fn mount(
+        &mut self,
+        ui: &mut Controls,
+        title: &str,
+        padding: Edges,
+    ) -> Result<WidgetId, String> {
+        let root = ui.root();
+        let body = LayoutStyle {
+            kind: LayoutKind::Stack(Axis::Vertical),
+            width: Length::Percent(1.),
+            height: Length::Percent(1.),
+            padding,
+            ..Default::default()
+        };
+        let integrated = self.mode == TitleMode::Integrated;
+        let style = if integrated {
+            LayoutStyle {
+                kind: LayoutKind::Flex(Axis::Vertical),
+                padding: Edges::default(),
+                ..body.clone()
+            }
+        } else {
+            body.clone()
+        };
+        ui.runtime
+            .apply(Mutation::SetStyle { node: root, style })
+            .map_err(|e| e.to_string())?;
+        if !integrated {
+            return Ok(root);
+        }
+        let id = ui
+            .window_title(
+                root,
+                title,
+                TextAlign::Start,
+                LayoutStyle {
+                    width: Length::Percent(1.),
+                    height: Length::Px(0.),
+                    flex_shrink: 0.,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        self.title = Some(id);
+        self.layout(ui, Size::new(0., 0.))?;
+        let node = ui
+            .transparent_panel(
+                root,
+                LayoutStyle {
+                    height: Length::Px(0.),
+                    flex_grow: 1.,
+                    ..body
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let mut props = ui.runtime.tree().node(node).unwrap().props.clone();
+        props.clip = true;
+        ui.runtime
+            .apply(Mutation::SetProps { node, props })
+            .map_err(|e| e.to_string())?;
+        Ok(node)
+    }
+
+    fn trailing_inset(&self, width: f32) -> f32 {
+        // Include the gap between the native buttons and the client edge.
+        self.native
+            .caption_buttons
+            .map_or(144., |rect| (width - rect.x).max(0.) + 8.)
+    }
+
+    pub(crate) fn layout(&self, ui: &mut Controls, viewport: Size) -> Result<(), String> {
+        let Some(node) = self.title else {
+            return Ok(());
+        };
+        let current = &ui
+            .runtime
+            .tree()
+            .node(node)
+            .ok_or("Missing title row")?
+            .props;
+        let mut props = current.clone();
+        props.collapsed = !self.native.custom_title_bar;
+        props.style.height = Length::Px(self.height());
+        let right = self.trailing_inset(viewport.width).min(viewport.width);
+        props.style.padding = Edges {
+            left: 18f32.min(viewport.width - right),
+            right,
+            ..Default::default()
+        };
+        if *current != props {
+            ui.runtime
+                .apply(Mutation::SetProps { node, props })
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub(crate) fn set_native(&mut self, native: WindowChrome, diagnostics: bool) {
@@ -44,22 +148,23 @@ impl FormChrome {
         title: &str,
         viewport: Size,
     ) -> Result<(), String> {
-        let header = (self.requested && self.native.custom_title_bar).then(|| RibbonHeader {
-            title: title.to_owned(),
-            height: self.height(),
-            leading_inset: 12.0,
-            // Reserve the native caption area relative to the client edge,
-            // including any gap between the buttons and the right border.
-            trailing_inset: self
-                .native
-                .caption_buttons
-                .map_or(144.0, |rect| (viewport.width - rect.x).max(0.0) + 8.0),
+        let header = (self.mode == TitleMode::Ribbon && self.native.custom_title_bar).then(|| {
+            RibbonHeader {
+                title: title.to_owned(),
+                height: self.height(),
+                leading_inset: 12.0,
+                trailing_inset: self.trailing_inset(viewport.width),
+            }
         });
         ribbon.set_header(header).map_err(|error| error.to_string())
     }
 
     fn height(&self) -> f32 {
-        let minimum = HEADER_HEIGHT.max(32.0 + 2.0 * self.native.resize_border_top);
+        let minimum = if self.mode == TitleMode::Integrated {
+            32.0 + self.native.resize_border_top
+        } else {
+            HEADER_HEIGHT.max(32.0 + 2.0 * self.native.resize_border_top)
+        };
         self.native
             .caption_buttons
             .map_or(minimum, |rect| minimum.max(rect.y + rect.height))
@@ -70,8 +175,26 @@ impl FormChrome {
         ui: &Controls,
         mounted: Option<&MountedRibbon>,
     ) -> Option<TitleBar> {
-        if !self.requested {
+        if self.mode == TitleMode::Native {
             return None;
+        }
+        if self.mode == TitleMode::Integrated {
+            let mut drag_regions = Vec::new();
+            if self.native.custom_title_bar
+                && !ui.popup_open()
+                && let Some(row) = self.title.and_then(|id| ui.runtime.bounds(id))
+            {
+                let top = self.native.resize_border_top;
+                let width = row.width - self.trailing_inset(row.width);
+                if width > 0. && row.height > top {
+                    drag_regions.push(Rect::new(row.x, row.y + top, width, row.height - top));
+                }
+            }
+            return Some(TitleBar {
+                height: self.height(),
+                drag_regions,
+                dark: ui.theme().is_dark(),
+            });
         }
         let header = mounted.and_then(|mounted| mounted.ribbon.header_regions(ui));
         let height = header.as_ref().map_or(self.height(), |regions| {
@@ -239,6 +362,108 @@ mod tests {
                 .iter()
                 .all(|rect| !overlaps(*rect, reserve))
         );
+    }
+
+    #[test]
+    fn integrated_title_reserves_resize_and_caption_and_preserves_a_live_draft() {
+        let mut definition = crate::generated_dialog::window_definition();
+        let name = "Отчёт по всем подразделениям за предыдущий квартал".to_owned();
+        definition.title = name.clone();
+        let mut form = Form::new(definition, false).unwrap();
+        let size = Size::new(420., 280.);
+        form.update(size, 1.).unwrap();
+        let field = form.find_name("DialogEditor").unwrap();
+        let fallback = form.ui.runtime.bounds(field).unwrap();
+        assert!(form.title_bar().unwrap().drag_regions.is_empty());
+        assert!(
+            !form
+                .scene()
+                .texts
+                .iter()
+                .any(|r| r.text.starts_with("Отчёт"))
+        );
+        form.ui.runtime.apply(Mutation::Focus(Some(field))).unwrap();
+        form.ui.set_text(field, "Живой черновик").unwrap();
+        let selection = form.ui.document(field).unwrap().selection();
+        let caption = custom(&mut form, size.width);
+        form.update(size, 1.25).unwrap();
+        let bar = form.title_bar().unwrap();
+        assert_eq!(bar.height, 40.);
+        assert_eq!(
+            bar.drag_regions,
+            vec![Rect::new(0., 8., caption.x - 8., 32.)]
+        );
+        let run = form
+            .scene()
+            .texts
+            .iter()
+            .find(|r| r.text.starts_with("Отчёт"))
+            .unwrap();
+        assert!(run.text.ends_with('…'), "{:?}", run.text);
+        assert!(run.bounds.x + run.bounds.width <= caption.x - 8.);
+        assert!(form.ui.semantics().iter().any(|n| n.label == name));
+        assert_eq!(
+            form.ui.runtime.bounds(field).unwrap().y,
+            fallback.y + bar.height
+        );
+        form.ui
+            .popup_menu(field, &[MenuItem::new("Clear", "Clear")])
+            .unwrap();
+        assert!(form.title_bar().unwrap().drag_regions.is_empty());
+        form.ui.close_popup().unwrap();
+        form.window_chrome_changed(WindowChrome {
+            custom_title_bar: true,
+            caption_buttons: None,
+            ..Default::default()
+        });
+        form.update(size, 1.).unwrap();
+        assert_eq!(form.title_bar().unwrap().drag_regions[0].width, 276.);
+        form.update(Size::new(112., 280.), 1.).unwrap();
+        assert!(form.title_bar().unwrap().drag_regions.is_empty());
+        form.window_chrome_changed(WindowChrome::default());
+        form.update(size, 1.).unwrap();
+        assert_eq!(form.ui.runtime.bounds(field), Some(fallback));
+        assert_eq!(form.find_name("DialogEditor"), Some(field));
+        assert_eq!(form.ui.document(field).unwrap().text(), "Живой черновик");
+        assert_eq!(form.ui.document(field).unwrap().selection(), selection);
+        assert_eq!(form.ui.runtime.focused(), Some(field));
+    }
+
+    #[test]
+    fn dialog_layout_keeps_actions_and_feedback_inside_the_minimum_size() {
+        use rust_desktop_ui_xaml::ThemeDensity;
+        for density in [
+            ThemeDensity::Compact,
+            ThemeDensity::Comfortable,
+            ThemeDensity::Touch,
+        ] {
+            let mut def = crate::generated_dialog::window_definition();
+            def.density = density;
+            let mut form = Form::new(def, false).unwrap();
+            custom(&mut form, 420.);
+            form.update(Size::new(420., 280.), 1.75).unwrap();
+            let rect = |name| {
+                form.ui
+                    .runtime
+                    .bounds(form.find_name(name).unwrap())
+                    .unwrap()
+            };
+            let field = rect("DialogEditor");
+            let hint = rect("DialogHint");
+            let ok = rect("AcceptDialog");
+            let cancel = rect("CancelDialog");
+            assert!(
+                field.y >= 40.
+                    && field.y + field.height <= hint.y
+                    && hint.height > 0.
+                    && hint.y + hint.height <= ok.y,
+                "{density:?}: {field:?} {hint:?} {ok:?}"
+            );
+            assert!(ok.width > 0. && ok.height > 0. && ok.x >= 0. && ok.x + ok.width < cancel.x);
+            assert_eq!(ok.width, cancel.width);
+            assert_eq!(ok.y, cancel.y);
+            assert!(cancel.x + cancel.width <= 420. && cancel.y + cancel.height <= 280.);
+        }
     }
 
     #[test]

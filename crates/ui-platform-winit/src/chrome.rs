@@ -94,26 +94,28 @@ impl NativeChrome {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+/// System command represented by a caption glyph on an extended frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CaptionButton {
+pub enum CaptionButton {
     Minimize,
     Maximize,
     Close,
 }
 
-#[cfg(any(target_os = "windows", test))]
-#[derive(Clone, Copy)]
-struct CaptionPaint {
-    maximized: bool,
-    dark: bool,
-    focused: bool,
-    hovered: bool,
-    pressed: bool,
+/// Visual state supplied by the window host for one caption button.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptionPaint {
+    pub maximized: bool,
+    pub dark: bool,
+    pub focused: bool,
+    pub hovered: bool,
+    pub pressed: bool,
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn paint_caption(
+/// Append a caption glyph and its feedback in logical client coordinates.
+/// Offscreen previews can use the same path as the native host. This only
+/// draws the button. Hit testing and window commands remain with the host.
+pub fn paint_caption(
     scene: &mut Scene,
     bounds: Rect,
     clip: Rect,
@@ -121,6 +123,9 @@ fn paint_caption(
     appearance: CaptionPaint,
 ) {
     use rust_desktop_ui_core::{Color, Point, StrokeSegment};
+    let Some(clip) = bounds.intersection(clip) else {
+        return;
+    };
     let CaptionPaint {
         maximized,
         dark,
@@ -145,9 +150,7 @@ fn paint_caption(
             color.a = if pressed { 0.14 } else { 0.08 };
             color
         };
-        if let Some(fill) = bounds.intersection(clip) {
-            scene.fill(fill, color);
-        }
+        scene.fill(clip, color);
     }
     let ink = if destructive {
         Color::rgb(255, 255, 255)
@@ -169,23 +172,23 @@ fn paint_caption(
         end: Point::new(x + c, y + d),
     };
     let strokes = match button {
-        CaptionButton::Minimize => vec![segment(0.0, 5.0, 10.0, 5.0)],
+        CaptionButton::Minimize => vec![segment(0.5, 5.5, 9.5, 5.5)],
         CaptionButton::Close => vec![segment(0.0, 0.0, 10.0, 10.0), segment(0.0, 10.0, 10.0, 0.0)],
         CaptionButton::Maximize if maximized => vec![
-            segment(0.0, 3.0, 7.0, 3.0),
-            segment(7.0, 3.0, 7.0, 10.0),
-            segment(7.0, 10.0, 0.0, 10.0),
-            segment(0.0, 10.0, 0.0, 3.0),
-            segment(3.0, 2.0, 3.0, 0.0),
-            segment(3.0, 0.0, 10.0, 0.0),
-            segment(10.0, 0.0, 10.0, 7.0),
-            segment(10.0, 7.0, 8.0, 7.0),
+            segment(0.5, 3.5, 6.5, 3.5),
+            segment(6.5, 3.5, 6.5, 9.5),
+            segment(6.5, 9.5, 0.5, 9.5),
+            segment(0.5, 9.5, 0.5, 3.5),
+            segment(3.5, 1.5, 3.5, 0.5),
+            segment(3.5, 0.5, 9.5, 0.5),
+            segment(9.5, 0.5, 9.5, 6.5),
+            segment(9.5, 6.5, 8.5, 6.5),
         ],
         CaptionButton::Maximize => vec![
-            segment(0.0, 0.0, 10.0, 0.0),
-            segment(10.0, 0.0, 10.0, 10.0),
-            segment(10.0, 10.0, 0.0, 10.0),
-            segment(0.0, 10.0, 0.0, 0.0),
+            segment(0.5, 0.5, 9.5, 0.5),
+            segment(9.5, 0.5, 9.5, 9.5),
+            segment(9.5, 9.5, 0.5, 9.5),
+            segment(0.5, 9.5, 0.5, 0.5),
         ],
     };
     scene.stroke_path(&strokes, clip, 1.0, ink);
@@ -856,6 +859,36 @@ mod tests {
             scene.stroke_paths[3].color,
             rust_desktop_ui_core::Color::rgb(245, 245, 245)
         );
+    }
+
+    #[test]
+    fn caption_ink_is_clipped_to_its_own_slot() {
+        let mut scene = Scene::default();
+        let slot = Rect::new(10., 0., 46., 32.);
+        let appearance = CaptionPaint {
+            hovered: true,
+            ..Default::default()
+        };
+        paint_caption(
+            &mut scene,
+            slot,
+            Rect::new(100., 0., 20., 32.),
+            CaptionButton::Close,
+            appearance,
+        );
+        assert!(scene.stroke_paths.is_empty() && scene.rectangles.is_empty());
+        paint_caption(
+            &mut scene,
+            slot,
+            Rect::new(0., 0., 300., 32.),
+            CaptionButton::Maximize,
+            appearance,
+        );
+        assert_eq!(scene.stroke_paths[0].clip, slot);
+        for line in &scene.stroke_paths[0].segments {
+            assert_eq!(line.start.x.fract(), 0.5);
+            assert_eq!(line.start.y.fract(), 0.5);
+        }
     }
 
     #[test]

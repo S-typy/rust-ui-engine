@@ -199,6 +199,8 @@ pub enum TitleBar {
     /// A platform-provided title bar above the form's content.
     #[default]
     Native,
+    /// A separate retained title row above the content, when the host supports it.
+    Integrated,
     /// The title and native window controls share the Ribbon's header row.
     ///
     /// Requires a flush, automatically sized Ribbon at the content origin;
@@ -257,7 +259,10 @@ pub fn validate_window_chrome(window: &WindowDefinition) -> Result<(), String> {
         return Ok(());
     }
     if window.title.len() > 4096 {
-        return Err("Window TitleBar=Ribbon requires Title of at most 4096 UTF-8 bytes".into());
+        return Err("An integrated window title must contain at most 4096 UTF-8 bytes".into());
+    }
+    if window.title_bar == TitleBar::Integrated {
+        return Ok(());
     }
     if window.padding != [0.0; 4] {
         return Err("Window TitleBar=Ribbon requires Padding=0".into());
@@ -387,6 +392,8 @@ pub struct CommonProperties {
     pub control_template: Option<Box<ControlTemplateDefinition>>,
     pub rich_tool_tip: Option<RichToolTipDefinition>,
     pub is_link: bool,
+    /// Use the accent treatment without changing the command or default action.
+    pub is_primary: bool,
     pub repeat_delay_ms: Option<u32>,
     pub repeat_interval_ms: u32,
     /// Unique within the Window, supplied by `x:Name`.
@@ -430,6 +437,7 @@ impl Default for CommonProperties {
             control_template: None,
             rich_tool_tip: None,
             is_link: false,
+            is_primary: false,
             repeat_delay_ms: None,
             repeat_interval_ms: 80,
             name: None,
@@ -724,6 +732,8 @@ pub enum Orientation {
 pub enum SurfaceKindDefinition {
     #[default]
     Transparent,
+    /// Flat themed content without a card border or shadow.
+    Content,
     Card,
 }
 
@@ -1147,12 +1157,13 @@ fn parse_lowered(source: &str) -> Result<WindowDefinition, Diagnostic> {
             "TitleBar" => {
                 definition.title_bar = match attribute.value() {
                     "Native" => TitleBar::Native,
+                    "Integrated" => TitleBar::Integrated,
                     "Ribbon" => TitleBar::Ribbon,
                     _ => {
                         return Err(at_attribute(
                             &document,
                             attribute,
-                            "TitleBar must be Native or Ribbon",
+                            "TitleBar must be Native, Integrated or Ribbon",
                         ));
                     }
                 };
@@ -1400,14 +1411,15 @@ fn parse_element_properties(
         }
         match attribute.name() {
             "ButtonChrome" if matches!(kind, ElementKind::Button(_)) => {
+                common.is_primary = attribute.value() == "Primary";
                 common.is_link = match attribute.value() {
                     "Link" => true,
-                    "Standard" => false,
+                    "Standard" | "Primary" => false,
                     _ => {
                         return Err(at_attribute(
                             document,
                             attribute,
-                            "ButtonChrome must be Link or Standard",
+                            "ButtonChrome must be Link, Primary or Standard",
                         ));
                     }
                 }
@@ -1529,11 +1541,12 @@ fn parse_element_properties(
                             panel.surface = match attribute.value() {
                                 "Transparent" => SurfaceKindDefinition::Transparent,
                                 "Card" => SurfaceKindDefinition::Card,
+                                "Content" => SurfaceKindDefinition::Content,
                                 _ => {
                                     return Err(at_attribute(
                                         document,
                                         attribute,
-                                        "Surface must be Transparent or Card",
+                                        "Surface must be Transparent, Content or Card",
                                     ));
                                 }
                             };

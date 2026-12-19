@@ -11,9 +11,10 @@ pub(crate) struct WorkspaceApplication {
     views: HashMap<WindowKey, Form>,
     options: RunOptions,
     alive: bool,
-    modal: Option<WindowKey>,
+    modal: Option<WindowSpec>,
     next_key: u64,
     diagnostics: bool,
+    native_title: bool,
 }
 impl WorkspaceApplication {
     pub(crate) fn set_dialog_directory(&mut self, directory: Option<std::path::PathBuf>) {
@@ -28,6 +29,7 @@ impl WorkspaceApplication {
         options: RunOptions,
         diagnostics: bool,
     ) -> Result<Self, String> {
+        let native_title = definition.title_bar == rust_desktop_ui_xaml::TitleBar::Native;
         let form = Form::new(definition, diagnostics)?;
         Ok(Self {
             views: HashMap::from([(WindowKey::MAIN, form)]),
@@ -35,11 +37,14 @@ impl WorkspaceApplication {
             alive: true,
             modal: None,
             next_key: 1,
+            native_title,
             diagnostics,
         })
     }
     fn reconcile_result(&mut self) -> Result<(), String> {
-        let Some(key) = self.modal else { return Ok(()) };
+        let Some(key) = self.modal.as_ref().map(|spec| spec.key) else {
+            return Ok(());
+        };
         let view = self.views.get_mut(&key).ok_or("Modal view absent")?;
         let Some(result) = view
             .workspace
@@ -89,30 +94,20 @@ impl DesktopApplication for WorkspaceApplication {
             .ok_or("Main view absent")?;
         if std::mem::take(&mut owner.workspace.open_modal) && self.modal.is_none() {
             let mut definition = crate::generated_dialog::window_definition();
+            if self.native_title {
+                definition.title_bar = rust_desktop_ui_xaml::TitleBar::Native;
+            }
             (
                 definition.theme,
                 definition.density,
                 definition.accent_color,
             ) = owner.theme_selection();
-            let mut view = Form::new(definition, self.diagnostics)?;
-            view.workspace.session = Some(DialogSession::new(
-                Some(DialogOutcome::Button(DialogButton::Ok)),
-                DialogOutcome::Cancelled,
-            ));
             let key = WindowKey(self.next_key);
-            self.next_key = self.next_key.checked_add(1).ok_or("Window key exhausted")?;
-            self.views.insert(key, view);
-            self.modal = Some(key);
-        }
-        let mut main = WindowSpec::new(WindowKey::MAIN, self.options.clone());
-        main.activate = self.options.activate;
-        let mut specs = vec![main];
-        if let Some(key) = self.modal {
             let mut dialog = WindowSpec::new(
                 key,
                 RunOptions {
-                    width: 560.0,
-                    height: 320.0,
+                    width: definition.width,
+                    height: definition.height,
                     min_size: Some(rust_desktop_ui_core::Size::new(420.0, 280.0)),
                     show_render_stats: self.diagnostics,
                     activate: self.options.activate,
@@ -122,7 +117,20 @@ impl DesktopApplication for WorkspaceApplication {
             dialog.owner = Some(WindowKey::MAIN);
             dialog.modal = true;
             dialog.activate = self.options.activate;
-            specs.push(dialog);
+            let mut view = Form::new(definition, self.diagnostics)?;
+            view.workspace.session = Some(DialogSession::new(
+                Some(DialogOutcome::Button(DialogButton::Ok)),
+                DialogOutcome::Cancelled,
+            ));
+            self.next_key = self.next_key.checked_add(1).ok_or("Window key exhausted")?;
+            self.views.insert(key, view);
+            self.modal = Some(dialog);
+        }
+        let mut main = WindowSpec::new(WindowKey::MAIN, self.options.clone());
+        main.activate = self.options.activate;
+        let mut specs = vec![main];
+        if let Some(dialog) = &self.modal {
+            specs.push(dialog.clone());
         }
         Ok(specs)
     }
@@ -136,7 +144,7 @@ impl DesktopApplication for WorkspaceApplication {
     }
     fn close_requested(&mut self, key: WindowKey) -> Result<(), String> {
         if key == WindowKey::MAIN {
-            if let Some(key) = self.modal
+            if let Some(key) = self.modal.as_ref().map(|spec| spec.key)
                 && let Some(session) = self
                     .views
                     .get_mut(&key)
@@ -178,6 +186,18 @@ mod tests {
         crate::workspace_model::command(app.views.get_mut(&key).unwrap(), action).unwrap();
     }
     #[test]
+    fn native_caption_override_is_inherited_by_the_dialog() {
+        let mut def = crate::generated_workspace::window_definition();
+        def.title_bar = rust_desktop_ui_xaml::TitleBar::Native;
+        let mut app = WorkspaceApplication::new(def, RunOptions::default(), false).unwrap();
+        execute(&mut app, WindowKey::MAIN, "WorkspaceDialog");
+        let specs = app.windows().unwrap();
+        assert_eq!(specs.len(), 2);
+        for spec in specs {
+            assert!(app.views[&spec.key].title_bar().is_none());
+        }
+    }
+    #[test]
     fn modal_cancel_accept_and_native_close_preserve_owner_document() {
         let mut app = app();
         let owner = app.views.get_mut(&WindowKey::MAIN).unwrap();
@@ -192,6 +212,11 @@ mod tests {
         assert_eq!(specs.len(), 2);
         assert!(specs[1].modal);
         assert_eq!(specs[1].owner, Some(WindowKey::MAIN));
+        let def = crate::generated_dialog::window_definition();
+        assert_eq!(
+            (specs[1].options.width, specs[1].options.height),
+            (def.width, def.height)
+        );
         let first = specs[1].key;
         let dialog = app.views.get_mut(&first).unwrap();
         dialog.update(Size::new(560.0, 320.0), 1.0).unwrap();
@@ -200,6 +225,18 @@ mod tests {
         execute(&mut app, first, "DialogAccept");
         assert_eq!(app.windows().unwrap().len(), 2);
         assert!(app.views[&first].ui.validation_error(field).is_some());
+        let form = app.views.get_mut(&first).unwrap();
+        form.update(Size::new(420., 280.), 1.25).unwrap();
+        let hint = form.find_name("DialogHint").unwrap();
+        assert_eq!(form.ui.runtime.focused(), Some(field));
+        assert_eq!(
+            form.ui.label_text(hint),
+            Some("Укажите название документа.")
+        );
+        assert_eq!(
+            form.ui.text_style(hint).unwrap().foreground,
+            Some(form.ui.theme().tokens().error)
+        );
         app.views
             .get_mut(&first)
             .unwrap()
@@ -207,6 +244,10 @@ mod tests {
             .set_text(field, "Accepted name")
             .unwrap();
         execute(&mut app, first, "DialogAccept");
+        let form = app.views.get_mut(&first).unwrap();
+        form.update(Size::new(420., 280.), 1.25).unwrap();
+        assert_eq!(form.ui.label_text(hint), Some("До 80 символов"));
+        assert_eq!(form.ui.text_style(hint).unwrap().foreground, None);
         assert_eq!(app.windows().unwrap().len(), 1);
         let owner = &app.views[&WindowKey::MAIN];
         assert_eq!(

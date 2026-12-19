@@ -312,10 +312,105 @@ impl TextStyle {
 pub enum SurfaceKind {
     #[default]
     Transparent,
+    /// A flat content background with no edge, shadow or corner inset.
+    Content,
     Card,
 }
 
 impl Controls {
+    /// A single-line title. The host reserves the system buttons through the
+    /// label's padding or its layout slot. Centering uses the parent row, then
+    /// clamps the text between the reserved areas. The accessible name stays full.
+    pub fn window_title(
+        &mut self,
+        parent: WidgetId,
+        title: impl Into<String>,
+        align: TextAlign,
+        style: LayoutStyle,
+    ) -> Result<WidgetId, ControlError> {
+        let id = self.label(parent, title, style)?;
+        let c = self.controls.get_mut(&id).unwrap();
+        c.window_title = Some(align);
+        c.text_style = TextStyle {
+            font_size: Some(14.),
+            font_weight: Some(600),
+            wrap: false,
+            ..Default::default()
+        };
+        Ok(id)
+    }
+
+    pub(super) fn paint_window_title(
+        &mut self,
+        id: WidgetId,
+        bounds: Rect,
+        clip: Rect,
+    ) -> Result<bool, ControlError> {
+        let Some(c) = self.controls.get(&id) else {
+            return Ok(false);
+        };
+        let Some(align) = c.window_title else {
+            return Ok(false);
+        };
+        let padding = self.runtime.tree().node(id).unwrap().props.style.padding;
+        let area = Rect::new(
+            bounds.x + padding.left,
+            bounds.y + padding.top,
+            (bounds.width - padding.horizontal()).max(0.),
+            (bounds.height - padding.vertical()).max(0.),
+        );
+        let Some(clip) = area.intersection(clip) else {
+            return Ok(true);
+        };
+        let tokens = self.theme.tokens();
+        let ink = if self.window_focused || self.theme.is_high_contrast() {
+            tokens.text
+        } else {
+            tokens.muted
+        };
+        let label = c.label.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut run = TextRun::new(
+            label,
+            area,
+            ink,
+            c.text_style.font_size.unwrap_or(tokens.font_size),
+        );
+        run.weight = c.text_style.font_weight.unwrap_or(600);
+        run.wrap = false;
+        run.clip = clip;
+        let fitted = self
+            .engine
+            .fit_text(
+                &run,
+                &[],
+                rust_desktop_ui_core::TextTrimming::CharacterEllipsis,
+                Some(1),
+            )
+            .map_err(|e| ControlError::Text(e.to_string()))?;
+        let mut run = fitted.run;
+        let width = fitted.measured.width.ceil().min(area.width);
+        let last = area.x + (area.width - width).max(0.);
+        run.bounds.x = match align {
+            TextAlign::Start => area.x,
+            TextAlign::End => last,
+            TextAlign::Center => {
+                let row = self
+                    .runtime
+                    .tree()
+                    .parent(id)
+                    .and_then(|p| self.runtime.bounds(p))
+                    .unwrap_or(area);
+                (row.x + (row.width - width) * 0.5).clamp(area.x, last)
+            }
+        };
+        run.bounds.width = width;
+        run.bounds.y += ((area.height - fitted.measured.height) * 0.5).max(0.);
+        if width > 0. && !run.text.is_empty() {
+            self.scene.text(run);
+        }
+        Ok(true)
+    }
+
     fn require_label(&self, id: WidgetId) -> Result<(), ControlError> {
         if self
             .controls

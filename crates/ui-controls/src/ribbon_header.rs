@@ -1,8 +1,7 @@
 //! Optional platform-independent title row. Window hosts own native chrome.
 use super::*;
 use crate::TextStyle;
-use rust_desktop_ui_core::{Align, Rect};
-use rust_desktop_ui_text::TextDocument;
+use rust_desktop_ui_core::{Align, Rect, TextAlign};
 
 /// Integrates the title and QAT in one row above Ribbon tabs. Insets reserve
 /// host-owned content, such as native caption buttons, from the actual edges
@@ -54,12 +53,12 @@ pub(super) struct HeaderMeasurements {
     gap: f32,
     title_width: f32,
     title_height: f32,
-    caption: String,
 }
 
 fn title_style() -> TextStyle {
     TextStyle {
         font_size: Some(14.0),
+        font_weight: Some(600),
         wrap: false,
         ..Default::default()
     }
@@ -104,7 +103,6 @@ impl HeaderMeasurements {
             0.0
         };
         let title_width = (available - qat_width - gap).max(0.0);
-        let caption = fit_title(ui, &header.title, (title_width - 16.0).max(0.0))?;
         Ok(Self {
             width,
             height: header.height.max(qat_height).max(title_height + 12.0),
@@ -115,41 +113,8 @@ impl HeaderMeasurements {
             gap,
             title_width,
             title_height,
-            caption,
         })
     }
-}
-
-fn fit_title(ui: &mut Controls, title: &str, width: f32) -> Result<String, ControlError> {
-    let width = width.min(16_384.0);
-    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if ui.measure_styled_text(&title, width, title_style())?.width <= width {
-        return Ok(title);
-    }
-    if ui.measure_styled_text("…", width, title_style())?.width > width {
-        return Ok(String::new());
-    }
-    let boundaries = TextDocument::new(title.clone()).grapheme_boundaries();
-    let mut low = 0;
-    let mut high = boundaries.len().saturating_sub(1);
-    let mut best = "…".to_owned();
-    while low <= high {
-        let middle = low + (high - low) / 2;
-        let candidate = format!("{}…", title[..boundaries[middle]].trim_end());
-        if ui
-            .measure_styled_text(&candidate, width, title_style())?
-            .width
-            <= width
-        {
-            best = candidate;
-            low = middle + 1;
-        } else if middle == 0 {
-            break;
-        } else {
-            high = middle - 1;
-        }
-    }
-    Ok(best)
 }
 
 impl Ribbon {
@@ -229,18 +194,23 @@ impl Ribbon {
                 widths,
             )?);
         }
-        let title = ui.label(
+        let pad = (measured.title_width * 0.5).min(8.);
+        ui.window_title(
             row,
-            &measured.caption,
+            &self.header.as_ref().unwrap().title,
+            TextAlign::Center,
             LayoutStyle {
                 width: Length::Px(measured.title_width),
                 height: Length::Px(measured.title_height),
+                padding: Edges {
+                    left: pad,
+                    right: pad,
+                    ..Default::default()
+                },
                 flex_shrink: 0.0,
                 ..Default::default()
             },
         )?;
-        ui.set_text_style(title, title_style())?;
-        ui.set_automation_name(title, &self.header.as_ref().unwrap().title)?;
         Ok(())
     }
 

@@ -1144,15 +1144,8 @@ impl MountedView {
                         },
                     )
                     .map_err(err)?;
-                ui.set_surface(
-                    id,
-                    if grid.surface == x::SurfaceKindDefinition::Card {
-                        SurfaceKind::Card
-                    } else {
-                        SurfaceKind::Transparent
-                    },
-                )
-                .map_err(err)?;
+                ui.set_surface(id, super::surface_kind(grid.surface))
+                    .map_err(err)?;
                 for child in &grid.children {
                     self.mount_element(ui, id, child, Axis::Vertical, width, context)?;
                 }
@@ -1171,15 +1164,8 @@ impl MountedView {
                         },
                     )
                     .map_err(err)?;
-                ui.set_surface(
-                    id,
-                    if panel.surface == x::SurfaceKindDefinition::Card {
-                        SurfaceKind::Card
-                    } else {
-                        SurfaceKind::Transparent
-                    },
-                )
-                .map_err(err)?;
+                ui.set_surface(id, super::surface_kind(panel.surface))
+                    .map_err(err)?;
                 for child in &panel.children {
                     self.mount_element(ui, id, child, orientation, width, context)?;
                 }

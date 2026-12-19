@@ -54,6 +54,14 @@ commit business data. The `--workspace` example accepts valid text on Enter,
 keeps invalid required text open, and leaves the previous result untouched on
 Escape or native Close.
 
+Run `xaml-form --workspace` and choose **Диалог формы**. The modal starts at
+the size declared in XAML (496 × 280 logical pixels) and supports resizing
+down to 420 × 280. An empty submission returns focus to the field and replaces
+its length hint with an error message. The two buttons keep their positions.
+The primary button uses the owner's accent. The dialog also inherits its theme
+and density. Pass `--native-title-bar` to use system title bars for both the
+owner and its dialog. Native file and message dialogs retain their system UI.
+
 The examples are `WorkspaceWindow.xaml`, `DialogWindow.xaml`, and
 `src/workspace_app.rs`. Native file/message presentation follows Windows;
 application-rendered dialogs follow the selected UI theme.

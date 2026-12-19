@@ -741,16 +741,8 @@ impl MountedView {
                         },
                     )
                     .map_err(err)?;
-                ui.set_surface(
-                    id,
-                    match panel.surface {
-                        rust_desktop_ui_xaml::SurfaceKindDefinition::Transparent => {
-                            SurfaceKind::Transparent
-                        }
-                        rust_desktop_ui_xaml::SurfaceKindDefinition::Card => SurfaceKind::Card,
-                    },
-                )
-                .map_err(err)?;
+                ui.set_surface(id, surface_kind(panel.surface))
+                    .map_err(err)?;
                 for child in &panel.children {
                     self.mount_element(ui, id, child, axis, child_width, &context)?;
                 }
@@ -2163,6 +2155,15 @@ fn image_settings(
         },
         opacity: image.opacity,
         current_color: image.foreground.map(color),
+    }
+}
+
+fn surface_kind(kind: rust_desktop_ui_xaml::SurfaceKindDefinition) -> SurfaceKind {
+    use rust_desktop_ui_xaml::SurfaceKindDefinition as Surface;
+    match kind {
+        Surface::Transparent => SurfaceKind::Transparent,
+        Surface::Card => SurfaceKind::Card,
+        Surface::Content => SurfaceKind::Content,
     }
 }
 

@@ -1934,3 +1934,176 @@ fn render_navigation_visual_states() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_window_visual_states() {
+    use rust_desktop_ui_core::{InputEvent, Point, Rect};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_platform_winit::{
+        CaptionButton, CaptionPaint, DialogButton, DialogOutcome, DialogSession, PlatformEvent,
+        WindowChrome, paint_caption,
+    };
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::Theme;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    // The full Ribbon suite also writes ribbon-{theme}-{scale}.png.
+    let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+        .map(|dir| std::path::PathBuf::from(dir).join("window"));
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (mode, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        for (state, width, height, visible) in [
+            ("dialog", 560., 320., 320.),
+            ("invalid", 420., 280., 280.),
+            ("action", 560., 320., 320.),
+            ("workspace", 960., 820., 172.),
+            ("ribbon", 1040., 720., 236.),
+            ("inactive", 520., 720., 104.),
+        ] {
+            let mut definition = match state {
+                "workspace" => crate::generated_workspace::window_definition(),
+                "ribbon" | "inactive" => crate::generated::window_definition(),
+                _ => crate::generated_dialog::window_definition(),
+            };
+            definition.theme = mode;
+            let focused = state != "inactive";
+            if !focused {
+                definition.title = "Бюджет на следующий квартал — сводный отчёт по проектам".into();
+            }
+            let size = Size::new(width, height);
+            let mut form = Form::new(definition, false).unwrap();
+            form.ui.set_visual_transitions(false);
+            let custom = form.title_bar().is_some();
+            let chrome = WindowChrome {
+                custom_title_bar: custom,
+                caption_buttons: custom.then(|| Rect::new(width - 138., 0., 138., 32.)),
+                resize_border_top: if custom && focused { 8. } else { 0. },
+                maximized: !focused,
+                focused,
+            };
+            form.window_chrome_changed(chrome);
+            form.event(PlatformEvent::Input(InputEvent::WindowFocused(focused)))
+                .unwrap();
+            form.update(size, 1.).unwrap();
+            if state == "invalid" {
+                form.workspace.session = Some(DialogSession::new(
+                    Some(DialogOutcome::Button(DialogButton::Ok)),
+                    DialogOutcome::Cancelled,
+                ));
+                let editor = form.find_name("DialogEditor").unwrap();
+                form.ui.set_text(editor, "").unwrap();
+                crate::workspace_model::command(&mut form, "DialogAccept").unwrap();
+                assert!(form.ui.validation_error(editor).is_some());
+            }
+            if state == "action" {
+                let accept = form.find_name("AcceptDialog").unwrap();
+                let b = form.ui.runtime.bounds(accept).unwrap();
+                let position = Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5);
+                assert_eq!(form.ui.runtime.hit_test(position), Some(accept));
+                form.event(PlatformEvent::Input(InputEvent::PointerMoved { position }))
+                    .unwrap();
+            }
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                form.update(size, scale).unwrap();
+                form.update(size, scale).unwrap();
+                let mut scene = form.scene().clone();
+                if let Some(bounds) = chrome.caption_buttons {
+                    for (i, button) in [
+                        CaptionButton::Minimize,
+                        CaptionButton::Maximize,
+                        CaptionButton::Close,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        paint_caption(
+                            &mut scene,
+                            Rect::new(bounds.x + 46. * i as f32, 0., 46., 32.),
+                            bounds,
+                            button,
+                            CaptionPaint {
+                                dark: form.ui.theme().is_dark(),
+                                maximized: chrome.maximized,
+                                focused,
+                                hovered: state == "workspace" && button == CaptionButton::Close,
+                                pressed: false,
+                            },
+                        );
+                    }
+                }
+                let bitmap = gpu
+                    .render(
+                        &scene,
+                        [
+                            (width * scale).round() as u32,
+                            (visible * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                let sample = |x: f32, y: f32| -> [u8; 3] {
+                    let offset =
+                        (((y * scale) as u32 * bitmap.width() + (x * scale) as u32) * 4) as usize;
+                    bitmap.pixels()[offset..offset + 3].try_into().unwrap()
+                };
+                let caption = chrome.caption_buttons.unwrap();
+                let title = scene
+                    .texts
+                    .iter()
+                    .find(|r| r.bounds.y < 32. && r.text.chars().count() > 4)
+                    .expect("missing title");
+                assert!(title.bounds.x + title.bounds.width <= caption.x);
+                if state == "inactive" {
+                    assert!(title.text.ends_with('…'));
+                }
+                if state == "ribbon" {
+                    assert!((title.bounds.x + title.bounds.width / 2. - width / 2.).abs() <= 1.);
+                }
+                if state == "workspace" {
+                    assert_eq!(sample(width - 8., 12.), [196, 43, 28]);
+                } else if let Some(ok) = form.find_name("AcceptDialog") {
+                    let b = form.ui.runtime.bounds(ok).unwrap();
+                    let cancel = form
+                        .ui
+                        .runtime
+                        .bounds(form.find_name("CancelDialog").unwrap())
+                        .unwrap();
+                    let primary = sample(b.x + 12., b.y + b.height / 2.);
+                    assert_ne!(
+                        primary,
+                        sample(cancel.x + 12., cancel.y + cancel.height / 2.)
+                    );
+                    let accent = form.ui.theme().tokens().focus;
+                    let at_rest = primary
+                        .iter()
+                        .zip([accent.r, accent.g, accent.b])
+                        .all(|(byte, channel)| byte.abs_diff((channel * 255.).round() as u8) <= 1);
+                    assert_eq!(
+                        at_rest,
+                        state != "action",
+                        "{state} {variant} {scale} {primary:?}"
+                    );
+                    if state == "invalid" {
+                        let hint = scene
+                            .texts
+                            .iter()
+                            .find(|r| r.text == "Укажите название документа.")
+                            .unwrap();
+                        assert!(hint.bounds.y + hint.bounds.height <= b.y);
+                        assert_eq!(hint.color, form.ui.theme().tokens().error);
+                    }
+                }
+                if let Some(dir) = &output {
+                    std::fs::write(
+                        dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+}

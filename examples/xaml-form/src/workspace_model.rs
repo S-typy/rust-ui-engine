@@ -157,6 +157,28 @@ pub(crate) fn command(form: &mut Form, command: &str) -> Result<bool, String> {
     }
     Ok(true)
 }
+pub(crate) fn update_dialog_hint(form: &mut Form) -> Result<(), String> {
+    let (Some(editor), Some(hint)) = (form.find_name("DialogEditor"), form.find_name("DialogHint"))
+    else {
+        return Ok(());
+    };
+    let error = form.ui.validation_error(editor);
+    let text = error.unwrap_or("До 80 символов");
+    let mut style = form
+        .ui
+        .text_style(hint)
+        .ok_or("DialogHint must be a label")?;
+    style.foreground = error.map(|_| form.ui.theme().tokens().error);
+    if form.ui.label_text(hint) != Some(text) {
+        form.ui
+            .set_label(hint, text.to_owned())
+            .map_err(|e| e.to_string())?;
+    }
+    form.ui
+        .set_text_style(hint, style)
+        .map_err(|e| e.to_string())
+}
+
 fn accept(form: &mut Form) -> Result<(), String> {
     if form.workspace.session.is_none() {
         return Ok(());
@@ -166,6 +188,10 @@ fn accept(form: &mut Form) -> Result<(), String> {
             .commit_edit(editor)
             .map_err(|error| error.to_string())?;
         if form.ui.validation_error(editor).is_some() {
+            form.ui
+                .runtime
+                .apply(rust_desktop_ui_core::Mutation::Focus(Some(editor)))
+                .map_err(|e| e.to_string())?;
             return Ok(());
         }
     }

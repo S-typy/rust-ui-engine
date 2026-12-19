@@ -1037,10 +1037,11 @@ fn surface(
     match attr.value() {
         "Transparent" => Ok(SurfaceKindDefinition::Transparent),
         "Card" => Ok(SurfaceKindDefinition::Card),
+        "Content" => Ok(SurfaceKindDefinition::Content),
         _ => Err(at_attribute(
             document,
             attr,
-            "Surface must be Transparent or Card",
+            "Surface must be Transparent, Content or Card",
         )),
     }
 }

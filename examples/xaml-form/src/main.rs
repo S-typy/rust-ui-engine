@@ -666,7 +666,7 @@ fn start() -> Result<(), String> {
     let options = RunOptions {
         width: definition.width,
         height: definition.height,
-        min_size: (definition.title_bar == rust_desktop_ui_xaml::TitleBar::Ribbon)
+        min_size: (definition.title_bar != rust_desktop_ui_xaml::TitleBar::Native)
             .then_some(rust_desktop_ui_core::Size::new(240.0, 240.0)),
         show_render_stats: diagnostics,
         smoke_test,

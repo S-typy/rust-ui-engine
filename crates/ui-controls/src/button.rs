@@ -20,6 +20,8 @@ pub enum ButtonContentLayout {
 pub enum ButtonChrome {
     #[default]
     Standard,
+    /// Emphasize the main action without assigning any keyboard shortcuts.
+    Primary,
     /// Transparent at rest, with themed hover, press and checked feedback.
     Flat,
     /// Flat tab treatment with an accent underline while checked.
@@ -147,6 +149,38 @@ impl ButtonStyle {
         state: ButtonVisualState,
         chrome: ButtonChrome,
     ) -> ResolvedButtonStyle {
+        if chrome == ButtonChrome::Primary {
+            let state = state.normalized();
+            if state.enabled && !state.checked {
+                let fill = if theme.uses_fluent_shades() {
+                    theme.indicator_fill(state.hovered, state.pressed)
+                } else {
+                    theme.tokens().focus
+                };
+                // Explicit per-state colors still override the theme. Keep text
+                // and the keyboard ring legible against a custom accent.
+                self.normal.background.get_or_insert(fill);
+                self.normal.border.get_or_insert(fill);
+                self.hovered.background.get_or_insert(fill);
+                self.pressed.background.get_or_insert(fill);
+                let mut style = self.resolve(theme, state, false);
+                let ink = Theme::on_fill(style.background);
+                let interaction = if state.pressed {
+                    self.pressed
+                } else if state.hovered {
+                    self.hovered
+                } else {
+                    ButtonAppearance::default()
+                };
+                style.foreground = interaction
+                    .foreground
+                    .or(self.normal.foreground)
+                    .unwrap_or(ink);
+                style.accent = interaction.accent.or(self.normal.accent).unwrap_or(ink);
+                return style;
+            }
+            return self.resolve(theme, state, false);
+        }
         if chrome != ButtonChrome::Standard {
             let colors = theme.chrome();
             let transparent = Color {
@@ -457,6 +491,64 @@ mod tests {
                 style.pressed.background = Some(custom);
                 assert_eq!(style.resolve_ribbon(theme, state).background, custom);
             }
+        }
+    }
+
+    #[test]
+    fn primary_button_tracks_accent_contrast_overrides_and_disabled_state() {
+        let style = ButtonStyle::default();
+        for theme in [
+            Theme::FluentLight,
+            Theme::FluentDark,
+            Theme::HighContrastLight,
+            Theme::HighContrastDark,
+        ] {
+            let primary = |state| style.resolve_chrome(theme, state, ButtonChrome::Primary);
+            let normal = primary(ButtonVisualState::default());
+            assert_eq!(normal.background, theme.tokens().focus);
+            let hot = primary(ButtonVisualState {
+                hovered: true,
+                focused: true,
+                ..Default::default()
+            });
+            let down = primary(ButtonVisualState {
+                hovered: true,
+                pressed: true,
+                ..Default::default()
+            });
+            for s in [normal, hot, down] {
+                assert_eq!(s.foreground, Theme::on_fill(s.background));
+                assert_eq!(s.accent, s.foreground);
+            }
+            assert!(hot.focus_visible);
+            if theme.uses_fluent_shades() {
+                assert_ne!(hot.background, normal.background);
+                assert_ne!(down.background, hot.background);
+            }
+            let disabled = ButtonVisualState {
+                enabled: false,
+                pressed: true,
+                focused: true,
+                hovered: true,
+                checked: false,
+            };
+            assert_eq!(
+                primary(disabled),
+                style.resolve_chrome(theme, disabled, ButtonChrome::Standard)
+            );
+            let mut custom = style;
+            let fill = Color::rgb(250, 220, 170);
+            custom.pressed.background = Some(fill);
+            let result = custom.resolve_chrome(
+                theme,
+                ButtonVisualState {
+                    pressed: true,
+                    ..Default::default()
+                },
+                ButtonChrome::Primary,
+            );
+            assert_eq!(result.background, fill);
+            assert_eq!(result.foreground, Theme::on_fill(fill));
         }
     }
 

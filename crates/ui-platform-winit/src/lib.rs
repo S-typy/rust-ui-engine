@@ -21,7 +21,7 @@ pub use splash::{SplashSession, SplashState, SplashWorker};
 
 pub use accessibility::AccessibilitySnapshot;
 pub use accesskit;
-pub use chrome::{TitleBar, WindowChrome};
+pub use chrome::{CaptionButton, CaptionPaint, TitleBar, WindowChrome, paint_caption};
 pub use desktop::{DesktopPointer, WindowGeometry};
 pub use dialogs::*;
 pub use host::run;

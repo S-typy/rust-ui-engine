@@ -3,9 +3,7 @@ use crate::{
     view::{MountedView, edges},
 };
 use rust_desktop_ui_controls::{CommitOutcome, Controls, EditEvent, Role};
-use rust_desktop_ui_core::{
-    Axis, InputEvent, LayoutKind, LayoutStyle, Length, Mutation, Rect, Scene, Size, WidgetId,
-};
+use rust_desktop_ui_core::{InputEvent, Rect, Scene, Size, WidgetId};
 use rust_desktop_ui_platform_winit::{
     ClipboardRequest, DesktopApp, EventResponse, PlatformEvent, accesskit,
 };
@@ -180,23 +178,10 @@ impl Form {
         }
         show_density(&mut ui, definition.density);
         ui.commands_mut().set_enabled(&"Disabled".into(), false);
-        ui.runtime
-            .apply(Mutation::SetStyle {
-                node: ui.root(),
-                style: LayoutStyle {
-                    kind: LayoutKind::Stack(Axis::Vertical),
-                    // The form is the viewport host. Wide rows may clip inside
-                    // it, but must not enlarge their Overlay parent.
-                    width: Length::Percent(1.0),
-                    height: Length::Percent(1.0),
-                    padding: edges(definition.padding),
-                    ..Default::default()
-                },
-            })
-            .map_err(err)?;
+        let mut chrome = crate::form_chrome::FormChrome::new(definition.title_bar);
+        let root = chrome.mount(&mut ui, &definition.title, edges(definition.padding))?;
         ui.update(Size::new(definition.width as f32, definition.height as f32))
             .map_err(err)?;
-        let root = ui.root();
         let mut view = if let Some(context) = context {
             let mut converters = rust_desktop_ui_controls::BindingConverterRegistry::default();
             converters
@@ -327,7 +312,7 @@ impl Form {
             view,
             accessible: Accessibility::default(),
             title: definition.title,
-            chrome: crate::form_chrome::FormChrome::new(definition.title_bar),
+            chrome,
             status_text: String::new(),
             last_notice: "Изменений нет.",
             checked,
@@ -925,6 +910,10 @@ impl DesktopApp for Form {
         }
         self.consume_edit_events();
         self.refresh_status()?;
+        self.chrome.layout(&mut self.ui, viewport)?;
+        if self.workspace.session.is_some() {
+            crate::workspace_model::update_dialog_hint(self)?;
+        }
         self.ui.update(viewport).map_err(err)?;
         if let Some(batch) = &mut self.batch
             && batch.refresh(&mut self.ui)?

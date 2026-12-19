@@ -620,6 +620,7 @@ struct Control {
     split_owner: Option<WidgetId>,
     ribbon_surface: Option<f32>,
     ribbon_command: bool,
+    window_title: Option<TextAlign>,
     ribbon_caption: bool,
     surface: Option<SurfaceKind>,
     popup_surface: bool,
@@ -1633,6 +1634,7 @@ impl Controls {
                 split_owner: None,
                 ribbon_surface: None,
                 ribbon_command: false,
+                window_title: None,
                 ribbon_caption: false,
                 surface: None,
                 popup_surface: false,
@@ -3617,7 +3619,9 @@ impl Controls {
             if self.paint_choice(id, bounds, clip)? {
                 continue;
             }
-            if self.paint_text_display(id, bounds, clip)? {
+            if self.paint_window_title(id, bounds, clip)?
+                || self.paint_text_display(id, bounds, clip)?
+            {
                 continue;
             }
             if self.paint_color_editor(id, bounds, clip) {
@@ -3706,6 +3710,18 @@ impl Controls {
                         self.theme,
                         caption_height,
                     );
+                    continue;
+                }
+                if control.surface == Some(SurfaceKind::Content) {
+                    fill_clipped(
+                        &mut self.scene,
+                        bounds,
+                        clip,
+                        self.theme.chrome().card_surface,
+                    );
+                    if let Some(custom) = self.custom_scenes.get(&id) {
+                        append_clipped(&mut self.scene, custom, clip);
+                    }
                     continue;
                 }
                 if control.surface == Some(SurfaceKind::Card) {
@@ -3940,7 +3956,10 @@ impl Controls {
                 if !indicator
                     && !embedded
                     && !control.explicit_button_style
-                    && control.button_chrome == ButtonChrome::Standard
+                    && matches!(
+                        control.button_chrome,
+                        ButtonChrome::Standard | ButtonChrome::Primary
+                    )
                     && control.split_owner.is_none()
                     && control.inspector_part.is_none()
                     && state.enabled
@@ -4104,7 +4123,8 @@ impl Controls {
                         text: control.display_label(&self.commands).to_owned(),
                         font_size: style.font_size,
                         color: style.foreground,
-                        weight: if control.button_chrome == ButtonChrome::Tab && state.checked
+                        weight: if control.button_chrome == ButtonChrome::Primary
+                            || control.button_chrome == ButtonChrome::Tab && state.checked
                             || (control.calendar_part == Some(calendar_view::CalendarPart::Title)
                                 && self.theme.uses_fluent_shades())
                             || matches!(

@@ -207,7 +207,10 @@ fn title_bar_values_are_explicit_and_diagnostic_points_to_the_attribute() {
         let source = chrome_form(&format!("\n  TitleBar='{value}'"), "<TextBox/>");
         let error = parse(&source).unwrap_err();
         assert_eq!((error.line, error.column), (2, 3));
-        assert_eq!(error.message, "TitleBar must be Native or Ribbon");
+        assert_eq!(
+            error.message,
+            "TitleBar must be Native, Integrated or Ribbon"
+        );
     }
 }
 
@@ -925,4 +928,28 @@ fn manual_ribbon_validation_rejects_structural_errors_before_mount() {
         })
         .collect();
     assert!(validate_ribbon(&invalid).unwrap_err().contains("count"));
+}
+
+#[test]
+fn integrated_titles_allow_padded_forms_and_compile_content_and_primary_actions() {
+    let source = chrome_form(
+        "TitleBar='Integrated' Padding='12'",
+        "<StackPanel Surface='Content'><Button Content='Save' ButtonChrome='Primary'/></StackPanel>",
+    );
+    let window = parse(&source).unwrap();
+    assert_eq!(window.title_bar, TitleBar::Integrated);
+    assert_eq!(window.padding, [12.; 4]);
+    let generated = compile(&source).unwrap();
+    for token in [
+        "TitleBar::Integrated",
+        "SurfaceKindDefinition::Content",
+        "is_primary: true",
+    ] {
+        assert!(generated.contains(token), "{token}");
+    }
+    assert!(parse(&source.replace("Primary", "primary")).is_err());
+    assert!(parse(&source.replace("Surface='Content'", "Surface='Primary'")).is_err());
+    let mut invalid = window;
+    invalid.title = "a".repeat(4097);
+    assert!(validate_window_chrome(&invalid).is_err());
 }

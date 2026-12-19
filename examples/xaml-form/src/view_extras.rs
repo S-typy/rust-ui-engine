@@ -26,9 +26,8 @@ impl MountedView {
                 style.kind = LayoutKind::Overlay;
                 style.padding = edges(panel.padding);
                 let id = ui.transparent_panel(parent, style).map_err(err)?;
-                if panel.surface == x::SurfaceKindDefinition::Card {
-                    ui.set_surface(id, SurfaceKind::Card).map_err(err)?;
-                }
+                ui.set_surface(id, super::surface_kind(panel.surface))
+                    .map_err(err)?;
                 for child in &panel.children {
                     self.mount_element(
                         ui,
@@ -374,6 +373,9 @@ pub(super) fn apply_common_extras(
     let common = &element.common;
     if common.is_link {
         ui.set_button_chrome(id, ButtonChrome::Link).map_err(err)?;
+    } else if common.is_primary {
+        ui.set_button_chrome(id, ButtonChrome::Primary)
+            .map_err(err)?;
     }
     if let Some(delay) = common.repeat_delay_ms {
         ui.set_repeat_button(
@@ -427,10 +429,13 @@ pub(super) fn container_desired_width(
 }
 pub(super) fn validate_extra(ui: &mut Controls, element: &ElementDefinition) -> Result<(), String> {
     let common = &element.common;
-    if (common.is_link || common.repeat_delay_ms.is_some())
+    if common.is_link && common.is_primary {
+        return Err("A primary button cannot be a link".into());
+    }
+    if (common.is_link || common.is_primary || common.repeat_delay_ms.is_some())
         && !matches!(element.kind, ElementKind::Button(_))
     {
-        return Err("Link and repeat presentation require a plain Button".into());
+        return Err("Link, primary and repeat presentation require a plain Button".into());
     }
     if let Some(delay) = common.repeat_delay_ms
         && (!(1..=60000).contains(&delay) || !(16..=60000).contains(&common.repeat_interval_ms))

@@ -21,6 +21,7 @@ pub fn validate_item_template(root: &ElementDefinition) -> Result<(), String> {
             || c.automation_name.is_some()
             || c.repeat_delay_ms.is_some()
             || c.is_link
+            || c.is_primary
             || !c.is_enabled
             || c.visibility != Visibility::Visible
             || c.grid_row != 0
