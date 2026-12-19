@@ -280,7 +280,8 @@ RadioButton также имеет прозрачную строку и круг�
 
 `Icon.Symbol` и атрибут `Icon` на кнопках поддерживают `Check`, `Close`, `Add`, `Remove`, `ChevronDown`, `ChevronUp`, `ChevronLeft`,
 `ChevronRight`, `Search`, `Filter`, `Calendar`, `Clock`, `Calculator`, `MoreHorizontal`,
-`Save`, `Pin`, `FolderOpen`, `Copy`, `Edit`, `Eraser`, `Sun`, `Moon`, `Lock`, `Eye`,
+`Save`, `Pin`, `FolderOpen`, `Copy`, `OpenWindow`, `DockWindow`, `Unpin`,
+`Edit`, `Eraser`, `Sun`, `Moon`, `Lock`, `Eye`,
 `Backspace`, `GroupedList` и `FlatList`.
 Это собственные векторные символы в координатах
 16×16; пути файлов, SVG, шрифтовые имена и внешние ресурсы не загружаются. Разметка

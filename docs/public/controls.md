@@ -262,7 +262,8 @@ Ribbon выбирает эти
 `icon(parent, symbol, layout)` создаёт самостоятельный Icon. `IconSymbol` содержит
 `Check`, `Close`, `Add`, `Remove`, `ChevronDown`, `ChevronUp`, `ChevronLeft`,
 `ChevronRight`, `Search`, `Filter`, `Calendar`, `Clock`, `Calculator`, `MoreHorizontal`,
-`Save`, `Pin`, `FolderOpen`, `Copy`, `Edit`, `Eraser`, `Sun`, `Moon`, `Lock`, `Eye`,
+`Save`, `Pin`, `FolderOpen`, `Copy`, `OpenWindow`, `DockWindow`, `Unpin`,
+`Edit`, `Eraser`, `Sun`, `Moon`, `Lock`, `Eye`,
 `Backspace`, `GroupedList` и `FlatList`.
 Символы построены на сетке 16×16 без внешних изображений и шрифтов.
 Размер по умолчанию равен 16×16 DIP. В прямоугольной области значок занимает

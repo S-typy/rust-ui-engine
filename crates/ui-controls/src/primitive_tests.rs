@@ -41,6 +41,9 @@ const SYMBOLS: &[IconSymbol] = &[
     IconSymbol::Backspace,
     IconSymbol::GroupedList,
     IconSymbol::FlatList,
+    IconSymbol::OpenWindow,
+    IconSymbol::DockWindow,
+    IconSymbol::Unpin,
     IconSymbol::Save,
     IconSymbol::Pin,
     IconSymbol::FolderOpen,
@@ -1038,6 +1041,7 @@ fn layered_icons_fit_their_centered_viewport_at_every_size_and_density() {
                         | IconSymbol::Remove
                         | IconSymbol::Close
                         | IconSymbol::MoreHorizontal
+                        | IconSymbol::Unpin
                         | IconSymbol::ChevronUp
                         | IconSymbol::ChevronDown
                         | IconSymbol::ChevronLeft

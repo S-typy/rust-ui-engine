@@ -10,8 +10,8 @@
             </Ribbon.QuickAccessToolbar>
             <RibbonTab Id="Workspace" Header="Рабочее пространство" KeyTip="W">
                 <RibbonGroup Id="Panels" Header="Панели">
-                    <Button Command="DockFloat" Icon="Copy" KeyTip="F" ToolTip="Открыть активную панель в отдельном окне" />
-                    <Button Command="DockBack" Icon="Pin" KeyTip="D" ToolTip="Вернуть активную панель в главное окно" />
+                    <Button Command="DockFloat" Icon="OpenWindow" KeyTip="F" ToolTip="Открыть активную панель в отдельном окне" />
+                    <Button Command="DockBack" Icon="DockWindow" KeyTip="D" ToolTip="Вернуть активную панель в главное окно" />
                     <Button Command="DockRestore" Icon="FolderOpen" Size="Small" KeyTip="O" />
                     <Button Command="DockReset" Icon="Remove" Size="Small" KeyTip="R" />
                 </RibbonGroup>
@@ -73,11 +73,10 @@
                     <DockGroup>
                         <DockPane Id="Properties" Header="Свойства" MinWidth="180" MinHeight="150">
                             <StackPanel Padding="16" Spacing="12">
-                                <TextBlock Text="СВОЙСТВА" FontSize="12" FontWeight="SemiBold" TextTone="Secondary" />
-                                <TextBlock Text="Название" FontSize="13" />
+                                <TextBlock Text="Название документа" FontWeight="SemiBold" />
                                 <TextBox x:Name="DocumentName" Text="Документ без имени" />
                                 <Separator />
-                                <TextBlock Text="Содержимое панели живёт независимо от её расположения." FontSize="12" TextTone="Secondary" TextWrapping="Wrap" />
+                                <TextBlock Text="При переносе панели введённое название сохраняется." FontSize="12" TextTone="Secondary" TextWrapping="Wrap" />
                             </StackPanel>
                         </DockPane>
                     </DockGroup>

@@ -535,10 +535,10 @@ impl DesktopApplication for DockApplication {
                             "Плавающая панель · Rust UI"
                         },
                         if main { self.ribbon.clone() } else { None },
-                        if main {
+                        if main || self.definition.title_bar == xaml::TitleBar::Native {
                             self.definition.title_bar
                         } else {
-                            xaml::TitleBar::Native
+                            xaml::TitleBar::Integrated
                         },
                         if main { self.gap } else { 0.0 },
                     )?,
@@ -700,6 +700,8 @@ impl DockWindow {
         } else {
             None
         };
+        let mut chrome = FormChrome::new(title_bar);
+        chrome.mount_title(&mut ui, title)?;
         let root = ui.root();
         let dock = DockView::new(&mut ui, root, id).map_err(err)?;
         let mdi = DockMdiView::new(&mut ui, root, id).map_err(err)?;
@@ -720,7 +722,7 @@ impl DockWindow {
             title: title.into(),
             ui,
             ribbon,
-            chrome: FormChrome::new(title_bar),
+            chrome,
             dock,
             mdi,
             mdi_geometry: None,
@@ -826,9 +828,21 @@ impl DesktopApp for DockWindow {
                 .commands_mut()
                 .set_enabled(&command.into(), state.layout_file.is_some());
         }
-        let footer_height = 26.0_f32.min(viewport.height);
+        self.chrome.layout(&mut self.ui, viewport)?;
+        let footer_height = if self.id == DockWindowId::MAIN {
+            26.0_f32.min(viewport.height)
+        } else {
+            0.
+        };
         self.ui
-            .set_label(self.layout_status, &state.layout_status)
+            .set_label(
+                self.layout_status,
+                if self.id == DockWindowId::MAIN {
+                    state.layout_status.as_str()
+                } else {
+                    ""
+                },
+            )
             .map_err(err)?;
         self.ui
             .runtime
@@ -843,11 +857,11 @@ impl DesktopApp for DockWindow {
             })
             .map_err(err)?;
         self.ui.update(viewport).map_err(err)?;
-        let mut top = 0.0;
+        let mut top = self.chrome.title_height();
         if let Some(mounted) = &mut self.ribbon {
             self.chrome
                 .configure(&mut mounted.ribbon, &self.title, viewport)?;
-            top = mounted
+            let ribbon_height = mounted
                 .ribbon
                 .preflight(&mut self.ui, viewport.width)
                 .map_err(err)?;
@@ -857,18 +871,20 @@ impl DesktopApp for DockWindow {
                     node: mounted.wrapper,
                     style: LayoutStyle {
                         kind: LayoutKind::Stack(Axis::Vertical),
-                        height: Length::Px(top),
+                        offset: Point::new(0., top),
+                        height: Length::Px(ribbon_height),
                         ..Default::default()
                     },
                 })
                 .map_err(err)?;
             self.ui.update(viewport).map_err(err)?;
             mounted.update(&mut self.ui)?;
+            top += ribbon_height;
         }
         let content_top = if self.ribbon.is_some() {
             top + self.gap
         } else {
-            8.0
+            top + if top > 0. { 0. } else { 8. }
         };
         let bounds = Rect::new(
             8.0_f32.min(viewport.width),
@@ -907,6 +923,15 @@ impl DesktopApp for DockWindow {
             result
         } else {
             self.mdi_geometry = None;
+            let current = if self.native_focused
+                && self.id != DockWindowId::MAIN
+                && let Some(DockNode::Tabs { active, .. }) = state.layout.root(self.id)
+            {
+                active
+            } else {
+                &state.active
+            };
+            self.dock.set_current_pane(Some(current));
             self.dock
                 .update(&mut self.ui, &state.layout, bounds)
                 .map_err(err)?
@@ -949,6 +974,27 @@ impl DesktopApp for DockWindow {
                 self.scene.append(self.dock.auto_hide_background_scene());
             }
             let form = state.panes.get_mut(pane).ok_or("Missing pane document")?;
+            // A docked pane shares the group's surface. Do not cover its
+            // border or the flyout shadow with a second opaque window canvas.
+            let root = form.ui.root();
+            let theme = form.ui.theme();
+            let background =
+                (mdi_mode || !self.dock.paints_pane_surface()).then(|| theme.tokens().canvas);
+            let mut paint = form
+                .ui
+                .runtime
+                .tree()
+                .node(root)
+                .ok_or("Missing pane root")?
+                .props
+                .paint;
+            if paint.background != background {
+                paint.background = background;
+                form.ui
+                    .runtime
+                    .apply(Mutation::SetPaint { node: root, paint })
+                    .map_err(err)?;
+            }
             form.update(Size::new(bounds.width, bounds.height), scale)?;
             if let Some(mdi) = &self.mdi_geometry {
                 for clip in mdi.visible_content(pane) {
@@ -1052,7 +1098,19 @@ impl DesktopApp for DockWindow {
         self.title.clone()
     }
     fn title_bar(&self) -> Option<platform::TitleBar> {
-        self.chrome.title_bar(&self.ui, self.ribbon.as_ref())
+        let mut bar = self.chrome.title_bar(&self.ui, self.ribbon.as_ref())?;
+        if self.geometry.as_ref().is_some_and(|g| {
+            g.visible_panes().any(|(id, _)| {
+                self.state
+                    .borrow()
+                    .panes
+                    .get(id)
+                    .is_some_and(|form| form.ui.popup_open())
+            })
+        }) {
+            bar.drag_regions.clear();
+        }
+        Some(bar)
     }
     fn window_chrome_changed(&mut self, chrome: platform::WindowChrome) {
         self.chrome

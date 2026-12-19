@@ -20,6 +20,8 @@ use std::{
 };
 
 mod appearance;
+mod dock_chrome;
+pub(crate) use dock_chrome::DockPart;
 mod pivot;
 pub use pivot::{PivotAxis, PivotDrillEvent, PivotParts, PivotView};
 mod spellcheck;
@@ -621,6 +623,7 @@ struct Control {
     ribbon_surface: Option<f32>,
     ribbon_command: bool,
     window_title: Option<TextAlign>,
+    dock_part: Option<DockPart>,
     ribbon_caption: bool,
     surface: Option<SurfaceKind>,
     popup_surface: bool,
@@ -1635,6 +1638,7 @@ impl Controls {
                 ribbon_surface: None,
                 ribbon_command: false,
                 window_title: None,
+                dock_part: None,
                 ribbon_caption: false,
                 surface: None,
                 popup_surface: false,
@@ -3659,6 +3663,7 @@ impl Controls {
             }
             if (self.theme.uses_fluent_shades()
                 && (self.paint_navigation_part(id, bounds, clip)?
+                    || self.paint_dock_part(id, bounds, clip)?
                     || self.paint_splitter(id, bounds, clip)))
                 || self.paint_tabbed_group(id, bounds, clip, nested)?
             {

@@ -179,7 +179,12 @@ impl DockMdiView {
                 ui.set_button_chrome(title, ButtonChrome::Tab)?;
                 let close = icon(ui, parent, IconSymbol::Close, "Закрыть документ")?;
                 let maximize = icon(ui, parent, IconSymbol::Add, "Развернуть документ")?;
-                let float = icon(ui, parent, IconSymbol::Copy, "Документ в отдельном окне")?;
+                let float = icon(
+                    ui,
+                    parent,
+                    IconSymbol::OpenWindow,
+                    "Документ в отдельном окне",
+                )?;
                 self.chrome.insert(
                     frame.pane.clone(),
                     Chrome {

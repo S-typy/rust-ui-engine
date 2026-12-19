@@ -32,7 +32,14 @@ fn native_window_lifecycle_keeps_retiring_view_until_host_acknowledges_close() {
     let floating = specs.iter().find(|s| s.key != WindowKey::MAIN).unwrap();
     assert_eq!(floating.owner, Some(WindowKey::MAIN));
     assert!(!floating.activate);
-    assert!(app.window(floating.key).unwrap().title_bar().is_none());
+    assert!(
+        app.window(floating.key)
+            .unwrap()
+            .title_bar()
+            .unwrap()
+            .drag_regions
+            .is_empty()
+    );
     assert!(!app.window(floating.key).unwrap().scene().texts.is_empty());
     app.close_requested(floating.key).unwrap();
     app.close_requested(floating.key).unwrap();
@@ -286,5 +293,295 @@ fn restore_all_sixty_four_panes_does_not_exceed_tree_depth() {
             state.panes[&pane(&format!("Pane{index}"))].text(),
             format!("Value{index}")
         );
+    }
+}
+
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_dock_visual_states() {
+    use platform::{CaptionButton, CaptionPaint, WindowChrome, paint_caption};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+        .map(|dir| std::path::PathBuf::from(dir).join("dock"));
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (mode, variant) in [(xaml::Theme::Light, "light"), (xaml::Theme::Dark, "dark")] {
+        for state in [
+            "layout", "tabs", "insert", "edge", "resize", "peek", "float",
+        ] {
+            let floating = state == "float";
+            let (width, height) = match state {
+                "layout" => (1200., 800.),
+                "float" => (480., 320.),
+                _ => (968., 520.),
+            };
+            let mut def = crate::generated_docking::window_definition();
+            def.theme = mode;
+            let mut app = DockApplication::new(
+                def,
+                RunOptions::default(),
+                false,
+                floating.then_some("Properties"),
+            )
+            .unwrap();
+            if state != "layout" {
+                app.ribbon = None;
+            }
+            {
+                let mut ws = app.state.borrow_mut();
+                for form in ws.panes.values_mut() {
+                    form.ui.set_visual_transitions(false);
+                }
+                if state == "peek" {
+                    ws.request(
+                        DockWindowId::MAIN,
+                        DockRequest::SetAutoHide {
+                            pane: pane("Properties"),
+                            settings: Some(DockAutoHideSettings {
+                                edge: DockEdge::Right,
+                                extent: 272.,
+                            }),
+                        },
+                    )
+                    .unwrap();
+                    ws.request(
+                        DockWindowId::MAIN,
+                        DockRequest::Activate(pane("Properties")),
+                    )
+                    .unwrap();
+                } else if state == "tabs" {
+                    ws.request(DockWindowId::MAIN, DockRequest::Activate(pane("Notes")))
+                        .unwrap();
+                }
+            }
+            let key = app.windows().unwrap().last().unwrap().key;
+            let win = app.windows.get_mut(&key).unwrap();
+            win.ui.set_visual_transitions(false);
+            let custom = win.title_bar().is_some() && (state == "layout" || floating);
+            let chrome = WindowChrome {
+                custom_title_bar: custom,
+                caption_buttons: custom.then(|| Rect::new(width - 138., 0., 138., 32.)),
+                resize_border_top: if custom { 8. } else { 0. },
+                maximized: false,
+                focused: true,
+            };
+            win.window_chrome_changed(chrome);
+            win.event(PlatformEvent::Input(InputEvent::WindowFocused(true)))
+                .unwrap();
+            let size = Size::new(width, height);
+            win.update(size, 1.).unwrap();
+            let center = |b: Rect| Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5);
+            if matches!(state, "tabs" | "resize") {
+                let pos = if state == "tabs" {
+                    center(
+                        win.ui
+                            .runtime
+                            .bounds(win.dock.tab_widget(&pane("Document")).unwrap())
+                            .unwrap(),
+                    )
+                } else {
+                    center(win.geometry.as_ref().unwrap().splitters[0].bounds)
+                };
+                win.event(PlatformEvent::Input(InputEvent::PointerMoved {
+                    position: pos,
+                }))
+                .unwrap();
+            }
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                win.update(size, scale).unwrap();
+                let mut scene = win.scene().clone();
+                if matches!(state, "insert" | "edge") {
+                    let group = win
+                        .geometry
+                        .as_ref()
+                        .unwrap()
+                        .groups
+                        .iter()
+                        .find(|g| g.panes.contains(&pane("Notes")))
+                        .unwrap();
+                    let pos = if state == "insert" {
+                        let tab = win
+                            .ui
+                            .runtime
+                            .bounds(win.dock.tab_widget(&pane("Notes")).unwrap())
+                            .unwrap();
+                        Point::new(tab.x + 2., tab.y + 12.)
+                    } else {
+                        Point::new(
+                            group.bounds.x + group.bounds.width - 12.,
+                            center(group.bounds).y,
+                        )
+                    };
+                    let preview = win.dock.drop_targets().unwrap().target_at(pos).unwrap();
+                    win.dock.set_external_preview(Some(preview)).unwrap();
+                    scene.append(win.dock.overlay_scene());
+                }
+                if let Some(bounds) = chrome.caption_buttons {
+                    for (i, button) in [
+                        CaptionButton::Minimize,
+                        CaptionButton::Maximize,
+                        CaptionButton::Close,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        paint_caption(
+                            &mut scene,
+                            Rect::new(bounds.x + i as f32 * 46., 0., 46., 32.),
+                            bounds,
+                            button,
+                            CaptionPaint {
+                                dark: win.ui.theme().is_dark(),
+                                focused: true,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+                let bitmap = gpu
+                    .render(
+                        &scene,
+                        [
+                            (width * scale).round() as u32,
+                            (height * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                let sample = |x: f32, y: f32| -> [u8; 3] {
+                    let offset =
+                        (((y * scale) as u32 * bitmap.width() + (x * scale) as u32) * 4) as usize;
+                    bitmap.pixels()[offset..offset + 3].try_into().unwrap()
+                };
+                let matches = |rgb: [u8; 3], c: rust_desktop_ui_core::Color| {
+                    rgb.iter()
+                        .zip([c.r, c.g, c.b])
+                        .all(|(byte, v)| byte.abs_diff((v * 255.).round() as u8) <= 2)
+                };
+                let theme = win.ui.theme();
+                let card = theme.chrome().card_surface;
+                let focus = theme.tokens().focus;
+                let geo = win.geometry.as_ref().unwrap();
+                // Sample below the header so an opaque nested document cannot hide the frame.
+                let first = geo.groups[0].content;
+                assert!(
+                    matches(sample(first.x + 6., first.y + 8.), card),
+                    "{state} {variant} {scale}"
+                );
+                assert!(!matches(sample(first.x, first.y + 8.), card));
+                match state {
+                    "insert" | "tabs" => {
+                        let tab = win
+                            .ui
+                            .runtime
+                            .bounds(win.dock.tab_widget(&pane("Notes")).unwrap())
+                            .unwrap();
+                        let (x, y) = if state == "insert" {
+                            (tab.x, center(tab).y)
+                        } else {
+                            (center(tab).x, tab.y + tab.height - 1.5)
+                        };
+                        assert!(matches(sample(x, y), focus), "{state} {variant} {scale}");
+                    }
+                    "edge" => {
+                        let p = win.dock.drop_preview().unwrap();
+                        assert!(matches!(
+                            p.placement,
+                            DockPlacement::Split {
+                                edge: DockEdge::Right,
+                                ..
+                            }
+                        ));
+                        assert!(!matches(
+                            sample(p.bounds.x + p.bounds.width - 8., p.bounds.y + 44.),
+                            card
+                        ));
+                    }
+                    "peek" => {
+                        let p = geo.auto_hide_panel.as_ref().unwrap();
+                        assert!(matches(sample(p.content.x + 6., p.content.y + 8.), card));
+                        assert!(!matches(sample(p.bounds.x, p.content.y + 8.), card));
+                    }
+                    "resize" => {
+                        let pt = center(geo.splitters[0].bounds);
+                        assert!(matches(sample(pt.x, pt.y), focus));
+                    }
+                    "float" => {
+                        let bar = win.title_bar().unwrap();
+                        assert_eq!(bar.height, geo.bounds.y);
+                        let title = scene
+                            .texts
+                            .iter()
+                            .find(|r| r.bounds.y < bar.height && !r.text.is_empty())
+                            .unwrap();
+                        assert!(
+                            title.bounds.x + title.bounds.width
+                                <= chrome.caption_buttons.unwrap().x
+                        );
+                    }
+                    "layout" => {
+                        let tab = win
+                            .ui
+                            .runtime
+                            .bounds(win.dock.tab_widget(&pane("Document")).unwrap())
+                            .unwrap();
+                        assert!(matches(
+                            sample(center(tab).x, tab.y + tab.height - 1.5),
+                            focus
+                        ));
+                    }
+                    _ => unreachable!(),
+                }
+                if let Some(dir) = &output {
+                    std::fs::write(
+                        dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn floating_title_excludes_system_controls_and_preserves_pane_on_native_fallback() {
+    let mut app = application(Some("Properties"));
+    let key = frame(&mut app, 1200.)[1].key;
+    let win = app.windows.get_mut(&key).unwrap();
+    let props = pane("Properties");
+    let editor = win.state.borrow().panes[&props].editor();
+    let size = Size::new(480., 320.);
+    win.window_chrome_changed(platform::WindowChrome {
+        custom_title_bar: true,
+        caption_buttons: Some(Rect::new(342., 0., 138., 32.)),
+        resize_border_top: 8.,
+        focused: true,
+        ..Default::default()
+    });
+    win.update(size, 1.25).unwrap();
+    let bar = win.title_bar().unwrap();
+    assert_eq!(bar.height, 40.);
+    assert_eq!(bar.drag_regions, vec![Rect::new(0., 8., 334., 32.)]);
+    let g = win.geometry.as_ref().unwrap();
+    assert_eq!(g.bounds.y, 40.);
+    assert_eq!(g.bounds.y + g.bounds.height, 312.);
+    assert!(g.groups[0].tab_strip.y >= bar.height);
+    win.window_chrome_changed(platform::WindowChrome::default());
+    win.update(size, 2.).unwrap();
+    assert!(win.title_bar().unwrap().drag_regions.is_empty());
+    assert_eq!(win.geometry.as_ref().unwrap().bounds.y, 8.);
+    assert_eq!(win.state.borrow().panes[&props].editor(), editor);
+
+    let mut native = application(Some("Properties"));
+    native.definition.title_bar = xaml::TitleBar::Native;
+    let specs = frame(&mut native, 1200.);
+    assert_eq!(specs.len(), 2);
+    for spec in specs {
+        assert!(native.windows[&spec.key].title_bar().is_none());
     }
 }

@@ -59,21 +59,7 @@ impl FormChrome {
         if !integrated {
             return Ok(root);
         }
-        let id = ui
-            .window_title(
-                root,
-                title,
-                TextAlign::Start,
-                LayoutStyle {
-                    width: Length::Percent(1.),
-                    height: Length::Px(0.),
-                    flex_shrink: 0.,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        self.title = Some(id);
-        self.layout(ui, Size::new(0., 0.))?;
+        self.mount_title(ui, title)?;
         let node = ui
             .transparent_panel(
                 root,
@@ -90,6 +76,38 @@ impl FormChrome {
             .apply(Mutation::SetProps { node, props })
             .map_err(|e| e.to_string())?;
         Ok(node)
+    }
+
+    // Overlay hosts arrange their own content below the same title row.
+    pub(crate) fn mount_title(&mut self, ui: &mut Controls, title: &str) -> Result<(), String> {
+        if self.mode != TitleMode::Integrated {
+            return Ok(());
+        }
+        let root = ui.root();
+        let id = ui
+            .window_title(
+                root,
+                title,
+                TextAlign::Start,
+                LayoutStyle {
+                    width: Length::Percent(1.),
+                    height: Length::Px(0.),
+                    flex_shrink: 0.,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        self.title = Some(id);
+        self.layout(ui, Size::new(0., 0.))?;
+        Ok(())
+    }
+
+    pub(crate) fn title_height(&self) -> f32 {
+        if self.title.is_some() && self.native.custom_title_bar {
+            self.height()
+        } else {
+            0.
+        }
     }
 
     fn trailing_inset(&self, width: f32) -> f32 {

@@ -1030,3 +1030,122 @@ fn revealed_panel_content_and_header_occlude_pinned_splitter_input() {
     assert!(!view.is_interacting());
     assert!(ui.runtime.captured().is_none());
 }
+
+#[test]
+fn workspace_accent_moves_between_tab_and_caption_without_reselecting() {
+    let (mut ui, layout, mut view) = fixture();
+    let before = layout.snapshot();
+    let doc = pane("Document");
+    let props = pane("Properties");
+    let id = view.tab_widget(&props).unwrap();
+    let focus = ui.theme().tokens().focus;
+    let check = |ui: &Controls, view: &DockView, active: Option<&DockPaneId>| {
+        for p in [&doc, &props] {
+            let b = view.tab_bounds[p];
+            let has_accent = ui.base_scene().rounded_rectangles.iter().any(|r| {
+                r.color == focus
+                    && r.stroke_width.is_none()
+                    && b.contains(center(r.bounds).x, center(r.bounds).y)
+                    && if p == &props {
+                        r.bounds.width == 3. && r.bounds.height == 16.
+                    } else {
+                        r.bounds.height == 3.
+                    }
+            });
+            assert_eq!(has_accent, active == Some(p), "{p:?}");
+            let widget = view.tab_widget(p).unwrap();
+            assert!(ui.semantics().iter().any(|n| n.id == widget && n.selected));
+        }
+    };
+    assert!(view.paints_pane_surface());
+    for current in [&doc, &props] {
+        view.set_current_pane(Some(current));
+        refresh(&mut ui, &layout, &mut view);
+        check(&ui, &view, Some(current));
+    }
+    ui.dispatch(InputEvent::WindowFocused(false)).unwrap();
+    refresh(&mut ui, &layout, &mut view);
+    check(&ui, &view, None);
+    ui.set_theme(Theme::HighContrastDark).unwrap();
+    refresh(&mut ui, &layout, &mut view);
+    assert!(!view.paints_pane_surface());
+    assert_eq!(view.tab_widget(&props), Some(id));
+    assert_eq!(layout.snapshot(), before);
+}
+
+#[test]
+fn insertion_marker_follows_visible_slots_including_overflow() {
+    let (mut ui, mut layout, mut view) = fixture();
+    let doc = pane("Document");
+    let search = pane("Search");
+    for narrow in [false, true] {
+        if narrow {
+            layout.resize(DockSplitId(1), 0.2).unwrap();
+            refresh(&mut ui, &layout, &mut view);
+        }
+        let before = layout.snapshot();
+        let first = view.tab_bounds[&doc];
+        let last = view.tab_bounds.get(&search).copied();
+        assert_eq!(last.is_none(), narrow);
+        let mut points = vec![
+            (first.x + 2., first.x, 0),
+            (first.x + first.width - 2., first.x + first.width, 1),
+        ];
+        if let Some(last) = last {
+            points.push((last.x + 2., last.x, 1));
+            points.push((last.x + last.width - 2., last.x + last.width, 2));
+        }
+        for (x, expected, index) in points {
+            let preview = view.drop_target_at(Point::new(x, center(first).y)).unwrap();
+            assert_eq!(
+                preview.placement,
+                DockPlacement::Tab {
+                    group: DockGroupId(1),
+                    index
+                }
+            );
+            view.set_external_preview(Some(preview)).unwrap();
+            assert!(
+                view.overlay_scene()
+                    .rounded_rectangles
+                    .iter()
+                    .any(|r| r.bounds.width == 3.
+                        && (center(r.bounds).x - expected).abs() < 0.01
+                        && r.color == ui.theme().tokens().focus)
+            );
+        }
+        view.set_external_preview(None).unwrap();
+        assert!(view.overlay_scene().rounded_rectangles.is_empty());
+        assert_eq!(layout.snapshot(), before);
+    }
+}
+
+#[test]
+fn dock_divider_grip_responds_to_hover_and_capture_inside_the_same_slot() {
+    let (mut ui, layout, mut view) = fixture();
+    let b = view.geometry().unwrap().splitters[0].bounds;
+    let position = center(b);
+    let check = |ui: &Controls, width: f32, ink: Color| {
+        assert!(
+            ui.base_scene().rounded_rectangles.iter().any(|r| {
+                r.color == ink
+                    && r.bounds.width == width
+                    && center(r.bounds) == position
+                    && r.bounds.intersection(b) == Some(r.bounds)
+            }),
+            "expected grip width {width}"
+        );
+    };
+    check(&ui, 3., ui.theme().tokens().muted);
+    ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+    refresh(&mut ui, &layout, &mut view);
+    check(&ui, 4., ui.theme().tokens().focus);
+    view.handle_input(&mut ui, &down(position), &layout)
+        .unwrap();
+    refresh(&mut ui, &layout, &mut view);
+    check(&ui, 5., ui.theme().tokens().focus);
+    view.handle_input(&mut ui, &key(Key::Escape), &layout)
+        .unwrap();
+    assert!(ui.runtime.captured().is_none());
+    assert_eq!(view.geometry().unwrap().splitters[0].bounds, b);
+}

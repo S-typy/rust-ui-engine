@@ -1,10 +1,12 @@
 //! Retained docking chrome and pointer/keyboard interaction.
 
 use super::model::*;
+use crate::controls::DockPart;
 use crate::{
     ButtonChrome, ButtonContentLayout, ButtonIcon, ButtonStyle, ControlError, Controls, IconSymbol,
     Role, TextStyle,
 };
+use rust_desktop_ui_core::RuleEdge;
 use rust_desktop_ui_core::{
     Axis, Color, Edges, InputEvent, Key, LayoutKind, LayoutStyle, Length, Modifiers, Mutation,
     Point, PointerButton, Rect, Scene, WidgetId,
@@ -149,6 +151,8 @@ pub struct DockView {
     preview: Option<DockDropPreview>,
     overlay: Scene,
     preview_accent: Color,
+    fluent: bool,
+    current_pane: Option<DockPaneId>,
     pending_tab_focus: Option<DockPaneId>,
     rails: HashMap<DockEdge, RailChrome>,
     auto_hide_chrome: Option<AutoHideChrome>,
@@ -188,6 +192,8 @@ impl DockView {
             preview: None,
             overlay: Scene::default(),
             preview_accent: ui.theme().tokens().focus,
+            fluent: ui.theme().uses_fluent_shades(),
+            current_pane: None,
             pending_tab_focus: None,
             rails: HashMap::new(),
             auto_hide_chrome: None,
@@ -297,6 +303,20 @@ impl DockView {
         self.splitters.get(&split).copied()
     }
 
+    /// True when the current theme paints a continuous surface behind each
+    /// pane. Composite a transparent document canvas to keep its frame visible.
+    pub fn paints_pane_surface(&self) -> bool {
+        self.fluent
+    }
+
+    /// Identify the pane with workspace focus. This only changes emphasis on the
+    /// next update. Selection, keyboard focus and the layout stay with the host.
+    pub fn set_current_pane(&mut self, pane: Option<&DockPaneId>) {
+        if self.current_pane.as_ref() != pane {
+            self.current_pane = pane.cloned();
+        }
+    }
+
     /// Bounds and returned geometry are absolute window-local logical pixels.
     /// The caller performs its normal Controls::update after this method.
     pub fn update(
@@ -307,6 +327,7 @@ impl DockView {
     ) -> Result<DockGeometry, ControlError> {
         let geometry = layout.arrange(self.window, bounds).map_err(model_error)?;
         set_bounds(ui, self.root, bounds, Point::ZERO)?;
+        self.fluent = ui.theme().uses_fluent_shades();
         self.actions.clear();
         self.tab_bounds.clear();
         for group in &geometry.groups {
@@ -321,16 +342,21 @@ impl DockView {
                 ui.set_role(header, Role::TabList);
                 ui.set_automation_name(header, "Вкладки панелей")?;
                 let close = icon_button(ui, header, IconSymbol::Close, "Закрыть панель")?;
-                let float = icon_button(ui, header, IconSymbol::Copy, "Отделить панель в окно")?;
+                let float =
+                    icon_button(ui, header, IconSymbol::OpenWindow, "Отделить панель в окно")?;
                 let redock = icon_button(
                     ui,
                     header,
-                    IconSymbol::Pin,
+                    IconSymbol::DockWindow,
                     "Вернуть окно в рабочую область",
                 )?;
                 let next = icon_button(ui, header, IconSymbol::ChevronDown, "Следующая вкладка")?;
-                let pin =
-                    icon_button(ui, header, IconSymbol::Pin, "Скрывать панель автоматически")?;
+                let pin = icon_button(
+                    ui,
+                    header,
+                    IconSymbol::Unpin,
+                    "Скрывать панель автоматически",
+                )?;
                 self.groups.insert(
                     group.id,
                     GroupChrome {
@@ -441,6 +467,7 @@ impl DockView {
                 self.splitters.insert(split.id, widget);
                 widget
             };
+            ui.set_dock_part(widget, DockPart::Divider(split.axis));
             set_bounds(ui, widget, split.bounds, Point::new(bounds.x, bounds.y))?;
             set_visible(
                 ui,
@@ -454,32 +481,45 @@ impl DockView {
             scene.fill(rail.bounds, chrome.ribbon_surface);
         }
         for group in &geometry.groups {
-            scene.rounded_fill(group.bounds, bounds, 5.0, chrome.card_surface);
-            scene.rounded_stroke(group.bounds, bounds, 5.0, 1.0, chrome.surface_border);
-            scene.fill(group.tab_strip, chrome.ribbon_surface);
-            let y = group.tab_strip.y + group.tab_strip.height - 1.0;
-            scene.fill(
-                Rect::new(group.bounds.x, y, group.bounds.width, 1.0),
-                chrome.divider,
-            );
+            if self.fluent {
+                paint_group_surface(
+                    &mut scene,
+                    ui.theme(),
+                    group.bounds,
+                    group.tab_strip,
+                    bounds,
+                    false,
+                );
+            } else {
+                scene.rounded_fill(group.bounds, bounds, 5.0, chrome.card_surface);
+                scene.rounded_stroke(group.bounds, bounds, 5.0, 1.0, chrome.surface_border);
+                scene.fill(group.tab_strip, chrome.ribbon_surface);
+                let y = group.tab_strip.y + group.tab_strip.height - 1.0;
+                scene.fill(
+                    Rect::new(group.bounds.x, y, group.bounds.width, 1.0),
+                    chrome.divider,
+                );
+            }
         }
-        for split in &geometry.splitters {
-            let b = split.bounds;
-            let mark = match split.axis {
-                Axis::Horizontal => Rect::new(
-                    b.x + (b.width - 1.0).max(0.0) / 2.0,
-                    b.y + b.height * 0.4,
-                    1.0_f32.min(b.width),
-                    b.height * 0.2,
-                ),
-                Axis::Vertical => Rect::new(
-                    b.x + b.width * 0.4,
-                    b.y + (b.height - 1.0).max(0.0) / 2.0,
-                    b.width * 0.2,
-                    1.0_f32.min(b.height),
-                ),
-            };
-            scene.fill(mark, chrome.divider);
+        if !self.fluent {
+            for split in &geometry.splitters {
+                let b = split.bounds;
+                let mark = match split.axis {
+                    Axis::Horizontal => Rect::new(
+                        b.x + (b.width - 1.0).max(0.0) / 2.0,
+                        b.y + b.height * 0.4,
+                        1.0_f32.min(b.width),
+                        b.height * 0.2,
+                    ),
+                    Axis::Vertical => Rect::new(
+                        b.x + b.width * 0.4,
+                        b.y + (b.height - 1.0).max(0.0) / 2.0,
+                        b.width * 0.2,
+                        1.0_f32.min(b.height),
+                    ),
+                };
+                scene.fill(mark, chrome.divider);
+            }
         }
         ui.set_custom_scene(self.root, scene)?;
         self.geometry = Some(geometry.clone());
@@ -517,17 +557,33 @@ impl DockView {
         let h = group.tab_strip.height;
         let pane = layout.pane(&group.active).expect("validated active pane");
         let close = pane.closable && w >= 72.0;
-        let float = w >= 112.0;
-        let redock = self.window != DockWindowId::MAIN && w >= 164.0;
+        let standalone = self.window != DockWindowId::MAIN
+            && matches!(layout.root(self.window), Some(DockNode::Tabs { panes, .. }) if panes.len() == 1);
+        let float = !standalone && w >= 112.0;
+        let redock =
+            self.window != DockWindowId::MAIN && w >= if standalone { 112.0 } else { 164.0 };
         let pin = w >= 144.0;
         let base = usize::from(close) + usize::from(float) + usize::from(redock) + usize::from(pin);
+        let single = self.fluent && group.panes.len() == 1;
+        let current = self
+            .current_pane
+            .as_ref()
+            .map_or(!single, |id| id == &group.active);
         let desired: Vec<_> = group
             .panes
             .iter()
             .map(|id| {
                 let pane = layout.pane(id).expect("validated pane");
-                measure_title(ui, &pane.title, id == &group.active)
-                    .map(|width| (width + 24.0).clamp(84.0, 180.0))
+                measure_title(
+                    ui,
+                    if pane.title.is_empty() {
+                        id.as_str()
+                    } else {
+                        &pane.title
+                    },
+                    self.fluent || id == &group.active,
+                )
+                .map(|width| (width + 24.0).clamp(84.0, 180.0))
             })
             .collect::<Result<_, _>>()?;
         let overflow = desired.iter().sum::<f32>() > (w - 6.0 - base as f32 * 26.0).max(0.0);
@@ -601,7 +657,7 @@ impl DockView {
         let mut x = 3.0;
         for (index, desired_width) in desired.iter().enumerate().take(end).skip(start) {
             let pane = &group.panes[index];
-            let width = if overflow {
+            let width = if single || overflow {
                 available / count as f32
             } else {
                 *desired_width
@@ -618,6 +674,14 @@ impl DockView {
                     }
                 })
                 .unwrap_or("");
+            ui.set_dock_part(
+                widget,
+                if single {
+                    DockPart::Caption { current }
+                } else {
+                    DockPart::Tab { current }
+                },
+            );
             let label = fit_title(ui, title, (width - 16.0).max(0.0), pane == &group.active)?;
             ui.set_label(widget, label)?;
             ui.set_checked(widget, pane == &group.active)?;
@@ -959,17 +1023,94 @@ impl DockView {
 
     fn paint_preview(&mut self, accent: Color) {
         self.overlay.clear();
-        if let Some(preview) = self.preview {
+        let Some(preview) = self.preview else { return };
+        let b = preview.bounds;
+        let tab = matches!(preview.placement, DockPlacement::Tab { .. });
+        let alpha = if !self.fluent {
+            0.20
+        } else if tab {
+            0.055
+        } else {
+            0.12
+        };
+        self.overlay
+            .rounded_fill(b, b, 5., Color { a: alpha, ..accent });
+        self.overlay
+            .rounded_stroke(b, b, 5., if self.fluent && tab { 1. } else { 2. }, accent);
+        if !self.fluent {
+            return;
+        }
+        if let DockPlacement::Tab { group, index } = preview.placement
+            && let Some(g) = self
+                .geometry
+                .as_ref()
+                .and_then(|geo| geo.groups.iter().find(|g| g.id == group))
+        {
+            let strip = g.tab_strip;
+            if strip.width < 3. || strip.height < 6. {
+                return;
+            }
+            let mut x = strip.x + 3.;
+            for (id, slot) in g.panes.iter().zip(&g.insertion_slots) {
+                if let Some(rect) = self.tab_bounds.get(id) {
+                    if *slot >= index {
+                        x = rect.x;
+                        break;
+                    }
+                    x = rect.x + rect.width;
+                }
+            }
+            let x = x.clamp(strip.x + 1.5, strip.x + strip.width - 1.5);
             self.overlay.rounded_fill(
-                preview.bounds,
-                preview.bounds,
-                5.0,
-                Color { a: 0.20, ..accent },
+                Rect::new(x - 1.5, strip.y + 1., 3., strip.height - 2.),
+                strip,
+                1.5,
+                accent,
             );
-            self.overlay
-                .rounded_stroke(preview.bounds, preview.bounds, 5.0, 2.0, accent);
+            for y in [strip.y + 1., strip.y + strip.height - 4.] {
+                self.overlay
+                    .rounded_fill(Rect::new(x - 5., y, 10., 3.), strip, 1.5, accent);
+            }
         }
     }
+}
+
+/// Frame the pane once, including its body. The host composites its retained
+/// content over this surface, with a transparent canvas.
+fn paint_group_surface(
+    scene: &mut Scene,
+    theme: crate::Theme,
+    b: Rect,
+    header: Rect,
+    clip: Rect,
+    flyout: bool,
+) {
+    if b.width <= 0. || b.height <= 0. {
+        return;
+    }
+    let chrome = theme.chrome();
+    let radius = 6f32.min(b.width * 0.5).min(b.height * 0.5);
+    let shadow = if flyout {
+        theme.elevation(crate::theme::Elevation::Flyout)
+    } else {
+        None
+    };
+    scene.rounded_surface(b, clip, radius, chrome.card_surface, shadow);
+    if header.height > 0. {
+        scene.rounded_fill(header, b, radius, chrome.ribbon_surface);
+        let h = radius.min(header.height);
+        scene.fill(
+            Rect::new(header.x, header.y + header.height - h, header.width, h),
+            chrome.ribbon_surface,
+        );
+        let h = 1f32.min(header.height);
+        scene.fill_rect(
+            Rect::new(header.x, header.y + header.height - h, header.width, h),
+            chrome.divider,
+            Some(RuleEdge::Bottom),
+        );
+    }
+    scene.rounded_stroke(b, clip, radius, 1., chrome.surface_border);
 }
 
 fn drop_target(
@@ -1011,7 +1152,16 @@ fn drop_target(
                     .filter(|rect| position.x < rect.x + rect.width / 2.0)
                     .map(|_| group.insertion_slots[index])
             })
-            .unwrap_or_else(|| *group.insertion_slots.last().expect("end slot"));
+            .unwrap_or_else(|| {
+                // In overflow, the gap after the last visible tab precedes
+                // the next hidden tab. Keep the model's auto-hide slots.
+                let after = group
+                    .panes
+                    .iter()
+                    .rposition(|id| tab_bounds.contains_key(id))
+                    .map_or(group.panes.len(), |i| i + 1);
+                group.insertion_slots[after]
+            });
         return Some(DockDropPreview {
             placement: DockPlacement::Tab {
                 group: group.id,

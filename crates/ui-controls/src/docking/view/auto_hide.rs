@@ -145,6 +145,7 @@ impl DockView {
                     let document = TextDocument::new(title);
                     title[..document.grapheme_boundary(1).unwrap_or(title.len())].to_owned()
                 };
+                ui.set_dock_part(widget, DockPart::Rail);
                 ui.set_label(widget, label)?;
                 ui.set_checked(widget, selected)?;
                 set_bounds(ui, widget, bounds, Point::ZERO)?;
@@ -195,7 +196,9 @@ impl DockView {
             )?;
             let pin = icon_button(ui, root, IconSymbol::Pin, "Закрепить панель")?;
             let close = icon_button(ui, root, IconSymbol::Close, "Закрыть панель")?;
-            let float = icon_button(ui, root, IconSymbol::Copy, "Отделить панель в окно")?;
+            let float = icon_button(ui, root, IconSymbol::OpenWindow, "Отделить панель в окно")?;
+            ui.set_dock_part(root, DockPart::Reveal);
+            ui.set_dock_part(title, DockPart::Caption { current: true });
             self.auto_hide_chrome = Some(AutoHideChrome {
                 root,
                 title,
@@ -244,7 +247,12 @@ impl DockView {
                 self.actions.insert(widget, Action::Request(request));
             }
         }
-        let label = fit_title(ui, &pane.title, (right - 12.0).max(0.0), true)?;
+        let label = fit_title(
+            ui,
+            &pane.title,
+            (right - if self.fluent { 16. } else { 12. }).max(0.0),
+            true,
+        )?;
         ui.set_label(chrome.title, label)?;
         ui.set_automation_name(chrome.title, &pane.title)?;
         set_bounds(
@@ -259,6 +267,18 @@ impl DockView {
             chrome.title,
             Action::Request(DockRequest::Activate(panel.pane.clone())),
         );
+        if self.fluent {
+            paint_group_surface(
+                &mut self.auto_hide_background,
+                ui.theme(),
+                panel.bounds,
+                panel.header,
+                geometry.bounds,
+                true,
+            );
+            ui.set_custom_scene(chrome.root, Scene::default())?;
+            return Ok(());
+        }
         let tokens = ui.theme().chrome();
         self.auto_hide_background
             .fill(panel.bounds, tokens.card_surface);

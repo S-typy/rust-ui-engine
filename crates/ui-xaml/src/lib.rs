@@ -944,6 +944,9 @@ pub enum IconSymbol {
     Pin,
     FolderOpen,
     Copy,
+    OpenWindow,
+    DockWindow,
+    Unpin,
     Edit,
     Eraser,
     Sun,
@@ -2423,6 +2426,9 @@ fn icon_symbol(
         "Pin" => Ok(IconSymbol::Pin),
         "FolderOpen" => Ok(IconSymbol::FolderOpen),
         "Copy" => Ok(IconSymbol::Copy),
+        "OpenWindow" => Ok(IconSymbol::OpenWindow),
+        "DockWindow" => Ok(IconSymbol::DockWindow),
+        "Unpin" => Ok(IconSymbol::Unpin),
         "Edit" => Ok(IconSymbol::Edit),
         "Eraser" => Ok(IconSymbol::Eraser),
         "Sun" => Ok(IconSymbol::Sun),
@@ -2433,7 +2439,7 @@ fn icon_symbol(
             document,
             attribute,
             format!(
-                "{} must be Check, Close, Add, Remove, ChevronDown, ChevronRight, ChevronUp, ChevronLeft, Search, Filter, Calendar, Clock, Calculator, MoreHorizontal, Backspace, GroupedList, FlatList, Save, Pin, FolderOpen, Copy, Edit, Eraser, Sun, Moon, Eye or Lock",
+                "{} must be Check, Close, Add, Remove, ChevronDown, ChevronRight, ChevronUp, ChevronLeft, Search, Filter, Calendar, Clock, Calculator, MoreHorizontal, Backspace, GroupedList, FlatList, Save, Pin, FolderOpen, Copy, OpenWindow, DockWindow, Unpin, Edit, Eraser, Sun, Moon, Eye or Lock",
                 attribute.name()
             ),
         )),

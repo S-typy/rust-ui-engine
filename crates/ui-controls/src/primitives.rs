@@ -23,6 +23,9 @@ pub enum IconSymbol {
     Pin,
     FolderOpen,
     Copy,
+    OpenWindow,
+    DockWindow,
+    Unpin,
     Edit,
     Eraser,
     Sun,
@@ -313,6 +316,44 @@ impl IconSymbol {
                         segment(5.0, 7.0, 14.0, 7.0),
                         segment(14.0, 7.0, 11.0, 12.5),
                         segment(11.0, 12.5, 2.0, 12.5),
+                    ]
+                }
+            }
+            Self::OpenWindow => {
+                const {
+                    &[
+                        segment(6., 3., 2., 3.),
+                        segment(2., 3., 2., 14.),
+                        segment(2., 14., 13., 14.),
+                        segment(13., 14., 13., 10.),
+                        segment(7., 9., 14., 2.),
+                        segment(9., 2., 14., 2.),
+                        segment(14., 2., 14., 7.),
+                    ]
+                }
+            }
+            Self::DockWindow => {
+                const {
+                    &[
+                        segment(6., 2., 14., 2.),
+                        segment(14., 2., 14., 13.),
+                        segment(14., 13., 6., 13.),
+                        segment(1., 8., 10., 8.),
+                        segment(1., 8., 4.5, 4.5),
+                        segment(1., 8., 4.5, 11.5),
+                    ]
+                }
+            }
+            Self::Unpin => {
+                const {
+                    &[
+                        segment(1., 8., 6., 8.),
+                        segment(6., 3., 6., 13.),
+                        segment(6., 3., 8., 5.),
+                        segment(6., 13., 8., 11.),
+                        segment(8., 5., 14., 5.),
+                        segment(8., 11., 14., 11.),
+                        segment(14., 4., 14., 12.),
                     ]
                 }
             }
@@ -722,6 +763,12 @@ impl Glyph<'_> {
                     self.lines(&[segment(8.1, 5.7, 10.4, 3.4)], 0.8, paper);
                 }
             }
+            OpenWindow | DockWindow => {
+                let split = if symbol == OpenWindow { 4 } else { 3 };
+                self.lines(&lines[..split], line, slate);
+                self.lines(&lines[split..], line, blue);
+            }
+            Unpin => self.lines(lines, line, ink),
             Pin => {
                 self.lines(&[segment(8., 10., 8., 14.5)], line, slate);
                 self.shape(
@@ -934,6 +981,8 @@ pub(crate) fn paint_icon_themed(
         IconSymbol::Check | IconSymbol::Moon | IconSymbol::Sun => (accent, geometry.len(), accent),
         IconSymbol::Save => (accent, 5, foreground),
         IconSymbol::Pin => (accent, 6, foreground),
+        IconSymbol::OpenWindow => (foreground, 4, accent),
+        IconSymbol::DockWindow => (foreground, 3, accent),
         IconSymbol::Copy => (accent, 4, foreground),
         IconSymbol::Edit => (accent, 5, foreground),
         IconSymbol::Eraser => (accent, 3, foreground),
@@ -954,6 +1003,7 @@ pub(crate) fn paint_icon_themed(
         | IconSymbol::Lock
         | IconSymbol::Eye
         | IconSymbol::GroupedList
+        | IconSymbol::Unpin
         | IconSymbol::FlatList
         | IconSymbol::Backspace => (foreground, geometry.len(), foreground),
     };

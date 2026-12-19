@@ -302,7 +302,21 @@ impl Controls {
         let Some(clip) = bounds.intersection(clip) else {
             return true;
         };
-        let vertical = state.settings.axis == Axis::Horizontal;
+        self.scene.fill(clip, self.theme.chrome().card_surface);
+        let drag = self.splitter_drag.is_some_and(|d| d.owner == owner);
+        self.paint_divider(id, bounds, clip, state.settings.axis, drag);
+        true
+    }
+
+    pub(super) fn paint_divider(
+        &mut self,
+        id: WidgetId,
+        bounds: Rect,
+        clip: Rect,
+        axis: Axis,
+        drag: bool,
+    ) {
+        let vertical = axis == Axis::Horizontal;
         let (width, length, edge) = if vertical {
             (
                 bounds.width,
@@ -326,7 +340,7 @@ impl Controls {
             )
         };
         let enabled = self.is_enabled(id);
-        let drag = enabled && self.splitter_drag.is_some_and(|d| d.owner == owner);
+        let drag = enabled && drag;
         let focused = enabled
             && self.window_focused
             && self.runtime.focused() == Some(id)
@@ -335,7 +349,6 @@ impl Controls {
         let active = drag || focused || hot;
         let tokens = self.theme.tokens();
         let chrome = self.theme.chrome();
-        self.scene.fill(clip, chrome.card_surface);
         let ink = if active {
             tokens.focus
         } else if enabled {
@@ -360,7 +373,6 @@ impl Controls {
         if span > 0. {
             editor_fill(&mut self.scene, centered(grip, span), clip, grip * 0.5, ink);
         }
-        true
     }
 
     pub(super) fn preflight_splitter_removal(&self, id: WidgetId) -> Result<(), ControlError> {
