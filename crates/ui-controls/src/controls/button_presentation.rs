@@ -674,18 +674,7 @@ pub(super) fn paint_content(
             icon_size,
             icon_size,
         );
-        if let Some(theme) = icon_theme {
-            crate::primitives::paint_icon_themed(
-                scene,
-                icon.symbol,
-                icon_bounds,
-                clip,
-                style.foreground,
-                theme,
-            );
-        } else {
-            crate::primitives::paint_icon(scene, icon.symbol, icon_bounds, clip, style.foreground);
-        }
+        icon.paint(scene, icon_bounds, clip, style.foreground, icon_theme);
     }
     let content = if let Some(expanded) = disclosure {
         let side = crate::ribbon::LARGE_DISCLOSURE_HEIGHT

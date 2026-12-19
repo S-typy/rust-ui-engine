@@ -171,6 +171,35 @@ fn validate_levels(levels: &[Level], commands: &CommandRegistry) -> Result<(), C
 }
 
 impl Controls {
+    // Popup levels live outside the normal parent tree. Resolve from the first
+    // anchor so that nested menus and collapsed groups use their own ribbon.
+    pub(crate) fn set_ribbon_menu_icons(
+        &mut self,
+        root: WidgetId,
+        appearances: &HashMap<CommandId, crate::RibbonCommandAppearance>,
+    ) {
+        let icons = appearances
+            .iter()
+            .filter_map(|(command, style)| Some((command.clone(), style.icon?.symbol)))
+            .collect();
+        self.ribbon_menu_icons.insert(root, icons);
+        self.scene_dirty = true;
+    }
+
+    pub(super) fn menu_symbol(&self, command: &CommandId) -> Option<IconSymbol> {
+        let mut current = self.menu_root_anchor();
+        while let Some(id) = current {
+            if let Some(icons) = self.ribbon_menu_icons.get(&id) {
+                if let Some(symbol) = icons.get(command) {
+                    return Some(*symbol);
+                }
+                break;
+            }
+            current = self.runtime.tree().parent(id);
+        }
+        self.commands.menu_icon(command)
+    }
+
     pub(super) fn menu_root_anchor(&self) -> Option<WidgetId> {
         self.popup.as_ref().map(|popup| popup.anchor)
     }

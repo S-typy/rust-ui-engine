@@ -2138,3 +2138,107 @@ fn compact_split_reserves_two_complete_caption_lines_in_its_independent_menu_are
     );
     assert!(ui.commands_mut().drain_invocations().is_empty());
 }
+
+#[test]
+fn nested_menu_prefers_its_ribbon_then_restores_the_check_and_default_symbol() {
+    use crate::IconSymbol;
+    let (mut ui, mut ribbon, callbacks) = fixture();
+    let command = CommandId::from("secondary");
+    assert!(
+        !ui.commands_mut()
+            .set_menu_icon(&"missing".into(), Some(IconSymbol::Save))
+    );
+    assert!(
+        ui.commands_mut()
+            .set_menu_icon(&command, Some(IconSymbol::Save))
+    );
+    ribbon.model.tabs[0].groups[0].items[1].kind = RibbonItemKind::DropDown {
+        menu: vec![RibbonMenuEntry::Submenu {
+            header: "Nested".into(),
+            items: vec![RibbonMenuEntry::Command(command.clone())],
+        }],
+    };
+    ribbon
+        .set_command_appearance(
+            command.clone(),
+            RibbonCommandAppearance {
+                icon: Some(ButtonIcon::new(IconSymbol::Check)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    frame(&mut ui, &mut ribbon, 900.);
+    tips(&mut ribbon, &mut ui, &["H", "P"]);
+    ui.activate(menu_item(&ui, "Nested")).unwrap();
+    let size = Size::new(900., 600.);
+    ui.update(size).unwrap();
+    let item = menu_item(&ui, "secondary");
+    let row = ui.runtime.bounds(item).unwrap();
+    let caption = |ui: &Controls| {
+        ui.scene()
+            .texts
+            .iter()
+            .find(|t| t.text == "secondary" && row.contains(t.bounds.x, t.bounds.y))
+            .unwrap()
+            .bounds
+    };
+    let has_badge = |ui: &Controls| {
+        ui.scene()
+            .ellipses
+            .iter()
+            .any(|e| row.contains(e.bounds.x, e.bounds.y))
+    };
+    let label = caption(&ui);
+    assert!(has_badge(&ui));
+    for checked in [true, false] {
+        assert!(ui.commands_mut().set_checked(&command, Some(checked)));
+        ui.update(size).unwrap();
+        assert_eq!(caption(&ui), label);
+        assert_eq!(has_badge(&ui), !checked);
+        if checked {
+            assert!(
+                ui.scene()
+                    .stroke_paths
+                    .iter()
+                    .any(|p| p.color == ui.theme().tokens().focus
+                        && row.contains(p.segments[0].start.x, p.segments[0].start.y))
+            );
+        }
+    }
+    ui.close_popup().unwrap();
+    let other = ui
+        .dropdown_button(
+            ui.root(),
+            "Other",
+            &[MenuEntry::Item(MenuItem::new("secondary", command.clone()))],
+            LayoutStyle::default(),
+        )
+        .unwrap();
+    ui.update(size).unwrap();
+    ui.expand_popup(other).unwrap();
+    ui.update(size).unwrap();
+    let row = ui.runtime.bounds(menu_item(&ui, "secondary")).unwrap();
+    let has_disk = |ui: &Controls| {
+        ui.scene().fill_paths.iter().any(|p| {
+            let b = p.bounds().unwrap();
+            row.contains(b.x, b.y)
+        })
+    };
+    assert!(has_disk(&ui));
+    ui.commands_mut().set_enabled(&command, false);
+    ui.update(size).unwrap();
+    assert!(!has_disk(&ui));
+    assert!(
+        ui.scene()
+            .stroke_paths
+            .iter()
+            .any(|p| p.color == ui.theme().chrome().disabled_text
+                && row.contains(p.segments[0].start.x, p.segments[0].start.y))
+    );
+    ui.commands_mut().set_enabled(&command, true);
+    ui.commands_mut().set_menu_icon(&command, None);
+    ui.update(size).unwrap();
+    assert!(!has_disk(&ui));
+    assert_eq!(callbacks.get(), 0);
+    assert!(ui.commands_mut().drain_invocations().is_empty());
+}

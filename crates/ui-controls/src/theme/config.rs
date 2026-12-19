@@ -368,6 +368,13 @@ impl Theme {
                 .is_none_or(|config| config.palette.is_none())
     }
 
+    pub(crate) fn uses_symbol_palette(self) -> bool {
+        self.uses_fluent_shades()
+            && self
+                .configuration()
+                .is_none_or(|config| config.accent.is_none())
+    }
+
     pub(crate) fn selection_fill(self, hovered: bool, pressed: bool) -> Color {
         let selected = self.tokens().selected;
         if !self.uses_fluent_shades() {

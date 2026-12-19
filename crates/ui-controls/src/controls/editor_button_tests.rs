@@ -54,18 +54,21 @@ fn composite_popup_semantics_do_not_replace_step_icons_with_extra_arrows() {
         )
         .unwrap();
     frame(&mut ui);
-    // One disclosure chevron, minus and plus, and no arrow inside the text.
-    // The path topology distinguishes the icons, not only their count.
+    // The calendar has a frame, binding rings and date marks. Only the two
+    // step buttons may contain chevrons, never the text or the calendar.
     let paths = &ui.scene().stroke_paths;
-    assert_eq!(paths.len(), 3);
     assert_eq!(
         paths.iter().map(|p| p.segments.len()).collect::<Vec<_>>(),
-        [
-            IconSymbol::Calendar.segments().len(),
-            IconSymbol::ChevronDown.segments().len(),
-            IconSymbol::ChevronUp.segments().len()
-        ]
+        [8, 2, 3, 2, 2]
     );
+    for path in &paths[..3] {
+        assert_eq!(path.clip, paths[0].clip);
+    }
+    for (path, down) in paths[3..].iter().zip([true, false]) {
+        assert_ne!(path.clip, paths[0].clip);
+        assert_eq!(path.segments[0].end, path.segments[1].start);
+        assert_eq!(path.segments[0].end.y > path.segments[0].start.y, down);
+    }
     assert_eq!(ui.popup_expanded(parts.editor), Some(false));
 }
 

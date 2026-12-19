@@ -735,6 +735,7 @@ pub struct Controls {
     suppressed_key_text: Option<String>,
     selecting: Option<WidgetId>,
     popup: Option<popup::Popup>,
+    ribbon_menu_icons: HashMap<WidgetId, HashMap<CommandId, IconSymbol>>,
     window_focused: bool,
     tooltip_state: tooltip::TooltipState,
     clipboard: Vec<ClipboardRequest>,
@@ -855,6 +856,7 @@ impl Controls {
             suppressed_key_text: None,
             selecting: None,
             popup: None,
+            ribbon_menu_icons: HashMap::new(),
             window_focused: true,
             tooltip_state: Default::default(),
             clipboard: Vec::new(),
@@ -2138,6 +2140,8 @@ impl Controls {
         self.retain_rich_controls();
         self.retain_images();
         self.grids.retain(|id, _| self.controls.contains_key(id));
+        self.ribbon_menu_icons
+            .retain(|id, _| self.controls.contains_key(id));
         self.prune_trees();
         self.prune_font_pickers();
         self.prune_color_editors()?;
@@ -3621,7 +3625,24 @@ impl Controls {
                         } else {
                             style.disabled_foreground.unwrap_or(tokens.muted)
                         };
-                        crate::primitives::paint_icon(&mut self.scene, symbol, bounds, clip, color);
+                        if self.is_enabled(id) && style.foreground.is_none() {
+                            crate::primitives::paint_icon_themed(
+                                &mut self.scene,
+                                symbol,
+                                bounds,
+                                clip,
+                                color,
+                                self.theme,
+                            );
+                        } else {
+                            crate::primitives::paint_icon(
+                                &mut self.scene,
+                                symbol,
+                                bounds,
+                                clip,
+                                color,
+                            );
+                        }
                     }
                     Kind::Separator { settings, .. } => {
                         let rule = match settings.orientation {
@@ -3856,6 +3877,13 @@ impl Controls {
                 } else {
                     text_bounds
                 };
+                let icon_theme = (state.enabled
+                    && !control.has_foreground_override()
+                    && (style.foreground == tokens.text
+                        || (popup_action
+                            && !control.explicit_button_style
+                            && style.foreground == tokens.focus)))
+                    .then_some(self.theme);
                 if control.button_content_layout != ButtonContentLayout::Leading
                     || control.ribbon_command
                 {
@@ -3879,11 +3907,7 @@ impl Controls {
                             layout: control.button_content_layout,
                             start_aligned: control.ribbon_command,
                             disclosure: expanded.filter(|_| stacked),
-                            icon_theme: (control.ribbon_command
-                                && state.enabled
-                                && !control.has_foreground_override()
-                                && style.foreground == tokens.text)
-                                .then_some(self.theme),
+                            icon_theme,
                             top_aligned: control.split_owner.is_some_and(|owner| {
                                 self.controls
                                     .get(&owner)
@@ -3904,6 +3928,7 @@ impl Controls {
                         control.display_label(&self.commands),
                         style,
                         icon,
+                        icon_theme,
                     )?;
                 } else if !control.display_label(&self.commands).is_empty()
                     && text_bounds.width > 0.0
@@ -3985,17 +4010,17 @@ impl Controls {
             } else {
                 paint.background
             };
+            let menu_item = self
+                .controls
+                .get(&id)
+                .filter(|c| self.theme.is_fluent() && matches!(c.kind, Kind::MenuItem));
+            let menu = menu_item.is_some();
             if let Some(style) = editor_style {
                 if self.rich_owner(id).is_none() {
                     style.paint_frame(&mut self.scene, bounds, clip, self.theme);
                 }
             } else {
-                let fluent_menu = self.theme.is_fluent()
-                    && self
-                        .controls
-                        .get(&id)
-                        .is_some_and(|control| matches!(control.kind, Kind::MenuItem));
-                if fluent_menu {
+                if menu {
                     let enabled = self.is_enabled(id);
                     let hovered = enabled && self.runtime.hovered() == Some(id);
                     let focused = enabled && self.runtime.focused() == Some(id);
@@ -4010,10 +4035,10 @@ impl Controls {
                 } else if let Some(color) = color {
                     fill_clipped(&mut self.scene, bounds, clip, color);
                 }
-                if let Some(border) = paint.border.filter(|_| !fluent_menu) {
+                if let Some(border) = paint.border.filter(|_| !menu) {
                     draw_border(&mut self.scene, bounds, clip, border);
                 }
-                if !fluent_menu
+                if !menu
                     && self.runtime.focused() == Some(id)
                     && let Some(border) = paint.focus_border
                 {
@@ -4029,6 +4054,9 @@ impl Controls {
                 .filter(|_| self.rich_owner(id).is_none());
             let has_content = self.button_content(id).is_some();
             let readable_label = self.readable_label(id, enabled);
+            let menu_symbol = menu_item
+                .and_then(Control::metadata_command)
+                .and_then(|command| self.menu_symbol(command));
             let spin_suffix = self
                 .runtime
                 .tree()
@@ -4041,7 +4069,6 @@ impl Controls {
                 // Container labels name semantic nodes; their content is composed by children/custom scenes.
                 continue;
             }
-            let menu = self.theme.is_fluent() && matches!(control.kind, Kind::MenuItem);
             let column = control.column_label;
             let header = matches!(column, Some(selection::ColumnLabel::Header));
             if header {
@@ -4105,24 +4132,36 @@ impl Controls {
             }
             if menu {
                 // All entries share the same caption start, independent of check state.
-                if control.check_state(&self.commands) == Some(true) {
+                let checked = control.check_state(&self.commands) == Some(true);
+                let symbol = if checked {
+                    Some(IconSymbol::Check)
+                } else {
+                    menu_symbol
+                };
+                if let Some(symbol) = symbol {
                     let mark = Rect::new(
                         text_bounds.x,
                         bounds.y,
                         16.0_f32.min(text_bounds.width),
                         bounds.height,
                     );
-                    crate::primitives::paint_icon(
-                        &mut self.scene,
-                        IconSymbol::Check,
-                        mark,
-                        clip,
-                        if enabled {
+                    if enabled && !checked {
+                        crate::primitives::paint_icon_themed(
+                            &mut self.scene,
+                            symbol,
+                            mark,
+                            clip,
+                            tokens.text,
+                            self.theme,
+                        );
+                    } else {
+                        let color = if enabled {
                             tokens.focus
                         } else {
                             self.theme.chrome().disabled_text
-                        },
-                    );
+                        };
+                        crate::primitives::paint_icon(&mut self.scene, symbol, mark, clip, color);
+                    }
                 }
                 let gutter = 24.0_f32.min(text_bounds.width);
                 text_bounds.x += gutter;
@@ -4879,6 +4918,7 @@ fn paint_button(
     content
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_button_icon_content(
     scene: &mut Scene,
     engine: &mut TextEngine,
@@ -4887,6 +4927,7 @@ fn paint_button_icon_content(
     label: &str,
     style: crate::button::ResolvedButtonStyle,
     icon: ButtonIcon,
+    icon_theme: Option<Theme>,
 ) -> Result<(), ControlError> {
     if content.width <= 0.0 || content.height <= 0.0 {
         return Ok(());
@@ -4922,18 +4963,13 @@ fn paint_button_icon_content(
     let text_width = text_size.width.min((content.width - size - gap).max(0.0));
     let width = size + gap + text_width;
     let origin_x = content.x + (content.width - width) * 0.5;
-    crate::primitives::paint_icon(
-        scene,
-        icon.symbol,
-        Rect::new(
-            origin_x,
-            content.y + (content.height - size) * 0.5,
-            size,
-            size,
-        ),
-        clip,
-        style.foreground,
+    let bounds = Rect::new(
+        origin_x,
+        content.y + (content.height - size) * 0.5,
+        size,
+        size,
     );
+    icon.paint(scene, bounds, clip, style.foreground, icon_theme);
     if !label.is_empty() && text_width > 0.0 {
         let top = ((content.height - text_size.height) * 0.5).max(0.0);
         run.bounds = Rect::new(

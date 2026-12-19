@@ -22,43 +22,53 @@ fn translucent() -> Color {
     }
 }
 
+const SYMBOLS: &[IconSymbol] = &[
+    IconSymbol::Check,
+    IconSymbol::Close,
+    IconSymbol::Add,
+    IconSymbol::Remove,
+    IconSymbol::ChevronDown,
+    IconSymbol::ChevronRight,
+    IconSymbol::ChevronUp,
+    IconSymbol::ChevronLeft,
+    IconSymbol::Search,
+    IconSymbol::Filter,
+    IconSymbol::Calendar,
+    IconSymbol::Clock,
+    IconSymbol::Calculator,
+    IconSymbol::MoreHorizontal,
+    IconSymbol::Eye,
+    IconSymbol::Backspace,
+    IconSymbol::GroupedList,
+    IconSymbol::FlatList,
+    IconSymbol::Save,
+    IconSymbol::Pin,
+    IconSymbol::FolderOpen,
+    IconSymbol::Copy,
+    IconSymbol::Edit,
+    IconSymbol::Eraser,
+    IconSymbol::Sun,
+    IconSymbol::Moon,
+    IconSymbol::Lock,
+];
+
 #[test]
-fn every_symbol_is_a_single_bounded_vector_path_without_text_or_font_dependency() {
-    for symbol in [
-        IconSymbol::Check,
-        IconSymbol::Close,
-        IconSymbol::Add,
-        IconSymbol::Remove,
-        IconSymbol::ChevronDown,
-        IconSymbol::ChevronRight,
-        IconSymbol::ChevronUp,
-        IconSymbol::ChevronLeft,
-        IconSymbol::Search,
-        IconSymbol::Filter,
-        IconSymbol::Calendar,
-        IconSymbol::Clock,
-        IconSymbol::Calculator,
-        IconSymbol::MoreHorizontal,
-        IconSymbol::Eye,
-        IconSymbol::Backspace,
-        IconSymbol::GroupedList,
-        IconSymbol::FlatList,
-        IconSymbol::Save,
-        IconSymbol::Pin,
-        IconSymbol::FolderOpen,
-        IconSymbol::Copy,
-        IconSymbol::Edit,
-        IconSymbol::Eraser,
-        IconSymbol::Sun,
-        IconSymbol::Moon,
-        IconSymbol::Lock,
-    ] {
+fn every_monochrome_symbol_is_a_single_bounded_vector_path_without_text_or_font_dependency() {
+    for &symbol in SYMBOLS {
         let mut ui = Controls::new(Theme::FluentLight).unwrap();
         let mut tile = TileItem::new("one", "Tile");
         tile.icon = Some(symbol);
         let value = tile_items_to_value(&[tile]);
         assert_eq!(tile_items_from_value(&value).unwrap()[0].icon, Some(symbol));
         let id = ui.icon(ui.root(), symbol, LayoutStyle::default()).unwrap();
+        ui.set_icon_style(
+            id,
+            IconStyle {
+                foreground: Some(ui.theme().tokens().text),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         ui.set_label(id, "Meaningful accessible name").unwrap();
         frame(&mut ui);
         let bounds = ui.runtime.bounds(id).unwrap();
@@ -724,8 +734,8 @@ fn tiny_button_and_icon_geometries_remain_valid_and_clip_to_their_content() {
 }
 
 #[test]
-fn themed_icons_preserve_geometry_center_and_clip_with_lighter_strokes() {
-    for theme in [Theme::FluentLight, Theme::FluentDark] {
+fn custom_accent_icons_preserve_geometry_center_and_clip_with_lighter_strokes() {
+    for theme in custom_accents() {
         for symbol in [
             IconSymbol::Check,
             IconSymbol::Close,
@@ -789,8 +799,7 @@ fn themed_icons_preserve_geometry_center_and_clip_with_lighter_strokes() {
     }
 }
 
-#[test]
-fn themed_icons_separate_accents_from_neutral_details_in_both_fluent_themes() {
+fn icon_contrast(a: Color, b: Color) -> f32 {
     fn luminance(color: Color) -> f32 {
         let linear = |channel: f32| {
             if channel <= 0.04045 {
@@ -801,8 +810,14 @@ fn themed_icons_separate_accents_from_neutral_details_in_both_fluent_themes() {
         };
         0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn configured_icons_separate_accent_and_text_in_both_modes() {
     let bounds = Rect::new(0.0, 0.0, 16.0, 16.0);
-    for theme in [Theme::FluentLight, Theme::FluentDark] {
+    for theme in custom_accents() {
         let tokens = theme.tokens();
         for symbol in [
             IconSymbol::Save,
@@ -843,9 +858,7 @@ fn themed_icons_separate_accents_from_neutral_details_in_both_fluent_themes() {
                 );
             }
             for background in [tokens.canvas, tokens.surface] {
-                let icon = luminance(accents[0].color);
-                let background = luminance(background);
-                let contrast = (icon.max(background) + 0.05) / (icon.min(background) + 0.05);
+                let contrast = icon_contrast(accents[0].color, background);
                 assert!(contrast >= 3.0, "{symbol:?} in {theme:?}: {contrast}");
             }
         }
@@ -939,5 +952,158 @@ fn themed_icon_opacity_and_empty_clips_do_not_create_visible_accents() {
             );
             assert!(scene.commands().is_empty());
         }
+    }
+}
+
+fn custom_accents() -> [Theme; 2] {
+    [ThemeMode::Light, ThemeMode::Dark].map(|mode| {
+        let config = ThemeConfig::new(mode);
+        Theme::Configured(config.with_accent(config.palette().accent).unwrap())
+    })
+}
+
+#[test]
+fn layered_icons_fit_their_centered_viewport_at_every_size_and_density() {
+    for theme in [Theme::FluentLight, Theme::FluentDark] {
+        let tokens = theme.tokens();
+        let mode = if theme.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        for &symbol in SYMBOLS {
+            for size in [12., 16., 24., 32.] {
+                let b = Rect::new(1.25, 2.5, size + 12., size);
+                let clip = Rect::new(b.x + 1., b.y + 0.5, b.width - 2., size - 1.);
+                let render = |theme| {
+                    let mut scene = Scene::default();
+                    crate::primitives::paint_icon_themed(
+                        &mut scene,
+                        symbol,
+                        b,
+                        clip,
+                        tokens.text,
+                        theme,
+                    );
+                    scene
+                };
+                let s = render(theme);
+                assert_eq!(
+                    s,
+                    render(Theme::Configured(
+                        ThemeConfig::new(mode).with_density(ThemeDensity::Touch)
+                    ))
+                );
+                assert!((1..=8).contains(&s.commands().len()), "{symbol:?}");
+                let mut colors = vec![];
+                let mut check = |painted: Rect, crop: Rect, color: Color| {
+                    assert_eq!(crop, clip);
+                    assert!(
+                        painted.x >= b.x + 6. - 0.001
+                            && painted.y >= b.y - 0.001
+                            && painted.x + painted.width <= b.x + 6. + size + 0.001
+                            && painted.y + painted.height <= b.y + size + 0.001,
+                        "{symbol:?} {painted:?}"
+                    );
+                    colors.push(color);
+                };
+                for command in s.commands() {
+                    match *command {
+                        DrawCommand::StrokePath(i) => {
+                            let p = &s.stroke_paths[i];
+                            assert!(p.is_valid());
+                            check(p.bounds().unwrap(), p.clip, p.color);
+                        }
+                        DrawCommand::FillPath(i) => {
+                            let p = &s.fill_paths[i];
+                            assert!(p.is_valid());
+                            check(p.bounds().unwrap(), p.clip, p.color);
+                        }
+                        DrawCommand::RoundedRectangle(i) => {
+                            let p = s.rounded_rectangles[i];
+                            assert!(p.is_valid());
+                            check(p.bounds, p.clip, p.color);
+                        }
+                        DrawCommand::Ellipse(i) => {
+                            let p = s.ellipses[i];
+                            assert!(p.is_valid());
+                            check(p.bounds, p.clip, p.color);
+                        }
+                        _ => panic!("unexpected icon primitive {symbol:?}"),
+                    }
+                }
+                let neutral = matches!(
+                    symbol,
+                    IconSymbol::Add
+                        | IconSymbol::Remove
+                        | IconSymbol::Close
+                        | IconSymbol::MoreHorizontal
+                        | IconSymbol::ChevronUp
+                        | IconSymbol::ChevronDown
+                        | IconSymbol::ChevronLeft
+                        | IconSymbol::ChevronRight
+                );
+                assert_eq!(
+                    colors.iter().all(|c| *c == tokens.text),
+                    neutral,
+                    "{symbol:?}"
+                );
+                for background in [tokens.surface, tokens.canvas] {
+                    assert!(
+                        colors.iter().any(|c| icon_contrast(*c, background) >= 3.),
+                        "{symbol:?} {theme:?}"
+                    );
+                }
+                if symbol == IconSymbol::Check {
+                    assert!(icon_contrast(s.ellipses[0].color, s.stroke_paths[0].color) >= 3.);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn standalone_and_leading_buttons_obey_explicit_foreground_even_if_it_equals_text() {
+    for theme in [Theme::FluentLight, Theme::FluentDark] {
+        let mut ui = Controls::new(theme).unwrap();
+        let icon = ui
+            .icon(ui.root(), IconSymbol::Check, layout(16., 16.))
+            .unwrap();
+        let button = ui.button(ui.root(), "OK", None, layout(110., 36.)).unwrap();
+        ui.set_button_icon(button, Some(ButtonIcon::new(IconSymbol::Check)))
+            .unwrap();
+        frame(&mut ui);
+        assert_eq!(ui.scene().ellipses.len(), 2);
+        let text = theme.tokens().text;
+        ui.set_icon_style(
+            icon,
+            IconStyle {
+                foreground: Some(text),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ui.set_button_style(
+            button,
+            ButtonStyle {
+                normal: ButtonAppearance {
+                    foreground: Some(text),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        frame(&mut ui);
+        assert!(ui.scene().ellipses.is_empty());
+        assert_eq!(ui.scene().stroke_paths.len(), 2);
+        assert!(ui.scene().stroke_paths.iter().all(|p| p.color == text));
+        ui.set_icon_style(icon, IconStyle::default()).unwrap();
+        ui.set_button_style(button, ButtonStyle::default()).unwrap();
+        ui.set_enabled(icon, false).unwrap();
+        ui.set_enabled(button, false).unwrap();
+        frame(&mut ui);
+        assert!(ui.scene().ellipses.is_empty());
+        assert_eq!(ui.scene().stroke_paths.len(), 2);
     }
 }

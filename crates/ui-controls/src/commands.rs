@@ -76,6 +76,7 @@ impl Handler {
 }
 struct Command {
     label: String,
+    menu_icon: Option<crate::IconSymbol>,
     enabled: bool,
     checked: Option<bool>,
     can_execute: Box<dyn Fn() -> bool>,
@@ -147,6 +148,7 @@ impl CommandRegistry {
             id.into(),
             Command {
                 label: label.into(),
+                menu_icon: None,
                 enabled: true,
                 checked: None,
                 can_execute: Box::new(|| true),
@@ -177,6 +179,18 @@ impl CommandRegistry {
     }
     pub fn label(&self, id: &CommandId) -> Option<&str> {
         self.commands.get(id).map(|c| c.label.as_str())
+    }
+    /// Fallback symbol for Fluent menu entries bound to this command.
+    pub fn menu_icon(&self, id: &CommandId) -> Option<crate::IconSymbol> {
+        self.commands.get(id).and_then(|c| c.menu_icon)
+    }
+    /// Set or clear the menu symbol without changing the command's behavior.
+    /// Returns false for an unknown command. Checked entries show a check mark.
+    pub fn set_menu_icon(&mut self, id: &CommandId, icon: Option<crate::IconSymbol>) -> bool {
+        self.commands.get_mut(id).is_some_and(|c| {
+            c.menu_icon = icon;
+            true
+        })
     }
     pub fn enabled(&self, id: &CommandId) -> bool {
         self.commands

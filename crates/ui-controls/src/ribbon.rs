@@ -123,7 +123,7 @@ pub struct RibbonModel {
     pub tabs: Vec<RibbonTab>,
     pub quick_access: Vec<CommandId>,
 }
-/// Presentation shared by a command's Ribbon body and quick-access placements.
+/// Presentation shared by a command's Ribbon body, menus and quick-access placements.
 /// Labels, enabled state and checked state remain owned by the command registry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RibbonCommandAppearance {
@@ -931,6 +931,7 @@ impl Ribbon {
             ui.transparent_panel(parent, style)?
         };
         self.container = Some(container);
+        ui.set_ribbon_menu_icons(container, &self.command_appearances);
         self.mount_retained_roots(ui, container)?;
         self.mount_backstage(ui, container)?;
         let available = (width - 12.0).max(0.0);

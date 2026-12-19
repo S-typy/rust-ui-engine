@@ -431,6 +431,14 @@ fn render_popup_visual_states() {
                 2 => {
                     ui.commands_mut().register("save", "Сохранить");
                     ui.commands_mut().register_toggle("pin", "Закрепить", true);
+                    assert!(
+                        ui.commands_mut()
+                            .set_menu_icon(&"save".into(), Some(IconSymbol::Save))
+                    );
+                    assert!(
+                        ui.commands_mut()
+                            .set_menu_icon(&"pin".into(), Some(IconSymbol::Pin))
+                    );
                     let m = ui
                         .dropdown_button(
                             root,
@@ -711,6 +719,166 @@ fn render_typography_visual_states() {
             }
             if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
                 let file = format!("type-{name}-{}.png", (scale * 100.) as u32);
+                std::fs::write(
+                    std::path::Path::new(&dir).join(file),
+                    encode_bitmap_png(&bitmap).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
+}
+
+/// Exercise the public Icon control at the sizes used by compact actions,
+/// menu rows and the ribbon. No window, icon font or external image assets.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_icon_visual_states() {
+    use rust_desktop_ui_controls::{Controls, IconSymbol::*, Theme};
+    use rust_desktop_ui_core::{LayoutStyle, Length, Point, Rect, Scene, TextAlign, TextRun};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    let symbols = [
+        Save,
+        FolderOpen,
+        Copy,
+        Edit,
+        Eraser,
+        Pin,
+        Check,
+        Sun,
+        Moon,
+        Calendar,
+        Clock,
+        Calculator,
+        Search,
+        Filter,
+        Lock,
+        Eye,
+        Backspace,
+        MoreHorizontal,
+        GroupedList,
+        FlatList,
+        Add,
+        Remove,
+        Close,
+        ChevronLeft,
+        ChevronRight,
+        ChevronUp,
+        ChevronDown,
+    ];
+    let (width, height) = (960., 512.);
+    for (theme, name) in [(Theme::FluentLight, "light"), (Theme::FluentDark, "dark")] {
+        let tokens = theme.tokens();
+        let mut scene = Scene::default();
+        scene.fill(Rect::new(0., 0., width, height), tokens.canvas);
+        let mut samples = Vec::new();
+        for (i, symbol) in symbols.into_iter().enumerate() {
+            let x = 8. + (i / 9) as f32 * 316.;
+            let y = 44. + (i % 9) as f32 * 50.;
+            scene.fill(Rect::new(x, y + 49., 312., 1.), tokens.surface);
+            let mut label = |text: String, bounds: Rect, align, color| {
+                scene.text(TextRun {
+                    bounds,
+                    clip: bounds,
+                    text,
+                    font_size: 13.,
+                    weight: 400,
+                    align,
+                    color,
+                    wrap: false,
+                    sensitive: false,
+                });
+            };
+            label(
+                format!("{symbol:?}"),
+                Rect::new(x + 12., y + 14., 110., 20.),
+                TextAlign::Start,
+                tokens.text,
+            );
+            if i % 9 == 0 {
+                for (col, size) in [12, 16, 24, 32].into_iter().enumerate() {
+                    label(
+                        size.to_string(),
+                        Rect::new(x + 120. + col as f32 * 48., 14., 48., 20.),
+                        TextAlign::Center,
+                        tokens.muted,
+                    );
+                }
+            }
+            for (col, size) in [12., 16., 24., 32.].into_iter().enumerate() {
+                let mut ui = Controls::new(theme).unwrap();
+                let id = ui
+                    .icon(
+                        ui.root(),
+                        symbol,
+                        LayoutStyle {
+                            width: Length::Px(size),
+                            height: Length::Px(size),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                ui.update(Size::new(48., 48.)).unwrap();
+                let b = ui.runtime.bounds(id).unwrap();
+                assert_eq!((b.width, b.height), (size, size));
+                let left = x + 144. + col as f32 * 48. - size * 0.5;
+                let top = y + 24. - size * 0.5;
+                let cell = Rect::new(left, top, size, size);
+                samples.push((symbol, cell));
+                scene
+                    .append_view(ui.scene(), Point::new(left - b.x, top - b.y), cell)
+                    .unwrap();
+            }
+        }
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let bitmap = gpu
+                .render(
+                    &scene,
+                    [(width * scale) as u32, (height * scale) as u32],
+                    scale,
+                )
+                .unwrap();
+            for &(symbol, b) in &samples {
+                let pixel = |x: u32, y: u32| {
+                    let i = ((y * bitmap.width() + x) * 4) as usize;
+                    &bitmap.pixels()[i..i + 3]
+                };
+                let x = (b.x * scale) as u32;
+                let y = (b.y * scale) as u32;
+                let side = (b.width * scale) as u32;
+                let bg = pixel(x - 2, y);
+                let covered = (y..y + side).any(|row| {
+                    (x..x + side).any(|col| {
+                        pixel(col, row)
+                            .iter()
+                            .zip(bg)
+                            .any(|(a, b)| a.abs_diff(*b) > 32)
+                    })
+                });
+                assert!(covered, "{name} {symbol:?} {side}px");
+                let tinted = (y..y + side).any(|row| {
+                    (x..x + side).any(|col| {
+                        let rgb = pixel(col, row);
+                        rgb.iter().max().unwrap() - rgb.iter().min().unwrap() > 24
+                    })
+                });
+                let neutral = matches!(
+                    symbol,
+                    Add | Remove
+                        | Close
+                        | ChevronLeft
+                        | ChevronRight
+                        | ChevronDown
+                        | ChevronUp
+                        | MoreHorizontal
+                );
+                assert_eq!(tinted, !neutral, "{name} {symbol:?} {side}px");
+            }
+            if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                let file = format!("icons-{name}-{}.png", (scale * 100.) as u32);
                 std::fs::write(
                     std::path::Path::new(&dir).join(file),
                     encode_bitmap_png(&bitmap).unwrap(),

@@ -1,7 +1,7 @@
 use crate::{ControlError, Theme};
-use rust_desktop_ui_core::{Axis, Color, Point, Rect, Scene, StrokeSegment};
+use rust_desktop_ui_core::{Axis, Color, FillPath, FillRule, Point, Rect, Scene, StrokeSegment};
 
-/// Small built-in symbols defined by this crate's own 16 by 16 line geometry.
+/// Built-in symbols with layered and single-color art on a 16 by 16 grid.
 /// They require neither an icon font nor an external image resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconSymbol {
@@ -48,7 +48,7 @@ impl IconStyle {
 }
 
 /// Icon embedded in a Button or ToggleButton, without a separate
-/// semantic node. Its color follows the resolved button foreground.
+/// semantic node. An explicit button foreground overrides the theme's symbol colors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ButtonIcon {
     pub symbol: IconSymbol,
@@ -59,6 +59,21 @@ pub struct ButtonIcon {
 }
 
 impl ButtonIcon {
+    pub(crate) fn paint(
+        self,
+        scene: &mut Scene,
+        bounds: Rect,
+        clip: Rect,
+        foreground: Color,
+        theme: Option<Theme>,
+    ) {
+        if let Some(theme) = theme {
+            paint_icon_themed(scene, self.symbol, bounds, clip, foreground, theme);
+        } else {
+            paint_icon(scene, self.symbol, bounds, clip, foreground);
+        }
+    }
+
     pub const fn new(symbol: IconSymbol) -> Self {
         Self {
             symbol,
@@ -457,7 +472,7 @@ impl IconSymbol {
     }
 }
 
-/// One transform and one coverage pass per color, including line joins.
+/// One coverage pass per stroke group. The caller supplies the final clip.
 fn paint_segments(
     scene: &mut Scene,
     geometry: &[StrokeSegment],
@@ -470,9 +485,6 @@ fn paint_segments(
     if size <= 0. || color.a == 0. || geometry.is_empty() {
         return;
     }
-    let Some(clip) = bounds.intersection(clip) else {
-        return;
-    };
     let scale = size / 16.;
     let x = bounds.x + (bounds.width - size) * 0.5;
     let y = bounds.y + (bounds.height - size) * 0.5;
@@ -497,7 +509,9 @@ pub(crate) fn paint_icon(
     clip: Rect,
     color: Color,
 ) {
-    paint_segments(scene, symbol.segments(), bounds, clip, color, 1.5);
+    if let Some(clip) = bounds.intersection(clip) {
+        paint_segments(scene, symbol.segments(), bounds, clip, color, 1.5);
+    }
 }
 
 /// A disclosure is centered in its hit target even for a half-height step button.
@@ -518,10 +532,358 @@ pub(crate) fn paint_disclosure(
         size,
         size,
     );
-    paint_segments(scene, symbol.segments(), rect, clip, color, 1.25);
+    if let Some(clip) = rect.intersection(clip) {
+        paint_segments(scene, symbol.segments(), rect, clip, color, 1.25);
+    }
 }
 
-/// Ribbon-only Fluent presentation of the crate's own symbol geometry.
+/// One uniform 16-unit viewport shared by fills and strokes. Coordinates
+/// stay in logical units, so a change of DPI never switches the artwork.
+struct Glyph<'a> {
+    scene: &'a mut Scene,
+    bounds: Rect,
+    clip: Rect,
+    scale: f32,
+}
+
+impl Glyph<'_> {
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::new(
+            self.bounds.x + x * self.scale,
+            self.bounds.y + y * self.scale,
+            w * self.scale,
+            h * self.scale,
+        )
+    }
+
+    fn panel(&mut self, rect: [f32; 4], radius: f32, color: Color) {
+        let [x, y, w, h] = rect;
+        self.scene
+            .rounded_fill(self.rect(x, y, w, h), self.clip, radius * self.scale, color);
+    }
+
+    fn circle(&mut self, x: f32, y: f32, r: f32, stroke: Option<f32>, color: Color) {
+        self.scene.ellipse(
+            self.rect(x - r, y - r, 2. * r, 2. * r),
+            self.clip,
+            stroke.map(|v| v * self.scale),
+            color,
+        );
+    }
+
+    fn shape(&mut self, points: &[(f32, f32)], color: Color) {
+        let contour = points
+            .iter()
+            .map(|&(x, y)| {
+                Point::new(
+                    self.bounds.x + x * self.scale,
+                    self.bounds.y + y * self.scale,
+                )
+            })
+            .collect();
+        // Very small controls can collapse to zero extent after translation.
+        let _ = self.scene.fill_path(FillPath {
+            contours: vec![contour],
+            clip: self.clip,
+            rule: FillRule::NonZero,
+            color,
+        });
+    }
+
+    fn lines(&mut self, lines: &[StrokeSegment], width: f32, color: Color) {
+        paint_segments(self.scene, lines, self.bounds, self.clip, color, width);
+    }
+
+    fn paint(&mut self, symbol: IconSymbol, dark: bool, ink: Color) {
+        use IconSymbol::*;
+        let detailed = self.scale >= 1.5;
+        let line = if detailed { 1.05 } else { 1.35 };
+        let pair = |light, night| if dark { night } else { light };
+        let blue = pair(Color::rgb(20, 103, 181), Color::rgb(107, 195, 255));
+        let sky = pair(Color::rgb(181, 222, 255), Color::rgb(32, 85, 134));
+        let green = pair(Color::rgb(21, 131, 84), Color::rgb(78, 203, 146));
+        let coral = pair(Color::rgb(202, 60, 67), Color::rgb(255, 136, 135));
+        let amber = pair(Color::rgb(164, 90, 5), Color::rgb(255, 199, 97));
+        let gold = pair(Color::rgb(255, 193, 70), Color::rgb(192, 119, 20));
+        let paper = pair(Color::rgb(255, 255, 255), Color::rgb(24, 36, 49));
+        let slate = pair(Color::rgb(62, 78, 94), Color::rgb(199, 216, 232));
+        let lines = symbol.segments();
+        match symbol {
+            Check => {
+                self.circle(8., 8., 7., None, green);
+                self.lines(
+                    &[segment(4.1, 8.1, 6.8, 10.8), segment(6.8, 10.8, 12., 5.3)],
+                    if detailed { 1.45 } else { 1.65 },
+                    paper,
+                );
+            }
+            Save => {
+                self.shape(
+                    &[
+                        (1.5, 2.5),
+                        (2.5, 1.5),
+                        (11., 1.5),
+                        (14.5, 5.),
+                        (14.5, 13.5),
+                        (13.5, 14.5),
+                        (2.5, 14.5),
+                        (1.5, 13.5),
+                    ],
+                    blue,
+                );
+                self.panel([4., 1.5, 6.5, 4.5], 0.65, sky);
+                self.panel([8., 2., 1.5, 3.], 0.3, slate);
+                self.panel([4., 8., 8., 6.5], 0.7, paper);
+                self.lines(&[segment(4., 14., 12., 14.)], 1., blue);
+                if detailed {
+                    self.lines(
+                        &[segment(6., 10., 10., 10.), segment(6., 12., 9., 12.)],
+                        0.8,
+                        blue,
+                    );
+                }
+            }
+            FolderOpen => {
+                self.shape(
+                    &[
+                        (1., 12.8),
+                        (1., 3.),
+                        (2., 2.),
+                        (6.3, 2.),
+                        (8., 3.8),
+                        (12.5, 3.8),
+                        (13.3, 4.6),
+                        (13.3, 7.),
+                        (11., 13.5),
+                        (1.7, 13.5),
+                    ],
+                    amber,
+                );
+                self.panel([2.4, 5., 9.7, 6.8], 0.55, paper);
+                self.shape(&[(1.25, 13.), (3.7, 6.75), (15., 6.75), (12.45, 13.)], gold);
+                self.lines(
+                    &[
+                        segment(1.25, 13., 3.7, 6.75),
+                        segment(3.7, 6.75, 15., 6.75),
+                        segment(15., 6.75, 12.45, 13.),
+                        segment(12.45, 13., 1.25, 13.),
+                    ],
+                    0.85,
+                    amber,
+                );
+                if detailed {
+                    self.lines(&[segment(5., 8.35, 12.7, 8.35)], 0.7, paper);
+                }
+            }
+            Copy => {
+                self.lines(&lines[4..], line, slate);
+                self.panel([5., 5., 8., 9.], 1., sky);
+                self.lines(&lines[..4], line, blue);
+                if detailed {
+                    self.lines(
+                        &[segment(7., 8., 11., 8.), segment(7., 10.5, 10., 10.5)],
+                        1.,
+                        blue,
+                    );
+                }
+            }
+            Edit => {
+                self.shape(
+                    &[(2., 14.), (3., 10.), (11., 2.), (14., 5.), (6., 13.)],
+                    gold,
+                );
+                self.shape(&[(9., 4.), (11., 2.), (14., 5.), (12., 7.)], coral);
+                self.lines(lines, line * 0.85, slate);
+            }
+            Eraser => {
+                self.shape(
+                    &[
+                        (1.4, 10.2),
+                        (5.4, 6.2),
+                        (9.8, 10.6),
+                        (7., 13.4),
+                        (4.6, 13.4),
+                    ],
+                    blue,
+                );
+                self.shape(
+                    &[
+                        (6., 5.6),
+                        (10., 1.6),
+                        (10.9, 1.6),
+                        (14.4, 5.1),
+                        (14.4, 6.),
+                        (10.4, 10.),
+                    ],
+                    coral,
+                );
+                self.lines(&[segment(9., 13.5, 14.5, 13.5)], line, slate);
+                if detailed {
+                    self.lines(&[segment(8.1, 5.7, 10.4, 3.4)], 0.8, paper);
+                }
+            }
+            Pin => {
+                self.lines(&[segment(8., 10., 8., 14.5)], line, slate);
+                self.shape(
+                    &[
+                        (5.5, 2.),
+                        (10.5, 2.),
+                        (10.5, 6.7),
+                        (13., 10.3),
+                        (3., 10.3),
+                        (5.5, 6.7),
+                    ],
+                    blue,
+                );
+                self.lines(
+                    &[segment(4.6, 2., 11.4, 2.), segment(3., 10., 13., 10.)],
+                    line,
+                    blue,
+                );
+                if detailed {
+                    self.lines(&[segment(7., 3.8, 7., 6.6)], 0.9, sky);
+                }
+            }
+            Calendar => {
+                self.panel([1.75, 3., 12.5, 11.], 1., paper);
+                self.lines(&lines[..8], line, slate);
+                self.panel([1.1, 2.55, 13.8, 4.], 1., coral);
+                self.lines(&lines[9..11], line, slate);
+                self.lines(&lines[11..], line, slate);
+                self.panel([8.6, 10.6, 2.9, 2.], 0.4, blue);
+            }
+            Clock => {
+                self.circle(8., 8., 6.9, None, paper);
+                self.circle(8., 8., 6.9, Some(line), blue);
+                self.lines(&lines[12..], line, ink);
+                self.circle(8., 8., 1., None, coral);
+            }
+            Calculator => {
+                self.panel([2., 1., 12., 14.], 1.7, slate);
+                self.panel([4., 3., 8., 3.], 0.65, paper);
+                self.panel([9.75, 7.5, 2.5, 5.5], 0.65, blue);
+                self.lines(
+                    &[
+                        segment(5., 8.5, 5.25, 8.5),
+                        segment(8., 8.5, 8.25, 8.5),
+                        segment(5., 12., 5.25, 12.),
+                        segment(8., 12., 8.25, 12.),
+                    ],
+                    1.55,
+                    paper,
+                );
+                self.lines(&[segment(11., 8.75, 11., 11.75)], 1., paper);
+            }
+            Search => {
+                self.lines(&lines[12..], 1.8, slate);
+                self.circle(6.7, 6.7, 5.3, None, sky);
+                self.circle(6.7, 6.7, 5.3, Some(line), blue);
+                if detailed {
+                    self.lines(&[segment(4.5, 6., 5.8, 4.7)], 1., paper);
+                }
+            }
+            Filter => {
+                self.shape(
+                    &[
+                        (1.5, 2.5),
+                        (14.5, 2.5),
+                        (9.5, 8.),
+                        (9.5, 12.5),
+                        (6.5, 14.),
+                        (6.5, 8.),
+                    ],
+                    sky,
+                );
+                self.lines(lines, line, blue);
+            }
+            Lock => {
+                self.lines(&lines[4..9], line, slate);
+                self.panel([2.5, 6.5, 11., 8.], 1.6, amber);
+                self.lines(&lines[9..], line, paper);
+                self.circle(8., 9.8, 1.2, None, paper);
+            }
+            Eye => {
+                self.lines(&lines[..8], line, slate);
+                self.circle(8., 8., 2.85, None, blue);
+                if detailed {
+                    self.circle(7.25, 7.25, 0.8, None, paper);
+                }
+            }
+            Sun => {
+                self.circle(8., 8., 3.95, None, gold);
+                self.circle(8., 8., 3.95, Some(0.9), amber);
+                self.lines(&lines[8..], line, amber);
+            }
+            Moon => {
+                self.shape(
+                    &[
+                        (9., 1.7),
+                        (7.7, 3.3),
+                        (7.2, 5.),
+                        (7.35, 6.5),
+                        (8.2, 8.),
+                        (9.6, 9.),
+                        (11.2, 9.45),
+                        (12.7, 9.2),
+                        (14.4, 8.4),
+                        (14., 10.4),
+                        (12.7, 12.4),
+                        (10.7, 13.8),
+                        (8., 14.4),
+                        (5.6, 13.95),
+                        (3.45, 12.6),
+                        (2.1, 10.45),
+                        (1.6, 8.),
+                        (2.1, 5.6),
+                        (3.4, 3.6),
+                        (5.35, 2.2),
+                        (7.35, 1.65),
+                    ],
+                    blue,
+                );
+                if detailed {
+                    self.shape(
+                        &[
+                            (11.7, 1.6),
+                            (12.4, 3.6),
+                            (14.4, 4.3),
+                            (12.4, 5.),
+                            (11.7, 7.),
+                            (11., 5.),
+                            (9., 4.3),
+                            (11., 3.6),
+                        ],
+                        amber,
+                    );
+                }
+            }
+            GroupedList => {
+                self.lines(&lines[1..], line, ink);
+                self.panel([1.5, 1.75, 6., 2.5], 0.7, blue);
+            }
+            FlatList => {
+                for row in lines.chunks_exact(2) {
+                    self.lines(&row[..1], 2., blue);
+                    self.lines(&row[1..], line, ink);
+                }
+            }
+            Backspace => {
+                self.lines(&lines[..5], line, ink);
+                self.lines(&lines[5..], line, coral);
+            }
+            MoreHorizontal => {
+                for x in [3., 8., 13.] {
+                    self.circle(x, 8., 1.15, None, ink);
+                }
+            }
+            Add | Remove | Close | ChevronDown | ChevronRight | ChevronLeft | ChevronUp => {
+                self.lines(lines, if detailed { 1.15 } else { 1.5 }, ink);
+            }
+        }
+    }
+}
+
+/// Shared Fluent presentation for icons, buttons, editor actions and menus.
 /// Callers retain the monochrome path for disabled or explicitly colored icons.
 pub(crate) fn paint_icon_themed(
     scene: &mut Scene,
@@ -535,35 +897,47 @@ pub(crate) fn paint_icon_themed(
         paint_icon(scene, symbol, bounds, clip, foreground);
         return;
     }
-    // These are independently chosen accent colors, separate from the text
-    // palette. Preserve opacity, including a fully transparent foreground.
-    let tone = |light: Color, dark: Color| Color {
-        a: foreground.a,
-        ..if matches!(theme, Theme::Configured(_)) {
-            theme.tokens().focus
-        } else if theme.is_dark() {
-            dark
-        } else {
-            light
-        }
+    let Some(clip) = bounds.intersection(clip) else {
+        return;
     };
-    let blue = tone(Color::rgb(49, 103, 164), Color::rgb(139, 184, 232));
-    let green = tone(Color::rgb(57, 115, 79), Color::rgb(145, 195, 161));
-    let amber = tone(Color::rgb(158, 100, 27), Color::rgb(225, 181, 107));
-    let violet = tone(Color::rgb(119, 86, 168), Color::rgb(188, 164, 223));
+    let size = bounds.width.min(bounds.height);
+    if size <= 0. || foreground.a == 0. {
+        return;
+    }
+    // Custom palettes own all colors. A density change alone does not opt
+    // out of the default artwork. Avoid overlapping fills with partial alpha.
+    if foreground.a == 1. && theme.uses_symbol_palette() {
+        let square = Rect::new(
+            bounds.x + (bounds.width - size) * 0.5,
+            bounds.y + (bounds.height - size) * 0.5,
+            size,
+            size,
+        );
+        Glyph {
+            scene,
+            bounds: square,
+            clip,
+            scale: size / 16.,
+        }
+        .paint(symbol, theme.is_dark(), foreground);
+        return;
+    }
+    // Preserve the contour variant for a configured accent or partial opacity.
+    let accent = Color {
+        a: foreground.a,
+        ..theme.tokens().focus
+    };
     let geometry = symbol.segments();
     // Partition existing segments without redrawing either part. Each color
     // has a single coverage operation, including crossings within that part.
     let (first_color, split, last_color) = match symbol {
-        IconSymbol::Check => (green, geometry.len(), green),
-        IconSymbol::Sun => (amber, geometry.len(), amber),
-        IconSymbol::Moon => (blue, geometry.len(), blue),
-        IconSymbol::Save => (blue, 5, foreground),
-        IconSymbol::Pin => (blue, 6, foreground),
-        IconSymbol::Copy => (blue, 4, foreground),
-        IconSymbol::Edit => (blue, 5, foreground),
-        IconSymbol::Eraser => (violet, 3, foreground),
-        IconSymbol::FolderOpen => (foreground, 5, amber),
+        IconSymbol::Check | IconSymbol::Moon | IconSymbol::Sun => (accent, geometry.len(), accent),
+        IconSymbol::Save => (accent, 5, foreground),
+        IconSymbol::Pin => (accent, 6, foreground),
+        IconSymbol::Copy => (accent, 4, foreground),
+        IconSymbol::Edit => (accent, 5, foreground),
+        IconSymbol::Eraser => (accent, 3, foreground),
+        IconSymbol::FolderOpen => (foreground, 5, accent),
         IconSymbol::Close
         | IconSymbol::Add
         | IconSymbol::Remove
