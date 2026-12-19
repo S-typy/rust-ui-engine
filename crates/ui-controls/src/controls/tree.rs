@@ -685,20 +685,87 @@ impl Controls {
                 }
             }
             self.theme.apply_table(&mut state.model)?;
-            let candidate = state
-                .model
-                .paint(&state.source, viewport)
-                .map_err(tree_error)?;
+            let outline = !state.settings.show_header && self.theme.uses_fluent_shades();
+            let mut candidate = if outline {
+                // A captured drag or popup owns feedback, even if the pointer
+                // still lies over the tree. Resolve the row after scrolling.
+                let hover = self
+                    .scroll_pointer
+                    .filter(|point| {
+                        available
+                            && self.window_focused
+                            && self.runtime.captured().is_none()
+                            && self.popup.is_none()
+                            && self.rich.popup.is_none()
+                            && self.runtime.hit_test(*point) == Some(id)
+                    })
+                    .map(|position| rust_desktop_ui_treegrid::GridHover {
+                        position,
+                        fill: self.theme.surface_hover(),
+                    });
+                let style = rust_desktop_ui_treegrid::OutlineStyle {
+                    focused: available && self.window_focused && self.runtime.focused() == Some(id),
+                    selection_hover: self.theme.selection_fill(true, false),
+                };
+                if !available {
+                    state.model.palette.text = chrome.disabled_text;
+                    state.model.palette.selection_text = chrome.disabled_text;
+                    state.model.palette.focus = chrome.disabled_text;
+                }
+                state
+                    .model
+                    .paint_outline(&state.source, viewport, hover, style)
+            } else {
+                state.model.paint(&state.source, viewport)
+            }
+            .map_err(tree_error)?;
             state
                 .scroll
                 .geometry(&state.model, bounds, !state.settings.show_header);
-            self.preflight_tree_frame(&candidate)?;
+            if outline {
+                for run in &mut candidate.scene.texts {
+                    // The intersection clip can contain only part of the row.
+                    // Center in the original line box so scrolling never moves the baseline.
+                    let height = run.bounds.height;
+                    run.bounds.width = run
+                        .bounds
+                        .width
+                        .min((viewport.x + viewport.width - run.bounds.x - 8.).max(0.));
+                    let fitted = self
+                        .engine
+                        .fit_text(
+                            run,
+                            &[],
+                            rust_desktop_ui_core::TextTrimming::CharacterEllipsis,
+                            Some(1),
+                        )
+                        .map_err(|e| ControlError::Text(e.to_string()))?;
+                    *run = fitted.run;
+                    run.bounds.y += ((height - fitted.measured.height) * 0.5).max(0.);
+                }
+            } else {
+                self.preflight_tree_frame(&candidate)?;
+            }
             let state = self.trees.hosts.get_mut(&id).unwrap();
             state.frame = candidate;
             let mut scene = state.frame.scene.clone();
             for bar in &state.scroll.bars {
                 scene.fill(bar.track, chrome.card_surface);
-                scene.fill(bar.thumb, theme.muted);
+                if outline {
+                    let hot = available
+                        && self.window_focused
+                        && self.scroll_pointer.is_some_and(|p| {
+                            bar.track.contains(p.x, p.y) && self.runtime.hit_test(p) == Some(id)
+                        });
+                    let mut thumb = bar.thumb;
+                    if !hot && !state.scroll.captured() {
+                        thumb.x += 1.;
+                        thumb.width = (thumb.width - 2.).max(0.);
+                    }
+                    scene.rounded_fill(thumb, bar.track, thumb.width * 0.5, theme.muted);
+                } else {
+                    scene.fill(bar.thumb, theme.muted);
+                }
             }
             if let Some(drag) = &state.drag
                 && drag.active

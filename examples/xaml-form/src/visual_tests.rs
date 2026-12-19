@@ -1665,3 +1665,272 @@ fn render_editor_flyouts() {
         capture(&form.ui, size, "palette");
     }
 }
+
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_navigation_visual_states() {
+    use rust_desktop_ui_controls::{
+        Controls, GroupTab, IconSymbol, NavigationModel, NavigationPage, NavigationSection,
+        NavigationSettings, NavigationView, SplitterSettings, Theme, TreeSourceHandle,
+    };
+    use rust_desktop_ui_core::{InputEvent, Key, LayoutStyle, Length, Point, PointerButton};
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_treegrid::{ColumnId, IndexedTreeSource, RowKey, TreeNode};
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    let size = Size::new(948., 424.);
+    for (theme, name) in [(Theme::FluentLight, "light"), (Theme::FluentDark, "dark")] {
+        let mut ui = Controls::new(theme).unwrap();
+        ui.set_visual_transitions(false);
+        ui.dispatch(InputEvent::WindowFocused(true)).unwrap();
+        let style = |height| LayoutStyle {
+            width: Length::Percent(1.),
+            height,
+            ..Default::default()
+        };
+        let pages = [
+            ("projects", "work", "Проекты", IconSymbol::FolderOpen),
+            ("calendar", "work", "Календарь", IconSymbol::Calendar),
+            ("recent", "work", "Недавние", IconSymbol::Clock),
+            ("favorites", "personal", "Избранное", IconSymbol::Pin),
+            ("access", "personal", "Права доступа", IconSymbol::Lock),
+        ]
+        .into_iter()
+        .map(|(route, section, label, icon)| {
+            let mut page = NavigationPage::new(route, section, label);
+            page.icon = Some(icon);
+            page.enabled = route != "access";
+            page
+        })
+        .collect();
+        let model = NavigationModel::new(
+            vec![
+                NavigationSection::new("work", "Работа"),
+                NavigationSection::new("personal", "Личное"),
+            ],
+            pages,
+            "projects",
+            4,
+        )
+        .unwrap();
+        let pane = ui
+            .navigation_pane(
+                ui.root(),
+                "Навигация",
+                model,
+                NavigationSettings {
+                    pane_width: 196.,
+                    ..Default::default()
+                },
+                LayoutStyle {
+                    width: Length::Px(size.width - 16.),
+                    ..style(Length::Px(size.height - 16.))
+                },
+            )
+            .unwrap();
+        let host = ui.navigation_page_host(pane.container, "projects").unwrap();
+        let split = ui
+            .split_container(
+                host,
+                SplitterSettings {
+                    ratio: 0.36,
+                    ..Default::default()
+                },
+                style(Length::Percent(1.)),
+            )
+            .unwrap();
+        let nodes = [
+            (1, None, "Северный квартал"),
+            (2, Some(1), "Документы"),
+            (3, Some(2), "План работ"),
+            (4, Some(2), "Смета"),
+            (5, Some(2), "Договоры"),
+            (6, Some(1), "Чертежи"),
+            (7, Some(1), "Фотографии"),
+            (8, None, "Бизнес-центр"),
+            (9, Some(8), "Проект"),
+            (10, None, "Архив"),
+            (11, Some(10), "2025"),
+        ]
+        .into_iter()
+        .map(|(id, parent, label)| TreeNode::new(RowKey(id), parent.map(RowKey), label))
+        .collect();
+        let tree = ui
+            .tree_view(
+                split.first,
+                TreeSourceHandle::new(IndexedTreeSource::new(nodes).unwrap()),
+                ColumnId(0),
+                style(Length::Percent(1.)),
+            )
+            .unwrap();
+        for key in [1, 2] {
+            ui.tree_set_expanded(tree, RowKey(key), true).unwrap();
+        }
+        ui.set_tree_selected_key(tree, Some(RowKey(3))).unwrap();
+        let tabs = ui
+            .tab_control(
+                split.second,
+                &["Сводка", "Документ", "Обсуждение"],
+                style(Length::Px(162.)),
+            )
+            .unwrap();
+        ui.select_tab(tabs.container, 1).unwrap();
+        ui.label(tabs.pages[1], "Название документа", style(Length::Px(24.)))
+            .unwrap();
+        ui.edit_box(
+            tabs.pages[1],
+            "Название",
+            "План работ",
+            style(Length::Px(36.)),
+        )
+        .unwrap();
+        let mut history = GroupTab::new("История");
+        history.icon = Some(IconSymbol::Clock);
+        let mut access = GroupTab::new("Доступ");
+        access.enabled = false;
+        let group = ui
+            .tabbed_group(
+                split.second,
+                vec![history, GroupTab::new("Заметки"), access],
+                0,
+                style(Length::Px(178.)),
+            )
+            .unwrap();
+        ui.label(
+            group.contents[0],
+            "Вчера в 14:30  ·  Изменены сроки",
+            style(Length::Px(30.)),
+        )
+        .unwrap();
+        ui.label(
+            group.contents[0],
+            "12 декабря  ·  Создан документ",
+            style(Length::Px(30.)),
+        )
+        .unwrap();
+        let mut capture = |ui: &mut Controls, state: &str| {
+            ui.update(size).unwrap();
+            ui.update(size).unwrap();
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                let frame = gpu
+                    .render(
+                        ui.scene(),
+                        [
+                            (size.width * scale).round() as u32,
+                            (size.height * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                // Sample the rendered fill inside each indicator, independent of
+                // glyph hinting and the amount of space taken by the side pane.
+                let accent = theme.tokens().focus;
+                let rgb = [accent.r, accent.g, accent.b].map(|v| (v * 255.).round() as u8);
+                let check = |x: f32, y: f32| {
+                    let offset =
+                        ((y * scale) as usize * frame.width() as usize + (x * scale) as usize) * 4;
+                    assert!(
+                        frame.pixels()[offset..offset + 3]
+                            .iter()
+                            .zip(rgb)
+                            .all(|(a, b)| a.abs_diff(b) < 16),
+                        "missing accent at {x},{y} in {state} {name} {scale}"
+                    );
+                };
+                let selected = ui.navigation_selector(pane.container, "projects").unwrap();
+                let route = ui.runtime.bounds(selected).unwrap();
+                check(route.x + 1.5, route.y + route.height * 0.5);
+                let row = ui
+                    .tree_frame(tree)
+                    .unwrap()
+                    .cell_bounds(RowKey(3), ColumnId(0))
+                    .unwrap();
+                check(row.x + 5.5, row.y + row.height * 0.5);
+                for id in [tabs.container, group.container] {
+                    let tab = ui.runtime.bounds(ui.selected_tab_id(id).unwrap()).unwrap();
+                    check(tab.x + tab.width * 0.5, tab.y + tab.height - 1.5);
+                }
+                if state == "drag" {
+                    let divider = ui.runtime.bounds(split.divider).unwrap();
+                    check(
+                        divider.x + divider.width * 0.5,
+                        divider.y + divider.height * 0.5,
+                    );
+                }
+                if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                    std::fs::write(
+                        std::path::Path::new(&dir)
+                            .join(format!("{state}-{name}-{}.png", (scale * 100.) as u32)),
+                        rust_desktop_ui_images::encode_bitmap_png(&frame).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        };
+        ui.update(size).unwrap();
+        ui.update(size).unwrap();
+        let center = |ui: &Controls, id| {
+            let b = ui.runtime.bounds(id).unwrap();
+            Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5)
+        };
+        let position = center(
+            &ui,
+            ui.navigation_selector(pane.container, "calendar").unwrap(),
+        );
+        ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+        capture(&mut ui, "side");
+        let b = ui
+            .scene()
+            .texts
+            .iter()
+            .find(|r| r.text == "Смета")
+            .unwrap()
+            .bounds;
+        let position = Point::new(b.x + 5., b.y + 6.);
+        assert_eq!(ui.runtime.hit_test(position), Some(tree));
+        ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+        capture(&mut ui, "tree");
+        let position = center(&ui, split.divider);
+        ui.dispatch(InputEvent::PointerDown {
+            position,
+            button: PointerButton::Primary,
+            modifiers: Default::default(),
+        })
+        .unwrap();
+        ui.dispatch(InputEvent::PointerMoved {
+            position: Point::new(position.x + 40., position.y),
+        })
+        .unwrap();
+        assert!(ui.split_ratio(split.container).unwrap() > 0.4);
+        capture(&mut ui, "drag");
+        ui.dispatch(InputEvent::KeyDown {
+            key: Key::Escape,
+            modifiers: Default::default(),
+            repeat: false,
+        })
+        .unwrap();
+        assert_eq!(ui.split_ratio(split.container), Some(0.36));
+        ui.set_navigation_view(pane.container, NavigationView::Hamburger)
+            .unwrap();
+        ui.update(size).unwrap();
+        ui.update(size).unwrap();
+        let position = center(&ui, tabs.tabs[0]);
+        ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+        capture(&mut ui, "compact");
+        ui.dispatch(InputEvent::PointerLeft).unwrap();
+        ui.select_tab(tabs.container, 0).unwrap();
+        ui.label(
+            tabs.pages[0],
+            "В работе  ·  3 документа",
+            style(Length::Px(32.)),
+        )
+        .unwrap();
+        for (view, state) in [
+            (NavigationView::Accordion, "accordion"),
+            (NavigationView::Office, "office"),
+        ] {
+            ui.set_navigation_view(pane.container, view).unwrap();
+            capture(&mut ui, state);
+        }
+    }
+}

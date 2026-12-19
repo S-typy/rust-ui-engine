@@ -591,10 +591,14 @@ fn navigation_selected_route_uses_themed_scene_fill_without_toggle_semantics() {
             ui.scene()
                 .rounded_rectangles
                 .iter()
-                .find(|shape| shape.bounds == bounds && shape.stroke_width.is_none())
+                .find(|shape| {
+                    shape.bounds
+                        == Rect::new(bounds.x, bounds.y + 1., bounds.width, bounds.height - 2.)
+                        && shape.stroke_width.is_none()
+                })
                 .map(|shape| shape.color)
         };
-        assert_eq!(fill(&ui, home), Some(theme.tokens().selected));
+        assert_eq!(fill(&ui, home), Some(theme.selection_fill(false, false)));
         assert_ne!(fill(&ui, home), fill(&ui, document));
         assert!(!ui.button_visual_state(ordinary).unwrap().checked);
         let semantics = ui.semantics();
@@ -605,7 +609,126 @@ fn navigation_selected_route_uses_themed_scene_fill_without_toggle_semantics() {
         ui.navigate(pane.container, "document", NavigationMode::Replace)
             .unwrap();
         frame(&mut ui);
-        assert_eq!(fill(&ui, document), Some(theme.tokens().selected));
+        assert_eq!(
+            fill(&ui, document),
+            Some(theme.selection_fill(false, false))
+        );
         assert_ne!(fill(&ui, home), fill(&ui, document));
     }
+}
+
+#[test]
+fn navigation_aligns_routes_and_keeps_full_names_in_narrow_and_compact_panes() {
+    let (mut ui, pane) = fixture();
+    ui.set_visual_transitions(false);
+    let mut settings = ui.navigation_settings(pane.container).unwrap();
+    settings.pane_width = 120.;
+    ui.set_navigation_settings(pane.container, settings)
+        .unwrap();
+    let route = ui.navigation_selector(pane.container, "settings").unwrap();
+    let home = ui.navigation_selector(pane.container, "home").unwrap();
+    for theme in [Theme::FluentLight, Theme::FluentDark] {
+        ui.set_theme(theme).unwrap();
+        ui.set_navigation_view(pane.container, NavigationView::Side)
+            .unwrap();
+        frame(&mut ui);
+        let b = ui.runtime.bounds(home).unwrap();
+        let other = ui.runtime.bounds(route).unwrap();
+        let row = |bounds: Rect| {
+            ui.scene()
+                .texts
+                .iter()
+                .find(|r| {
+                    r.bounds.y >= bounds.y
+                        && r.bounds.y < bounds.y + bounds.height
+                        && r.bounds.x >= bounds.x
+                        && r.bounds.x < bounds.x + bounds.width
+                })
+                .unwrap()
+        };
+        assert_eq!(row(b).bounds.x, row(other).bounds.x);
+        assert_eq!(row(b).weight, 600);
+        assert!(row(other).text.ends_with('…'));
+        assert!(
+            ui.scene()
+                .rounded_rectangles
+                .iter()
+                .any(|r| r.bounds.x == b.x
+                    && r.bounds.width == 3.
+                    && r.color == theme.tokens().focus)
+        );
+        ui.set_navigation_view(pane.container, NavigationView::Hamburger)
+            .unwrap();
+        frame(&mut ui);
+        assert!(
+            ui.semantics()
+                .iter()
+                .any(|n| n.id == route && n.label == "Параметры приложения")
+        );
+        let rect = ui.runtime.bounds(route).unwrap();
+        assert!(
+            !ui.scene()
+                .texts
+                .iter()
+                .any(|r| r.clip.intersection(rect).is_some())
+        );
+        assert_eq!(ui.navigation_route(pane.container), Some("home"));
+    }
+}
+
+#[test]
+fn narrow_toolbar_keeps_history_names_and_aligns_labels_with_optional_icons() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let mut first = NavigationPage::new("one", "work", "Первая");
+    first.icon = Some(IconSymbol::Calendar);
+    let model = NavigationModel::new(
+        vec![NavigationSection::new("work", "Работа")],
+        vec![first, NavigationPage::new("two", "work", "Вторая")],
+        "one",
+        4,
+    )
+    .unwrap();
+    let pane = ui
+        .navigation_pane(
+            ui.root(),
+            "Навигация",
+            model,
+            NavigationSettings {
+                pane_width: 156.,
+                ..Default::default()
+            },
+            LayoutStyle {
+                width: Length::Px(290.),
+                height: Length::Px(260.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    frame(&mut ui);
+    let x = |text: &str| {
+        ui.scene()
+            .texts
+            .iter()
+            .find(|r| r.text == text && r.bounds.y > 60.)
+            .unwrap()
+            .bounds
+            .x
+    };
+    assert_eq!(x("Первая"), x("Вторая"));
+    assert_eq!(
+        ui.button_content_layout(pane.back_button),
+        Some(ButtonContentLayout::IconOnly)
+    );
+    assert!(
+        ui.semantics()
+            .iter()
+            .any(|n| n.id == pane.back_button && n.label == "Назад")
+    );
+    ui.set_theme(Theme::HighContrastDark).unwrap();
+    frame(&mut ui);
+    assert_eq!(
+        ui.button_content_layout(pane.back_button),
+        Some(ButtonContentLayout::Leading)
+    );
+    assert!(ui.button_icon(pane.back_button).is_none());
 }

@@ -289,6 +289,80 @@ impl Controls {
         }
         Ok(())
     }
+    pub(super) fn paint_splitter(&mut self, id: WidgetId, bounds: Rect, clip: Rect) -> bool {
+        if self.controls.get(&id).and_then(|c| c.role) != Some(Role::Splitter) {
+            return false;
+        }
+        let Some(owner) = self.runtime.tree().parent(id) else {
+            return false;
+        };
+        let Some(state) = self.splitters.get(&owner).filter(|s| s.parts.divider == id) else {
+            return false;
+        };
+        let Some(clip) = bounds.intersection(clip) else {
+            return true;
+        };
+        let vertical = state.settings.axis == Axis::Horizontal;
+        let (width, length, edge) = if vertical {
+            (
+                bounds.width,
+                bounds.height,
+                rust_desktop_ui_core::RuleEdge::Left,
+            )
+        } else {
+            (
+                bounds.height,
+                bounds.width,
+                rust_desktop_ui_core::RuleEdge::Top,
+            )
+        };
+        let centered = |w: f32, h: f32| {
+            let (w, h) = if vertical { (w, h) } else { (h, w) };
+            Rect::new(
+                bounds.x + (bounds.width - w) * 0.5,
+                bounds.y + (bounds.height - h) * 0.5,
+                w,
+                h,
+            )
+        };
+        let enabled = self.is_enabled(id);
+        let drag = enabled && self.splitter_drag.is_some_and(|d| d.owner == owner);
+        let focused = enabled
+            && self.window_focused
+            && self.runtime.focused() == Some(id)
+            && self.pointer_focus != Some(id);
+        let hot = enabled && self.runtime.hovered() == Some(id);
+        let active = drag || focused || hot;
+        let tokens = self.theme.tokens();
+        let chrome = self.theme.chrome();
+        self.scene.fill(clip, chrome.card_surface);
+        let ink = if active {
+            tokens.focus
+        } else if enabled {
+            tokens.muted
+        } else {
+            chrome.disabled_text
+        };
+        if let Some(line) = centered(1., length).intersection(clip) {
+            self.scene
+                .fill_rect(line, if active { ink } else { chrome.divider }, Some(edge));
+        }
+        // Keep the entire layout slot available for picking, including both
+        // sides of the hairline, on either axis and with a one-DIP divider.
+        let grip = width.min(if drag {
+            5.
+        } else if active {
+            4.
+        } else {
+            3.
+        });
+        let span = (length - 4.).clamp(0., if drag { 52. } else { 32. });
+        if span > 0. {
+            editor_fill(&mut self.scene, centered(grip, span), clip, grip * 0.5, ink);
+        }
+        true
+    }
+
     pub(super) fn preflight_splitter_removal(&self, id: WidgetId) -> Result<(), ControlError> {
         if self
             .splitters
@@ -520,6 +594,40 @@ mod tests {
             repeat: false,
         })
         .unwrap();
+    }
+    #[test]
+    fn fluent_splitter_grip_does_not_reduce_the_hit_area_on_either_axis() {
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            for divider_width in [1., 6., 13.] {
+                let (mut ui, split, _) = example(SplitterSettings {
+                    axis,
+                    divider_width,
+                    ..Default::default()
+                });
+                let bounds = ui.runtime.bounds(split.divider).unwrap();
+                for f in [0.05, 0.95] {
+                    let position =
+                        Point::new(bounds.x + bounds.width * f, bounds.y + bounds.height * f);
+                    assert_eq!(ui.runtime.hit_test(position), Some(split.divider));
+                    ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+                    ui.update(Size::new(600., 300.)).unwrap();
+                    let grip = ui
+                        .scene()
+                        .rounded_rectangles
+                        .iter()
+                        .find(|s| {
+                            s.color == ui.theme.tokens().focus
+                                && s.bounds.intersection(bounds) == Some(s.bounds)
+                        })
+                        .unwrap();
+                    assert!(grip.bounds.width * grip.bounds.height < bounds.width * bounds.height);
+                    assert_eq!(ui.runtime.bounds(split.divider), Some(bounds));
+                }
+                ui.set_theme(Theme::HighContrastLight).unwrap();
+                ui.update(Size::new(600., 300.)).unwrap();
+                assert!(ui.scene().rectangles.iter().any(|r| r.bounds == bounds));
+            }
+        }
     }
     #[test]
     fn ratio_constraints_resize_and_impossible_minimum_keep_ids() {

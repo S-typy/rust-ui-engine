@@ -592,3 +592,93 @@ fn tree_column_resize_pin_reorder_and_semantic_action_share_display_geometry() {
     );
     assert_eq!(ui.runtime.focused(), Some(id));
 }
+
+#[test]
+fn outline_feedback_keeps_hit_geometry_and_table_rules_separate() {
+    let (mut ui, id, _) = setup(false);
+    ui.dispatch(InputEvent::WindowFocused(true)).unwrap();
+    ui.set_tree_selected_key(id, Some(RowKey(1))).unwrap();
+    frame(&mut ui);
+    let hits = ui.tree_frame(id).unwrap().hits.clone();
+    let has_focus = |ui: &Controls| {
+        ui.tree_frame(id)
+            .unwrap()
+            .scene
+            .rounded_rectangles
+            .iter()
+            .any(|r| r.stroke_width.is_some())
+    };
+    let p = point(&ui, id, 2);
+    assert!(!has_focus(&ui));
+    ui.runtime.apply(Mutation::Focus(Some(id))).unwrap();
+    movement(&mut ui, p);
+    let outline = ui.tree_frame(id).unwrap();
+    assert!(has_focus(&ui));
+    assert_eq!(outline.hits, hits);
+    assert_eq!(outline.scene.rectangles.len(), 1);
+    assert!(
+        outline
+            .scene
+            .rounded_rectangles
+            .iter()
+            .any(|r| r.color == ui.theme.surface_hover() && r.bounds.contains(p.x, p.y))
+    );
+    assert_eq!(outline.scene.texts[0].weight, 600);
+    ui.dispatch(InputEvent::WindowFocused(false)).unwrap();
+    frame(&mut ui);
+    assert!(!has_focus(&ui));
+    assert!(
+        !ui.tree_frame(id)
+            .unwrap()
+            .scene
+            .rounded_rectangles
+            .iter()
+            .any(|r| r.bounds.contains(p.x, p.y))
+    );
+    assert_eq!(ui.tree_selected_keys(id).unwrap(), [RowKey(1)]);
+    ui.set_theme(Theme::HighContrastDark).unwrap();
+    frame(&mut ui);
+    assert_eq!(ui.tree_frame(id).unwrap().hits, hits);
+    assert!(ui.tree_frame(id).unwrap().scene.rectangles.len() > 1);
+    let (grid, id, _) = setup(true);
+    let frame = grid.tree_frame(id).unwrap();
+    assert!(frame.scene.rectangles.len() > frame.stats.cells_read);
+    assert_eq!(frame.semantics.column_count, 2);
+    assert!(frame.scene.rounded_rectangles.is_empty());
+}
+
+#[test]
+fn outline_hover_tracks_scrolled_rows_without_moving_selection() {
+    let (mut ui, id, source) = setup(false);
+    source
+        .borrow_mut()
+        .replace((1..=90).map(|key| node(key, None)).collect())
+        .unwrap();
+    ui.dispatch(InputEvent::WindowFocused(true)).unwrap();
+    ui.set_tree_selected_key(id, Some(RowKey(1))).unwrap();
+    frame(&mut ui);
+    let p = point(&ui, id, 2);
+    movement(&mut ui, p);
+    let hot = |ui: &Controls| {
+        let f = ui.tree_frame(id).unwrap();
+        let mark = f
+            .scene
+            .rounded_rectangles
+            .iter()
+            .find(|r| r.color == ui.theme.surface_hover() && r.bounds.contains(p.x, p.y))?;
+        f.semantics
+            .rows
+            .iter()
+            .find(|r| r.bounds.intersection(mark.bounds).is_some())
+            .map(|r| r.key)
+    };
+    assert_eq!(hot(&ui), Some(RowKey(2)));
+    let height = ui.tree_model(id).unwrap().config().row_height;
+    ui.tree_scroll_to(id, 0., f64::from(height) * 3.).unwrap();
+    frame(&mut ui);
+    assert_eq!(hot(&ui), Some(RowKey(5)));
+    assert_eq!(ui.tree_selected_keys(id).unwrap(), [RowKey(1)]);
+    ui.dispatch(InputEvent::PointerLeft).unwrap();
+    frame(&mut ui);
+    assert_eq!(hot(&ui), None);
+}

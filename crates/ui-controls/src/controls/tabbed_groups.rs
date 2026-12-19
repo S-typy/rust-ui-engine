@@ -494,6 +494,39 @@ impl Controls {
     ) -> Result<bool, ControlError> {
         let chrome = self.theme.chrome();
         let tokens = self.theme.tokens();
+        // A standalone strip has a flat host. The group supplies its own
+        // rounded header. Both use the same tab faces and animated marker.
+        if self.theme.uses_fluent_shades()
+            && self
+                .controls
+                .get(&id)
+                .is_some_and(|c| c.role == Some(Role::TabList))
+            && let Some(parent) = self.runtime.tree().parent(id)
+            && self
+                .tabs
+                .get(&parent)
+                .is_some_and(|tabs| tabs.legacy_layout && tabs.header == id)
+        {
+            if let Some(bg) = bounds.intersection(clip) {
+                self.scene.fill(
+                    bg,
+                    self.theme
+                        .panel_surface(nested)
+                        .header
+                        .unwrap_or(chrome.card_surface),
+                );
+            }
+            if let Some(rule) = Rect::new(bounds.x, bounds.y + bounds.height - 1., bounds.width, 1.)
+                .intersection(clip)
+            {
+                self.scene.fill_rect(
+                    rule,
+                    chrome.divider,
+                    Some(rust_desktop_ui_core::RuleEdge::Bottom),
+                );
+            }
+            return Ok(true);
+        }
         if let Some(state) = self.tabs.get(&id) {
             if state.legacy_layout {
                 return Ok(false);
@@ -529,7 +562,7 @@ impl Controls {
         let Some(owner) = self.tab_owner(id) else {
             return Ok(false);
         };
-        if self.tabs[&owner].legacy_layout {
+        if self.tabs[&owner].legacy_layout && !self.theme.uses_fluent_shades() {
             return Ok(false);
         }
         let clip = bounds
@@ -598,7 +631,11 @@ impl Controls {
                 editor_fill(&mut self.scene, line, clip, 1.5, color);
             }
         }
-        if enabled && self.runtime.focused() == Some(id) {
+        if enabled
+            && self.runtime.focused() == Some(id)
+            && (!self.theme.uses_fluent_shades()
+                || (self.window_focused && self.pointer_focus != Some(id)))
+        {
             shape_border(
                 &mut self.scene,
                 Rect::new(
@@ -665,12 +702,16 @@ impl Controls {
             align: TextAlign::Center,
             wrap: false,
         };
-        let prepared = self
-            .engine
-            .prepare(&run, 1.0)
-            .map_err(|e| ControlError::Text(e.to_string()))?;
-        run.bounds.y += ((bounds.height - prepared.height) / 2.0).max(0.0);
-        self.scene.text(run);
+        if self.theme.uses_fluent_shades() {
+            self.paint_navigation_text(run)?;
+        } else {
+            let prepared = self
+                .engine
+                .prepare(&run, 1.0)
+                .map_err(|e| ControlError::Text(e.to_string()))?;
+            run.bounds.y += ((bounds.height - prepared.height) / 2.0).max(0.0);
+            self.scene.text(run);
+        }
         Ok(true)
     }
 }
@@ -1144,6 +1185,55 @@ mod navigation_tests {
     fn frame(ui: &mut Controls) {
         ui.update(Size::new(800.0, 500.0)).unwrap();
     }
+    #[test]
+    fn standalone_tabs_move_the_marker_without_resizing_or_losing_long_names() {
+        let mut ui = Controls::new(Theme::FluentDark).unwrap();
+        ui.set_visual_transitions(false);
+        let title = "Очень длинное название документа для проверки сокращения заголовка";
+        let tabs = ui
+            .tab_control(
+                ui.root(),
+                &["Первая", title],
+                LayoutStyle {
+                    width: Length::Px(470.),
+                    height: Length::Px(132.),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        frame(&mut ui);
+        let first = ui.runtime.bounds(tabs.tabs[0]).unwrap();
+        for index in [1, 0] {
+            ui.select_tab(tabs.container, index).unwrap();
+            frame(&mut ui);
+            assert_eq!(ui.runtime.bounds(tabs.tabs[0]), Some(first));
+            let bounds = ui.runtime.bounds(tabs.tabs[index]).unwrap();
+            let markers = ui
+                .scene()
+                .rounded_rectangles
+                .iter()
+                .filter(|r| r.color == ui.theme.tokens().focus && r.bounds.height == 3.)
+                .collect::<Vec<_>>();
+            assert_eq!(markers.len(), 1);
+            assert_eq!(
+                markers[0].bounds.intersection(bounds),
+                Some(markers[0].bounds)
+            );
+            let label = ui
+                .scene()
+                .texts
+                .iter()
+                .find(|r| r.text.ends_with('…'))
+                .unwrap();
+            assert_eq!(label.weight, if index == 1 { 600 } else { 400 });
+            assert!(
+                ui.semantics()
+                    .iter()
+                    .any(|n| n.id == tabs.tabs[1] && n.label == title)
+            );
+        }
+    }
+
     #[test]
     fn icon_tab_reserves_semibold_caption_width_before_and_after_selection() {
         let mut ui = Controls::new(Theme::FluentLight).unwrap();

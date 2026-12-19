@@ -17,6 +17,20 @@ impl GridHover {
     }
 }
 
+/// Feedback for a tree without column headers. Focus belongs to the host,
+/// while the model retains the active key even after the host loses focus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutlineStyle {
+    pub focused: bool,
+    pub selection_hover: Color,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RowPaint {
+    pub hover: Option<GridHover>,
+    pub outline: Option<OutlineStyle>,
+}
+
 /// Transient column feedback. Filter hit areas and title widths stay fixed even
 /// when an idle funnel is hidden. Hosts can keep all funnels visible for touch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -181,8 +195,13 @@ impl TreeGridView {
         source: &impl TreeDataSource,
         bounds: Rect,
     ) -> Result<GridFrame, GridError> {
-        let mut frame =
-            Self::paint_content(grid, source, bounds, GridHeaderState::default(), None)?;
+        let mut frame = Self::paint_content(
+            grid,
+            source,
+            bounds,
+            GridHeaderState::default(),
+            RowPaint::default(),
+        )?;
         frame.paint_header_feedback(grid, bounds);
         Ok(frame)
     }
@@ -192,7 +211,7 @@ impl TreeGridView {
         source: &impl TreeDataSource,
         bounds: Rect,
         state: GridHeaderState,
-        hover: Option<GridHover>,
+        paint: RowPaint,
     ) -> Result<GridFrame, GridError> {
         if !bounds.is_valid() {
             return Err(GridError::InvalidGeometry("invalid grid bounds"));
@@ -238,7 +257,7 @@ impl TreeGridView {
                 };
                 let y = body.y + (grid.record_top(index) - grid.scroll_y) as f32;
                 let row_bounds = Rect::new(body.x, y, body.width, grid.record_height(index));
-                paint_row(grid, source, &row, row_bounds, body, hover, &mut frame);
+                paint_row(grid, source, &row, row_bounds, body, paint, &mut frame);
                 frame.rows.push(row);
             }
         }
@@ -263,7 +282,7 @@ impl TreeGridView {
             else {
                 continue;
             };
-            let hot = hover.filter(|h| h.contains(clip));
+            let hot = paint.hover.filter(|h| h.contains(clip));
             frame
                 .scene
                 .fill(clip, hot.map_or(grid.palette.header, |h| h.fill));
@@ -454,7 +473,7 @@ fn paint_row(
     row: &VisibleRow,
     bounds: Rect,
     body: Rect,
-    hover: Option<GridHover>,
+    paint: RowPaint,
     frame: &mut GridFrame,
 ) {
     let Some(row_clip) = bounds.intersection(body) else {
@@ -473,7 +492,7 @@ fn paint_row(
         );
         text(
             &mut frame.scene,
-            inset(bounds, 8.0 + row.depth as f32 * 16.0),
+            row_text_bounds(bounds, 8.0 + row.depth as f32 * 16.0, paint),
             row_clip,
             label,
             grid.config.font_size,
@@ -491,22 +510,53 @@ fn paint_row(
     if selected && let Some(line) = grid.selection_line {
         row_palette.line = line;
     }
-    frame.scene.fill(
-        row_clip,
+    let hot = paint.hover.filter(|h| h.contains(row_clip));
+    if let Some(style) = paint.outline {
+        let inset = 4.0_f32.min(bounds.width * 0.1);
+        let face = Rect::new(
+            bounds.x + inset,
+            bounds.y + 1.,
+            bounds.width - 2. * inset,
+            (bounds.height - 2.).max(0.),
+        );
+        if selected || hot.is_some() {
+            let fill = match (selected, hot) {
+                (true, Some(_)) => style.selection_hover,
+                (false, Some(h)) => h.fill,
+                _ => grid.palette.selection,
+            };
+            frame.scene.rounded_fill(face, row_clip, 4., fill);
+        }
         if selected {
-            grid.palette.selection
-        } else if let Some(h) = hover.filter(|h| h.contains(row_clip)) {
-            h.fill
-        } else if row.index.is_multiple_of(2) {
-            grid.palette.background
-        } else {
-            grid.palette.alternate_row
-        },
-    );
+            let height = (face.height - 8.).clamp(0., 18.);
+            let mark = Rect::new(face.x, face.y + (face.height - height) * 0.5, 3., height);
+            frame
+                .scene
+                .rounded_fill(mark, row_clip, 1.5, grid.palette.focus);
+        }
+        if style.focused && grid.focused == Some(key) {
+            frame
+                .scene
+                .rounded_stroke(face, row_clip, 4., 1., grid.palette.focus);
+        }
+    } else {
+        frame.scene.fill(
+            row_clip,
+            if selected {
+                grid.palette.selection
+            } else if let Some(h) = hot {
+                h.fill
+            } else if row.index.is_multiple_of(2) {
+                grid.palette.background
+            } else {
+                grid.palette.alternate_row
+            },
+        );
+        // Cover any space left after fields reach their maximum widths. Merged
+        // cells and focus borders are painted over this shared rule.
+        bottom_rule(&mut frame.scene, bounds, row_clip, row_palette.line);
+    }
     let (position_in_set, set_size) = grid.sibling_position(source, key).unwrap_or((0, 0));
-    // Cover any space left after fields reach their maximum widths. Merged
-    // cells and focus borders are painted over this shared rule.
-    bottom_rule(&mut frame.scene, bounds, row_clip, row_palette.line);
     let mut semantics = GridSemanticRow {
         key,
         index: row.index,
@@ -595,7 +645,7 @@ fn paint_row(
         }
         text(
             &mut frame.scene,
-            inset(cell, padding),
+            row_text_bounds(cell, padding, paint),
             clip,
             value.clone(),
             grid.config.font_size,
@@ -604,10 +654,19 @@ fn paint_row(
             } else {
                 grid.palette.text
             },
-            400,
+            if paint.outline.is_some() && (selected || semantics.expanded.is_some()) {
+                600
+            } else {
+                400
+            },
         );
-        row_palette.paint_cell_edges(&mut frame.scene, cell, clip);
-        if grid.focused == Some(key) && grid.focused_column == Some(column.id) {
+        if paint.outline.is_none() {
+            row_palette.paint_cell_edges(&mut frame.scene, cell, clip);
+        }
+        if (paint.outline.is_none() || editor.is_some())
+            && grid.focused == Some(key)
+            && grid.focused_column == Some(column.id)
+        {
             let color = if editor.is_some_and(|edit| edit.error.is_some()) {
                 grid.palette.error
             } else {
@@ -625,6 +684,20 @@ fn paint_row(
         });
     }
     frame.semantics.rows.push(semantics);
+}
+
+fn row_text_bounds(rect: Rect, left: f32, paint: RowPaint) -> Rect {
+    if paint.outline.is_some() {
+        let left = left.min(rect.width);
+        Rect::new(
+            rect.x + left,
+            rect.y,
+            (rect.width - left - 8.).max(0.),
+            rect.height,
+        )
+    } else {
+        inset(rect, left)
+    }
 }
 
 fn inset(rect: Rect, left: f32) -> Rect {

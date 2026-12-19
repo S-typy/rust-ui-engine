@@ -69,6 +69,18 @@ struct Entry {
     error: Option<String>,
     parents: Vec<(WidgetId, WidgetId)>,
 }
+#[derive(Clone, Copy)]
+pub(super) enum NavigationPart {
+    Toolbar,
+    Sidebar,
+    Caption,
+    Transparent,
+    OfficeList,
+    Selector { reserve_icon: bool },
+    Section(Option<bool>),
+    Office,
+}
+
 #[derive(Default)]
 pub(super) struct Navigations {
     entries: HashMap<WidgetId, Entry>,

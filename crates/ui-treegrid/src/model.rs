@@ -589,13 +589,56 @@ impl TreeGrid {
         header: crate::GridHeaderState,
         hover: Option<crate::GridHover>,
     ) -> Result<GridFrame, GridError> {
+        self.paint_rows(
+            source,
+            bounds,
+            header,
+            crate::RowPaint {
+                hover,
+                outline: None,
+            },
+        )
+    }
+
+    /// Materialize a headerless single-column tree, using the same viewport,
+    /// anchor, expander hits and semantics as the tabular presentation.
+    pub fn paint_outline(
+        &mut self,
+        source: &impl TreeDataSource,
+        bounds: Rect,
+        hover: Option<crate::GridHover>,
+        style: crate::OutlineStyle,
+    ) -> Result<GridFrame, GridError> {
+        if self.config.header_height != 0. || self.columns.len() != 1 {
+            return Err(GridError::InvalidGeometry(
+                "an outline requires one column without a header",
+            ));
+        }
+        self.paint_rows(
+            source,
+            bounds,
+            crate::GridHeaderState::default(),
+            crate::RowPaint {
+                hover,
+                outline: Some(style),
+            },
+        )
+    }
+
+    fn paint_rows(
+        &mut self,
+        source: &impl TreeDataSource,
+        bounds: Rect,
+        header: crate::GridHeaderState,
+        paint: crate::RowPaint,
+    ) -> Result<GridFrame, GridError> {
         if !bounds.is_valid() {
             return Err(GridError::InvalidGeometry(
                 "grid bounds must be finite and nonnegative",
             ));
         }
         self.set_viewport(Size::new(bounds.width, bounds.height))?;
-        let frame = TreeGridView::paint_content(self, source, bounds, header, hover)?;
+        let frame = TreeGridView::paint_content(self, source, bounds, header, paint)?;
         let index = self.first_at_offset(self.scroll_y);
         self.viewport_anchor = Some(crate::TreeScrollAnchor {
             key: frame

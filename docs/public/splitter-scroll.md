@@ -13,6 +13,12 @@ divider, in `0..=1`. `first_min`, `second_min`, `first_max`, `second_max` are
 nonnegative logical sizes; maxima permit positive infinity. The divider width
 is finite in `1..=64`, with a default of 6 logical pixels.
 
+In the built-in Fluent light and dark themes, the divider draws a single
+device-pixel line with a centered grip. The full divider width still accepts
+pointer input on both axes. Hover and keyboard focus highlight the grip.
+Dragging lengthens it when space permits. High contrast and custom palettes
+keep the solid divider.
+
 Constraints affect arranged sizes without overwriting the requested ratio, so a
 larger viewport can restore the requested proportion. If both minima cannot fit,
 the available space is divided proportionally to those minima. If both maxima

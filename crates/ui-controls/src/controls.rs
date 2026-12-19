@@ -613,6 +613,7 @@ struct Control {
     button_chrome: ButtonChrome,
     inspector_part: Option<property_grid::InspectorPart>,
     cell_editor: Option<CellEditor>,
+    navigation_part: Option<navigation::NavigationPart>,
     calendar_part: Option<calendar_view::CalendarPart>,
     key_tip: Option<String>,
     split_parts: Option<SplitButton>,
@@ -1625,6 +1626,7 @@ impl Controls {
                 button_chrome: ButtonChrome::default(),
                 inspector_part: None,
                 cell_editor: None,
+                navigation_part: None,
                 calendar_part: None,
                 key_tip: None,
                 split_parts: None,
@@ -3651,7 +3653,11 @@ impl Controls {
                 }
                 continue;
             }
-            if self.paint_tabbed_group(id, bounds, clip, nested)? {
+            if (self.theme.uses_fluent_shades()
+                && (self.paint_navigation_part(id, bounds, clip)?
+                    || self.paint_splitter(id, bounds, clip)))
+                || self.paint_tabbed_group(id, bounds, clip, nested)?
+            {
                 if let Some(custom) = self.custom_scenes.get(&id) {
                     append_clipped(&mut self.scene, custom, clip);
                 }
