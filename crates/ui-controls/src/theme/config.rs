@@ -341,6 +341,21 @@ impl Theme {
                 .is_none_or(|config| config.palette.is_none())
     }
 
+    pub(crate) fn selection_fill(self, hovered: bool, pressed: bool) -> Color {
+        let selected = self.tokens().selected;
+        if !self.uses_fluent_shades() {
+            return selected;
+        }
+        let strength = if pressed {
+            0.92
+        } else if hovered {
+            0.72
+        } else {
+            0.48
+        };
+        mix(self.chrome().flyout_surface, selected, strength)
+    }
+
     pub(crate) fn indicator_outline(self, hovered: bool, pressed: bool) -> Color {
         let tokens = self.tokens();
         let amount = if pressed {

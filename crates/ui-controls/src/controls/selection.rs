@@ -147,6 +147,12 @@ pub(super) enum RichAction {
         value: DateValue,
     },
 }
+#[derive(Clone, Copy)]
+pub(super) enum ColumnLabel {
+    Header,
+    Value,
+}
+
 pub(super) struct RichPopup {
     pub owner: WidgetId,
     pub surface: WidgetId,
@@ -626,6 +632,7 @@ impl Controls {
             &mut self.rich.composites.get_mut(&parts.container).unwrap().kind
         {
             *lookup = true;
+            self.set_button_icon(parts.buttons[0], Some(ButtonIcon::new(IconSymbol::Search)))?;
         }
         Ok(parts)
     }
@@ -1491,7 +1498,7 @@ impl Controls {
                             },
                         )?;
                         for column in &columns {
-                            self.label(
+                            let label = self.label(
                                 header,
                                 &column.header,
                                 LayoutStyle {
@@ -1502,6 +1509,8 @@ impl Controls {
                                     ..Default::default()
                                 },
                             )?;
+                            self.controls.get_mut(&label).unwrap().column_label =
+                                Some(ColumnLabel::Header);
                         }
                     }
                     let list = self.list_box(

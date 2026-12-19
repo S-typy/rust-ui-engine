@@ -619,6 +619,7 @@ struct Control {
     surface: Option<SurfaceKind>,
     popup_surface: bool,
     text_style: TextStyle,
+    column_label: Option<selection::ColumnLabel>,
     text_auto_height: bool,
     explicit_button_style: bool,
     single_line: bool,
@@ -1602,6 +1603,7 @@ impl Controls {
                 surface: None,
                 popup_surface: false,
                 text_style: TextStyle::default(),
+                column_label: None,
                 text_auto_height: false,
                 explicit_button_style: false,
                 single_line: false,
@@ -3723,32 +3725,40 @@ impl Controls {
                     style.corner_radius = 0.0;
                     style.border_width = 0.0;
                 }
+                let popup_action = embedded
+                    && matches!(self.rich.actions.get(&id),
+                    Some(selection::RichAction::Popup(owner)) if self.rich.popup.as_ref().is_some_and(|p|p.owner==*owner));
                 if embedded {
                     style.border_width = 0.0;
-                    style.corner_radius = 2.0;
-                    // The button already has an inset inside the editor. A second
-                    // full text padding would shrink a narrow glyph to a dot.
+                    style.corner_radius = if self.theme.is_fluent() { 4. } else { 2. };
+                    // Preserve authored padding, including custom content templates.
                     if control.button_icon.is_some() && control.button_style.padding.is_none() {
                         style.padding = Edges::all(1.);
                     }
-                    // The shared editor chrome identifies the session; the
-                    // focused button still needs its own keyboard focus cue.
                     if !state.hovered && !state.pressed && !state.checked {
                         style.background.a = 0.0;
                     }
-                    let divider = self.theme.chrome().divider;
-                    let strip = Rect::new(
-                        bounds.x,
-                        bounds.y + 7.0_f32.min(bounds.height * 0.5),
-                        1.0_f32.min(bounds.width),
-                        (bounds.height - 14.0).max(0.0),
-                    );
-                    if let Some(strip) = strip.intersection(clip) {
-                        self.scene.fill_rect(
-                            strip,
-                            divider,
-                            Some(rust_desktop_ui_core::RuleEdge::Left),
+                    if self.theme.uses_fluent_shades() {
+                        if popup_action && state.enabled && !control.explicit_button_style {
+                            if !state.pressed && !state.hovered {
+                                style.background = self.theme.chrome().subtle_hover;
+                            }
+                            style.foreground = tokens.focus;
+                        }
+                    } else {
+                        let strip = Rect::new(
+                            bounds.x,
+                            bounds.y + 7.0_f32.min(bounds.height * 0.5),
+                            1.0_f32.min(bounds.width),
+                            (bounds.height - 14.0).max(0.0),
                         );
+                        if let Some(strip) = strip.intersection(clip) {
+                            self.scene.fill_rect(
+                                strip,
+                                self.theme.chrome().divider,
+                                Some(rust_desktop_ui_core::RuleEdge::Left),
+                            );
+                        }
                     }
                 }
                 if color_cell {
@@ -3794,13 +3804,13 @@ impl Controls {
                 }
                 // Composite editors own a dedicated disclosure button. Their
                 // shared expand semantics must not add arrows to every child.
-                let has_popup = !color_cell
-                    && self.rich_owner(id).is_none()
-                    && self.popup_expanded(id).is_some();
+                let expanded = self
+                    .popup_expanded(id)
+                    .filter(|_| !color_cell && !embedded && self.rich_owner(id).is_none());
                 let text_bounds = popup::paint_indicator(
                     &mut self.scene,
                     control,
-                    has_popup,
+                    expanded,
                     text_bounds,
                     clip,
                     style.foreground,
@@ -3858,7 +3868,10 @@ impl Controls {
                             }),
                         },
                     )?;
-                } else if let Some(icon) = control.button_icon {
+                } else if let Some(mut icon) = control.button_icon {
+                    if popup_action && icon == ButtonIcon::new(IconSymbol::ChevronDown) {
+                        icon.symbol = IconSymbol::ChevronUp;
+                    }
                     paint_button_icon_content(
                         &mut self.scene,
                         &mut self.engine,
@@ -3959,22 +3972,17 @@ impl Controls {
                         .get(&id)
                         .is_some_and(|control| matches!(control.kind, Kind::MenuItem));
                 if fluent_menu {
-                    let hovered =
-                        self.runtime.hovered() == Some(id) || self.runtime.focused() == Some(id);
-                    if hovered && self.is_enabled(id) {
-                        editor_fill(
-                            &mut self.scene,
-                            Rect::new(
-                                bounds.x + 2.0,
-                                bounds.y + 1.0,
-                                (bounds.width - 4.0).max(0.0),
-                                (bounds.height - 2.0).max(0.0),
-                            ),
-                            clip,
-                            4.0,
-                            self.theme.chrome().subtle_hover,
-                        );
+                    let enabled = self.is_enabled(id);
+                    let hovered = enabled && self.runtime.hovered() == Some(id);
+                    let focused = enabled && self.runtime.focused() == Some(id);
+                    appearance::RowState {
+                        hovered: hovered || focused,
+                        pressed: self.pressed == Some(id)
+                            && (hovered || (focused && self.keyboard_pressed)),
+                        focused: focused && self.theme.is_high_contrast(),
+                        ..Default::default()
                     }
+                    .paint(&mut self.scene, bounds, clip, self.theme);
                 } else if let Some(color) = color {
                     fill_clipped(&mut self.scene, bounds, clip, color);
                 }
@@ -3992,7 +4000,9 @@ impl Controls {
                 append_clipped(&mut self.scene, custom, clip);
             }
             let enabled = self.effective_enabled(id);
-            let has_popup = self.rich_owner(id).is_none() && self.popup_expanded(id).is_some();
+            let expanded = self
+                .popup_expanded(id)
+                .filter(|_| self.rich_owner(id).is_none());
             let has_content = self.button_content(id).is_some();
             let readable_label = self.readable_label(id, enabled);
             let spin_suffix = self
@@ -4007,6 +4017,24 @@ impl Controls {
                 // Container labels name semantic nodes; their content is composed by children/custom scenes.
                 continue;
             }
+            let menu = self.theme.is_fluent() && matches!(control.kind, Kind::MenuItem);
+            let column = control.column_label;
+            let header = matches!(column, Some(selection::ColumnLabel::Header));
+            if header {
+                let edge = Rect::new(
+                    bounds.x,
+                    bounds.y + (bounds.height - 1.).max(0.),
+                    bounds.width,
+                    1.0_f32.min(bounds.height),
+                );
+                if let Some(line) = edge.intersection(clip) {
+                    self.scene.fill_rect(
+                        line,
+                        self.theme.chrome().divider,
+                        Some(rust_desktop_ui_core::RuleEdge::Bottom),
+                    );
+                }
+            }
             let vertical_padding = match control.kind {
                 Kind::Label => 0.0,
                 Kind::TextBox(_) => 5.0,
@@ -4014,7 +4042,7 @@ impl Controls {
             };
             let padding = editor_style.map_or(
                 Edges {
-                    left: 8.0,
+                    left: if column.is_some() { 12. } else { 8. },
                     right: 8.0,
                     top: vertical_padding,
                     bottom: vertical_padding,
@@ -4030,7 +4058,7 @@ impl Controls {
             text_bounds = popup::paint_indicator(
                 &mut self.scene,
                 control,
-                has_popup,
+                expanded,
                 text_bounds,
                 clip,
                 if enabled { tokens.text } else { tokens.muted },
@@ -4051,7 +4079,31 @@ impl Controls {
             if let Kind::TextBox(document) = &control.kind {
                 label = document.display_text();
             }
-            if matches!(control.kind, Kind::CheckBox)
+            if menu {
+                // All entries share the same caption start, independent of check state.
+                if control.check_state(&self.commands) == Some(true) {
+                    let mark = Rect::new(
+                        text_bounds.x,
+                        bounds.y,
+                        16.0_f32.min(text_bounds.width),
+                        bounds.height,
+                    );
+                    crate::primitives::paint_icon(
+                        &mut self.scene,
+                        IconSymbol::Check,
+                        mark,
+                        clip,
+                        if enabled {
+                            tokens.focus
+                        } else {
+                            self.theme.chrome().disabled_text
+                        },
+                    );
+                }
+                let gutter = 24.0_f32.min(text_bounds.width);
+                text_bounds.x += gutter;
+                text_bounds.width -= gutter;
+            } else if matches!(control.kind, Kind::CheckBox)
                 || matches!(control.kind, Kind::MenuItem)
                     && control.check_state(&self.commands).is_some()
             {
@@ -4098,12 +4150,16 @@ impl Controls {
                         control.text_style.color(self.theme, readable_label)
                     } else if enabled {
                         tokens.text
+                    } else if menu {
+                        self.theme.chrome().disabled_text
                     } else {
                         tokens.muted
                     },
                     |style| style.foreground,
                 ),
-                weight: if matches!(control.kind, Kind::Label) {
+                weight: if header {
+                    600
+                } else if matches!(control.kind, Kind::Label) {
                     control.text_style.font_weight.unwrap_or(400)
                 } else if matches!(control.kind, Kind::Tab { .. })
                     || (editable && spin_suffix.is_some())
@@ -4114,7 +4170,7 @@ impl Controls {
                 },
                 align,
                 wrap: if matches!(control.kind, Kind::Label) {
-                    control.text_style.wrap
+                    column.is_none() && control.text_style.wrap
                 } else {
                     !control.kind.clickable() && !control.single_line
                 },
@@ -4299,7 +4355,7 @@ impl Controls {
                 self.text_layouts.insert(id, layout);
                 self.paint_editor_scroll_bar(id);
             } else if !run.text.is_empty() {
-                if control.kind.clickable() {
+                if control.kind.clickable() || column.is_some() {
                     // System-font ascent/descent can exceed a font-size multiplier.
                     // Spend only the actual spare height on decorative vertical padding.
                     let height = self
@@ -4308,7 +4364,12 @@ impl Controls {
                         .map_err(|e| ControlError::Text(e.to_string()))?
                         .height
                         .ceil();
-                    let padding = ((bounds.height - height) * 0.5).clamp(0.0, 5.0);
+                    let free = ((bounds.height - height) * 0.5).max(0.);
+                    let padding = if menu || column.is_some() {
+                        free
+                    } else {
+                        free.min(5.)
+                    };
                     run.bounds.y = bounds.y + padding;
                     run.bounds.height = (bounds.height - 2.0 * padding).max(0.0);
                     run.clip = run

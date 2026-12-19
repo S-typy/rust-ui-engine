@@ -779,7 +779,7 @@ impl Controls {
         });
         let mut parts = self.create_editor_parts(parent, label.into(), &text, style)?;
         let button =
-            self.add_editor_button(&parts, "Открыть календарь", Some(IconSymbol::ChevronDown))?;
+            self.add_editor_button(&parts, "Открыть календарь", Some(IconSymbol::Calendar))?;
         self.rich
             .actions
             .insert(button, RichAction::Popup(parts.container));
@@ -811,11 +811,8 @@ impl Controls {
         settings.check(value).map_err(ControlError::Invalid)?;
         let text = value.map_or(String::new(), |v| v.to_display(settings.format));
         let mut parts = self.create_editor_parts(parent, label.into(), &text, style)?;
-        let button = self.add_editor_button(
-            &parts,
-            "Выбрать диапазон дат",
-            Some(IconSymbol::ChevronDown),
-        )?;
+        let button =
+            self.add_editor_button(&parts, "Выбрать диапазон дат", Some(IconSymbol::Calendar))?;
         self.rich
             .actions
             .insert(button, RichAction::Popup(parts.container));
@@ -905,7 +902,7 @@ impl Controls {
             style,
         )?;
         let button =
-            self.add_editor_button(&parts, "Открыть календарь", Some(IconSymbol::ChevronDown))?;
+            self.add_editor_button(&parts, "Открыть календарь", Some(IconSymbol::Calendar))?;
         self.rich
             .actions
             .insert(button, RichAction::Popup(parts.container));

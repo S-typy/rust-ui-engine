@@ -249,7 +249,10 @@ impl Controls {
         style.grid_rows.clear();
         if stacked {
             style.grid_columns = vec![GridTrack::Fr(1.), GridTrack::Auto];
-            if matches!(composite.kind, selection::CompositeKind::Numeric(_)) {
+            if matches!(
+                composite.kind,
+                selection::CompositeKind::Numeric(_) | selection::CompositeKind::DateTime(_)
+            ) {
                 style.grid_columns.push(GridTrack::Auto);
             }
             style.grid_rows = vec![GridTrack::Fr(1.), GridTrack::Fr(1.)];
@@ -313,7 +316,10 @@ impl Controls {
             // needs its own full-height column beside the arrows.
             let spin = matches!(
                 composite.kind,
-                selection::CompositeKind::Spin(_) | selection::CompositeKind::Numeric(_)
+                selection::CompositeKind::Spin(_)
+                    | selection::CompositeKind::Numeric(_)
+                    | selection::CompositeKind::Time(_)
+                    | selection::CompositeKind::DateTime(_)
             );
             let stacked = spin && self.stack_steps(owner, composite);
             if spin {

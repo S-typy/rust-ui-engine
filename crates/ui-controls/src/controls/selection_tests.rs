@@ -1001,14 +1001,10 @@ fn fluent_list_rows_have_one_outer_frame_left_aligned_labels_and_visible_selecti
         frame(&mut ui);
         let row = ui.rich.lists[&list.container].rows[1];
         let bounds = ui.runtime.bounds(row).unwrap();
-        assert!(
-            ui.scene()
-                .rounded_rectangles
-                .iter()
-                .any(|r| r.bounds == bounds
-                    && r.color == theme.tokens().selected
-                    && r.stroke_width.is_none())
-        );
+        assert!(ui.scene().rounded_rectangles.iter().any(|r| r.bounds
+            == Rect::new(bounds.x, bounds.y + 1., bounds.width, bounds.height - 2.)
+            && r.color == theme.selection_fill(false, false)
+            && r.stroke_width.is_none()));
         let run = ui.scene().texts.iter().find(|r| r.text == "Beta").unwrap();
         assert_eq!(run.align, TextAlign::Start);
         assert!(
@@ -1262,4 +1258,166 @@ fn composite_semantics_expose_display_value_and_readonly_has_no_expand_action() 
     assert!(!parent.actions.contains(&SemanticAction::Expand));
     assert!(!parent.actions.contains(&SemanticAction::SetValue));
     assert!(parent.has_popup);
+}
+
+#[test]
+fn lookup_header_and_values_share_an_inset_and_single_line_baseline() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let mut row = SelectionItem::new("one", "Draft");
+    row.columns = vec!["Anna".into()];
+    let parts = ui
+        .lookup_box(
+            ui.root(),
+            "Review",
+            vec![row],
+            vec!["Status".into(), "User".into()],
+            style(36.),
+        )
+        .unwrap();
+    assert_eq!(
+        ui.button_icon(parts.buttons[0]).unwrap().symbol,
+        IconSymbol::Search
+    );
+    frame(&mut ui);
+    ui.open_editor_popup(parts.container).unwrap();
+    frame(&mut ui);
+    let list = ui.rich.popup.as_ref().unwrap().list.unwrap();
+    let row = ui.list_row_widget(list, "one").unwrap();
+    let b = ui.runtime.bounds(row).unwrap();
+    for (header, cell) in [("Status", "Draft"), ("User", "Anna")] {
+        let find = |s: &str| {
+            ui.overlay_scene()
+                .texts
+                .iter()
+                .find(|r| r.text == s)
+                .unwrap()
+        };
+        let (h, v) = (find(header), find(cell));
+        assert_eq!(h.weight, 600);
+        assert!(!h.wrap && !v.wrap);
+        assert!((h.bounds.x - v.bounds.x).abs() < 0.1);
+        assert!(v.bounds.y > b.y);
+        assert!((v.bounds.y + v.bounds.height * 0.5 - (b.y + b.height * 0.5)).abs() < 0.1);
+    }
+    assert!(ui.selected_keys(parts.container).unwrap().is_empty());
+    assert_eq!(ui.update(Size::new(640., 480.)).unwrap().layout_passes, 0);
+}
+
+#[test]
+fn combo_disclosure_tracks_the_popup_and_preserves_a_custom_icon() {
+    let (mut ui, parts) = combo(false);
+    let id = parts.buttons[0];
+    let b = ui.runtime.bounds(id).unwrap();
+    let symbol = |ui: &Controls| {
+        let path = ui
+            .base_scene()
+            .stroke_paths
+            .iter()
+            .find(|path| path.clip.intersection(b).is_some())
+            .unwrap();
+        path.segments[0].end.y - path.segments[0].start.y
+    };
+    assert!(symbol(&ui) > 0.);
+    ui.open_editor_popup(parts.container).unwrap();
+    frame(&mut ui);
+    assert!(symbol(&ui) < 0.);
+    assert_eq!(ui.runtime.bounds(id), Some(b));
+    key(&mut ui, Key::Escape, Modifiers::default());
+    frame(&mut ui);
+    assert!(symbol(&ui) > 0.);
+    ui.set_button_icon(id, Some(ButtonIcon::new(IconSymbol::Filter)))
+        .unwrap();
+    ui.open_editor_popup(parts.container).unwrap();
+    frame(&mut ui);
+    assert_eq!(symbol(&ui), 0.);
+}
+
+#[test]
+fn time_and_date_time_keep_their_step_actions_when_touch_layout_changes() {
+    use crate::{ThemeConfig, ThemeDensity, ThemeMode};
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let time = TimeValue::new(12, 30, 0).unwrap();
+    let date = DateValue::new(2026, 12, 19).unwrap();
+    let a = ui
+        .time_edit(
+            ui.root(),
+            "Time",
+            Some(time),
+            Default::default(),
+            style(36.),
+        )
+        .unwrap();
+    let b = ui
+        .date_time_edit(
+            ui.root(),
+            "Date",
+            Some(DateTimeValue::new(date, time).unwrap()),
+            Default::default(),
+            style(36.),
+        )
+        .unwrap();
+    assert_eq!(
+        ui.button_icon(b.buttons[0]).unwrap().symbol,
+        IconSymbol::Calendar
+    );
+    for density in [
+        ThemeDensity::Comfortable,
+        ThemeDensity::Touch,
+        ThemeDensity::Compact,
+    ] {
+        ui.set_theme(Theme::Configured(
+            ThemeConfig::new(ThemeMode::Light).with_density(density),
+        ))
+        .unwrap();
+        frame(&mut ui);
+        for parts in [&a, &b] {
+            let at = |idx: usize| ui.runtime.bounds(parts.buttons[idx]).unwrap();
+            let n = parts.buttons.len();
+            let (down, up) = (at(n - 2), at(n - 1));
+            if density == ThemeDensity::Touch {
+                assert!(down.x + down.width <= up.x + 0.01);
+            } else {
+                assert_eq!(up.x, down.x);
+                assert!(up.y + up.height <= down.y + 0.01);
+                if n == 3 {
+                    assert!(up.x + up.width <= at(0).x + 0.01);
+                }
+            }
+        }
+        assert_eq!(ui.time_value(a.container), Some(Some(time)));
+    }
+    ui.perform_action(a.buttons[1], SemanticAction::Activate, None)
+        .unwrap();
+    assert_ne!(ui.time_value(a.container), Some(Some(time)));
+    ui.perform_action(a.buttons[0], SemanticAction::Activate, None)
+        .unwrap();
+    assert_eq!(ui.time_value(a.container), Some(Some(time)));
+}
+
+#[test]
+fn popup_margin_collapses_near_an_edge_and_contrast_avoids_shadow() {
+    let desired = Size::new(120., 60.);
+    let anchor = Rect::new(5., 6., 90., 24.);
+    for (height, gap) in [(100., 4.), (92., 2.), (90., 0.)] {
+        let placed = popup::place_overlay(anchor, desired, Size::new(200., height), false);
+        assert_eq!(placed.y, 30. + gap);
+        assert_eq!(placed.height, 60.);
+    }
+    let top = popup::place_overlay(
+        Rect::new(5., 62., 90., 24.),
+        desired,
+        Size::new(200., 100.),
+        false,
+    );
+    assert_eq!(top.y, 0.);
+    let side = popup::place_overlay(anchor, desired, Size::new(260., 100.), true);
+    assert_eq!(side.x, anchor.x + anchor.width);
+    for theme in [Theme::HighContrastLight, Theme::HighContrastDark] {
+        let mut scene = Scene::default();
+        appearance::paint_flyout(&mut scene, top, Rect::new(0., 0., 200., 100.), theme);
+        assert!(!scene.rounded_rectangles.is_empty());
+        assert!(scene.rounded_rectangles.iter().all(|r| r.bounds == top));
+        assert_eq!(theme.selection_fill(false, false), theme.tokens().selected);
+        assert_eq!(theme.selection_fill(true, true), theme.tokens().selected);
+    }
 }

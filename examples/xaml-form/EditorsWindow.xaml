@@ -44,7 +44,7 @@
           <TextBlock Text="Редактор со встроенной кнопкой"/>
           <ButtonEdit x:Name="ReferenceEditor" Text="{Binding Reference}">
             <ButtonEdit.Buttons>
-              <EditorButton Command="ChooseReference" Content="Выбрать" Icon="ChevronDown" ToolTip="Заполнить номер документа"/>
+              <EditorButton Command="ChooseReference" Content="Выбрать" Icon="MoreHorizontal" ToolTip="Заполнить номер документа"/>
             </ButtonEdit.Buttons>
           </ButtonEdit>
           <Grid Spacing="12">

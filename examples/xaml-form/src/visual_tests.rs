@@ -278,3 +278,254 @@ fn render_control_visual_states() {
         }
     }
 }
+
+/// Exercise real popup trees and embedded buttons without a window or OS input.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_popup_visual_states() {
+    use rust_desktop_ui_controls::{
+        Controls, DateValue, DecimalValue, EditorButton, EditorButtonAction, IconSymbol, MenuEntry,
+        MenuItem, SelectionItem, Theme, TimeValue,
+    };
+    use rust_desktop_ui_core::{
+        InputEvent, LayoutStyle, Length, Point, Rect, Scene, TextAlign, TextRun,
+    };
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    let width = 1000.;
+    let height = 548.;
+    for (theme, name) in [(Theme::FluentLight, "light"), (Theme::FluentDark, "dark")] {
+        let tokens = theme.tokens();
+        let mut scene = Scene::default();
+        scene.fill(Rect::new(0., 0., width, height), tokens.canvas);
+        for (index, (title, x, y, w, h)) in [
+            ("Редакторы", 12., 12., 250., 500.),
+            ("Выбор из списка", 274., 12., 250., 258.),
+            ("Команды", 274., 278., 250., 260.),
+            ("Поиск по колонкам", 538., 12., 450., 258.),
+            ("Список", 538., 278., 450., 260.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let header = Rect::new(x + 8., y + 4., w - 16., 24.);
+            scene.text(TextRun {
+                bounds: header,
+                clip: header,
+                text: title.into(),
+                font_size: 14.,
+                weight: 600,
+                align: TextAlign::Start,
+                color: tokens.text,
+                wrap: false,
+                sensitive: false,
+            });
+            let size = Size::new(w, h - 30.);
+            let mut ui = Controls::new(theme).unwrap();
+            let root = ui.root();
+            let field = || LayoutStyle {
+                width: Length::Px(w - 16.),
+                height: Length::Px(36.),
+                ..Default::default()
+            };
+            let items = || {
+                ["Черновик", "На согласовании", "Утверждено", "В архиве"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let mut item = SelectionItem::new(i.to_string(), t);
+                        item.enabled = i != 3;
+                        item
+                    })
+                    .collect::<Vec<_>>()
+            };
+            match index {
+                0 => {
+                    let combo = ui
+                        .combo_box(root, "Статус", items(), Default::default(), field())
+                        .unwrap();
+                    ui.set_selected_keys(combo.container, &["1".into()])
+                        .unwrap();
+                    let date = ui
+                        .date_edit(
+                            root,
+                            "Дата",
+                            Some(DateValue::new(2026, 12, 19).unwrap()),
+                            Default::default(),
+                            field(),
+                        )
+                        .unwrap();
+                    ui.time_edit(
+                        root,
+                        "Время",
+                        Some(TimeValue::new(12, 30, 0).unwrap()),
+                        Default::default(),
+                        field(),
+                    )
+                    .unwrap();
+                    ui.numeric_edit(
+                        root,
+                        "Цена",
+                        Some(DecimalValue::new(1250, 0).unwrap()),
+                        Default::default(),
+                        field(),
+                    )
+                    .unwrap();
+                    let clear = EditorButton {
+                        label: "Очистить".into(),
+                        icon: Some(IconSymbol::Close),
+                        action: EditorButtonAction::Clear,
+                    };
+                    ui.button_edit(root, "Текст", "Договор", vec![clear], field())
+                        .unwrap();
+                    let disabled = ui
+                        .date_edit(
+                            root,
+                            "Недоступно",
+                            Some(DateValue::new(2026, 12, 25).unwrap()),
+                            Default::default(),
+                            field(),
+                        )
+                        .unwrap();
+                    ui.set_enabled(disabled.container, false).unwrap();
+                    ui.update(size).unwrap();
+                    let b = ui.runtime.bounds(date.buttons[0]).unwrap();
+                    ui.dispatch(InputEvent::PointerMoved {
+                        position: Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5),
+                    })
+                    .unwrap();
+                }
+                1 | 3 => {
+                    let c = if index == 1 {
+                        ui.combo_box(root, "Статус", items(), Default::default(), field())
+                            .unwrap()
+                    } else {
+                        let rows = items()
+                            .into_iter()
+                            .zip(["Анна", "Алексей", "Ирина", "Владимир"])
+                            .map(|(mut item, person)| {
+                                item.columns.push(person.into());
+                                item
+                            })
+                            .collect();
+                        ui.lookup_box(
+                            root,
+                            "Исполнитель",
+                            rows,
+                            vec!["Статус".into(), "Исполнитель".into()],
+                            field(),
+                        )
+                        .unwrap()
+                    };
+                    if index == 1 {
+                        ui.set_selected_keys(c.container, &["1".into()]).unwrap();
+                    }
+                    ui.update(size).unwrap();
+                    ui.open_editor_popup(c.container).unwrap();
+                    ui.update(size).unwrap();
+                    assert!(ui.popup_open());
+                }
+                2 => {
+                    ui.commands_mut().register("save", "Сохранить");
+                    ui.commands_mut().register_toggle("pin", "Закрепить", true);
+                    let m = ui
+                        .dropdown_button(
+                            root,
+                            "Действия",
+                            &[
+                                MenuEntry::Item(MenuItem::new("Сохранить", "save")),
+                                MenuEntry::Item(MenuItem::new("Закрепить", "pin")),
+                                MenuEntry::Separator,
+                                MenuEntry::Submenu {
+                                    label: "Отправить".into(),
+                                    items: vec![MenuEntry::Item(MenuItem::new("Копия", "save"))],
+                                    enabled: true,
+                                },
+                            ],
+                            field(),
+                        )
+                        .unwrap();
+                    ui.update(size).unwrap();
+                    ui.expand_popup(m).unwrap();
+                    ui.update(size).unwrap();
+                    assert_eq!(ui.popup_depth(), 1);
+                }
+                _ => {
+                    let list = ui
+                        .list_box(
+                            root,
+                            "Статус",
+                            items(),
+                            Default::default(),
+                            LayoutStyle {
+                                height: Length::Px(160.),
+                                ..field()
+                            },
+                        )
+                        .unwrap();
+                    ui.set_selected_keys(list.container, &["2".into()]).unwrap();
+                    ui.update(size).unwrap();
+                    ui.dispatch(InputEvent::PointerMoved {
+                        position: Point::new(68., 58.),
+                    })
+                    .unwrap();
+                }
+            }
+            ui.update(size).unwrap();
+            let clip = Rect::new(x, y + 30., size.width, size.height);
+            scene
+                .append_view(ui.scene(), Point::new(clip.x, clip.y), clip)
+                .unwrap();
+        }
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let frame = gpu
+                .render(
+                    &scene,
+                    [(width * scale) as u32, (height * scale) as u32],
+                    scale,
+                )
+                .unwrap();
+            // Sample only empty areas, independent of the installed text face.
+            let pixel = |x: f32, y: f32, dy: usize| {
+                let ix = (x * scale) as usize;
+                let iy = (y * scale) as usize - dy;
+                let offset = (iy * frame.width() as usize + ix) * 4;
+                let rgb: [u8; 3] = frame.pixels()[offset..offset + 3].try_into().unwrap();
+                rgb
+            };
+            // The lookup header ends with one physical pixel, even at 125/175%.
+            assert_eq!(pixel(610., 122., 2), pixel(610., 122., 0));
+            assert_ne!(pixel(610., 122., 1), pixel(610., 122., 0));
+            assert_eq!(
+                pixel(216., 68., 0),
+                pixel(224., 68., 0),
+                "idle disclosure divider"
+            );
+            let idle = pixel(930., 336., 0);
+            let hover = pixel(930., 368., 0);
+            let selection = pixel(930., 400., 0);
+            assert!(idle != hover && idle != selection && hover != selection);
+            let accent = tokens.focus;
+            for (byte, channel) in pixel(554., 400., 0)
+                .into_iter()
+                .zip([accent.r, accent.g, accent.b])
+            {
+                assert!(
+                    byte.abs_diff((channel * 255.).round() as u8) <= 1,
+                    "{name} {scale} selection mark"
+                );
+            }
+            if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                let file = format!("popups-{name}-{}.png", (scale * 100.) as u32);
+                std::fs::write(
+                    std::path::Path::new(&dir).join(file),
+                    encode_bitmap_png(&frame).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
+}

@@ -794,3 +794,37 @@ fn flat_menu_exposes_expansion_and_disabled_anchor_rejects_leaf_before_frame() {
     assert!(ui.drain_activated().is_empty());
     assert_eq!(ui.popup_expanded(anchor), None);
 }
+
+#[test]
+fn fluent_menu_reserves_one_check_gutter_and_follows_the_command() {
+    let (mut ui, button) = setup();
+    ui.commands_mut().register_toggle("pin", "Pin", true);
+    let surface = ui
+        .popup_menu(
+            button,
+            &[MenuItem::new("Save", "action"), MenuItem::new("Pin", "pin")],
+        )
+        .unwrap();
+    frame(&mut ui);
+    let anchor = ui.runtime.bounds(button).unwrap();
+    let menu = ui.runtime.bounds(surface).unwrap();
+    assert_eq!(menu.y, anchor.y + anchor.height + 4.);
+    let captions = |ui: &Controls| {
+        ui.overlay_scene()
+            .texts
+            .iter()
+            .map(|t| (t.text.clone(), t.bounds.x))
+            .collect::<Vec<_>>()
+    };
+    let labels = captions(&ui);
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels[0].1, labels[1].1);
+    let paths = &ui.overlay_scene().stroke_paths;
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].color, ui.theme().tokens().focus);
+    ui.commands_mut().set_checked(&"pin".into(), Some(false));
+    frame(&mut ui);
+    assert!(ui.overlay_scene().stroke_paths.is_empty());
+    assert_eq!(captions(&ui), labels);
+    assert_eq!(ui.runtime.bounds(surface), Some(menu));
+}

@@ -11,6 +11,14 @@ pub enum IconSymbol {
     Remove,
     ChevronDown,
     ChevronRight,
+    ChevronUp,
+    ChevronLeft,
+    Search,
+    Filter,
+    Calendar,
+    Clock,
+    Calculator,
+    MoreHorizontal,
     Save,
     Pin,
     FolderOpen,
@@ -140,6 +148,113 @@ impl IconSymbol {
             }
             Self::ChevronRight => {
                 const { &[segment(6.0, 3.5, 10.5, 8.0), segment(10.5, 8.0, 6.0, 12.5)] }
+            }
+            Self::ChevronUp => {
+                const { &[segment(3.5, 10.0, 8.0, 5.5), segment(8.0, 5.5, 12.5, 10.0)] }
+            }
+            Self::ChevronLeft => {
+                const { &[segment(10.0, 3.5, 5.5, 8.0), segment(5.5, 8.0, 10.0, 12.5)] }
+            }
+            Self::Search => {
+                const {
+                    &[
+                        segment(11.4, 6.7, 10.77, 9.05),
+                        segment(10.77, 9.05, 9.05, 10.77),
+                        segment(9.05, 10.77, 6.7, 11.4),
+                        segment(6.7, 11.4, 4.35, 10.77),
+                        segment(4.35, 10.77, 2.63, 9.05),
+                        segment(2.63, 9.05, 2.0, 6.7),
+                        segment(2.0, 6.7, 2.63, 4.35),
+                        segment(2.63, 4.35, 4.35, 2.63),
+                        segment(4.35, 2.63, 6.7, 2.0),
+                        segment(6.7, 2.0, 9.05, 2.63),
+                        segment(9.05, 2.63, 10.77, 4.35),
+                        segment(10.77, 4.35, 11.4, 6.7),
+                        segment(10.1, 10.1, 14.0, 14.0),
+                    ]
+                }
+            }
+            Self::Filter => {
+                const {
+                    &[
+                        segment(1.5, 2.5, 14.5, 2.5),
+                        segment(14.5, 2.5, 9.5, 8.0),
+                        segment(9.5, 8.0, 9.5, 12.5),
+                        segment(9.5, 12.5, 6.5, 14.0),
+                        segment(6.5, 14.0, 6.5, 8.0),
+                        segment(6.5, 8.0, 1.5, 2.5),
+                    ]
+                }
+            }
+            Self::Calendar => {
+                const {
+                    &[
+                        segment(2.75, 3.0, 13.25, 3.0),
+                        segment(13.25, 3.0, 14.25, 4.0),
+                        segment(14.25, 4.0, 14.25, 13.0),
+                        segment(14.25, 13.0, 13.25, 14.0),
+                        segment(13.25, 14.0, 2.75, 14.0),
+                        segment(2.75, 14.0, 1.75, 13.0),
+                        segment(1.75, 13.0, 1.75, 4.0),
+                        segment(1.75, 4.0, 2.75, 3.0),
+                        segment(2.0, 6.25, 14.0, 6.25),
+                        segment(5.0, 1.5, 5.0, 4.0),
+                        segment(11.0, 1.5, 11.0, 4.0),
+                        segment(5.0, 9.0, 6.0, 9.0),
+                        segment(9.0, 9.0, 10.0, 9.0),
+                        segment(5.0, 11.5, 6.0, 11.5),
+                    ]
+                }
+            }
+            Self::Clock => {
+                const {
+                    &[
+                        segment(14.25, 8.0, 13.41, 11.13),
+                        segment(13.41, 11.13, 11.13, 13.41),
+                        segment(11.13, 13.41, 8.0, 14.25),
+                        segment(8.0, 14.25, 4.88, 13.41),
+                        segment(4.88, 13.41, 2.59, 11.13),
+                        segment(2.59, 11.13, 1.75, 8.0),
+                        segment(1.75, 8.0, 2.59, 4.88),
+                        segment(2.59, 4.88, 4.87, 2.59),
+                        segment(4.87, 2.59, 8.0, 1.75),
+                        segment(8.0, 1.75, 11.13, 2.59),
+                        segment(11.13, 2.59, 13.41, 4.87),
+                        segment(13.41, 4.87, 14.25, 8.0),
+                        segment(8.0, 4.5, 8.0, 8.0),
+                        segment(8.0, 8.0, 10.5, 9.5),
+                    ]
+                }
+            }
+            Self::Calculator => {
+                const {
+                    &[
+                        segment(3.75, 1.5, 12.25, 1.5),
+                        segment(12.25, 1.5, 13.25, 2.5),
+                        segment(13.25, 2.5, 13.25, 13.5),
+                        segment(13.25, 13.5, 12.25, 14.5),
+                        segment(12.25, 14.5, 3.75, 14.5),
+                        segment(3.75, 14.5, 2.75, 13.5),
+                        segment(2.75, 13.5, 2.75, 2.5),
+                        segment(2.75, 2.5, 3.75, 1.5),
+                        segment(5.5, 4.5, 10.5, 4.5),
+                        segment(5.25, 8.0, 5.75, 8.0),
+                        segment(7.75, 8.0, 8.25, 8.0),
+                        segment(10.25, 8.0, 10.75, 8.0),
+                        segment(5.25, 11.5, 5.75, 11.5),
+                        segment(7.75, 11.5, 8.25, 11.5),
+                        segment(10.25, 11.5, 10.75, 11.5),
+                    ]
+                }
+            }
+            Self::MoreHorizontal => {
+                const {
+                    &[
+                        segment(2.65, 8.0, 3.35, 8.0),
+                        segment(7.65, 8.0, 8.35, 8.0),
+                        segment(12.65, 8.0, 13.35, 8.0),
+                    ]
+                }
             }
             Self::Save => {
                 const {
@@ -342,6 +457,39 @@ impl IconSymbol {
     }
 }
 
+/// One transform and one coverage pass per color, including line joins.
+fn paint_segments(
+    scene: &mut Scene,
+    geometry: &[StrokeSegment],
+    bounds: Rect,
+    clip: Rect,
+    color: Color,
+    thickness: f32,
+) {
+    let size = bounds.width.min(bounds.height);
+    if size <= 0. || color.a == 0. || geometry.is_empty() {
+        return;
+    }
+    let Some(clip) = bounds.intersection(clip) else {
+        return;
+    };
+    let scale = size / 16.;
+    let x = bounds.x + (bounds.width - size) * 0.5;
+    let y = bounds.y + (bounds.height - size) * 0.5;
+    let transform = |p: Point| Point::new(x + p.x * scale, y + p.y * scale);
+    let mut buffer = [segment(0., 0., 0., 0.); rust_desktop_ui_core::MAX_STROKE_SEGMENTS];
+    let Some(segments) = buffer.get_mut(..geometry.len()) else {
+        return;
+    };
+    for (out, line) in segments.iter_mut().zip(geometry) {
+        *out = StrokeSegment {
+            start: transform(line.start),
+            end: transform(line.end),
+        };
+    }
+    scene.stroke_path(segments, clip, thickness * scale, color);
+}
+
 pub(crate) fn paint_icon(
     scene: &mut Scene,
     symbol: IconSymbol,
@@ -349,29 +497,28 @@ pub(crate) fn paint_icon(
     clip: Rect,
     color: Color,
 ) {
-    let size = bounds.width.min(bounds.height);
-    if size <= 0.0 || color.a == 0.0 {
-        return;
-    }
+    paint_segments(scene, symbol.segments(), bounds, clip, color, 1.5);
+}
+
+/// A disclosure is centered in its hit target even for a half-height step button.
+pub(crate) fn paint_disclosure(
+    scene: &mut Scene,
+    symbol: IconSymbol,
+    bounds: Rect,
+    clip: Rect,
+    color: Color,
+) {
     let Some(clip) = bounds.intersection(clip) else {
         return;
     };
-    let scale = size / 16.0;
-    let origin = Point::new(
+    let size = 16.0_f32.min(bounds.width).min(bounds.height * 1.5);
+    let rect = Rect::new(
         bounds.x + (bounds.width - size) * 0.5,
         bounds.y + (bounds.height - size) * 0.5,
+        size,
+        size,
     );
-    let transform =
-        |point: Point| Point::new(origin.x + point.x * scale, origin.y + point.y * scale);
-    let segments: Vec<_> = symbol
-        .segments()
-        .iter()
-        .map(|line| StrokeSegment {
-            start: transform(line.start),
-            end: transform(line.end),
-        })
-        .collect();
-    scene.stroke_path(&segments, clip, 1.5 * scale, color);
+    paint_segments(scene, symbol.segments(), rect, clip, color, 1.25);
 }
 
 /// Ribbon-only Fluent presentation of the crate's own symbol geometry.
@@ -388,13 +535,6 @@ pub(crate) fn paint_icon_themed(
         paint_icon(scene, symbol, bounds, clip, foreground);
         return;
     }
-    let size = bounds.width.min(bounds.height);
-    if size <= 0.0 || foreground.a == 0.0 {
-        return;
-    }
-    let Some(clip) = bounds.intersection(clip) else {
-        return;
-    };
     // These are independently chosen accent colors, separate from the text
     // palette. Preserve opacity, including a fully transparent foreground.
     let tone = |light: Color, dark: Color| Color {
@@ -429,33 +569,20 @@ pub(crate) fn paint_icon_themed(
         | IconSymbol::Remove
         | IconSymbol::ChevronDown
         | IconSymbol::ChevronRight
+        | IconSymbol::ChevronUp
+        | IconSymbol::ChevronLeft
+        | IconSymbol::Search
+        | IconSymbol::Filter
+        | IconSymbol::Calendar
+        | IconSymbol::Clock
+        | IconSymbol::Calculator
+        | IconSymbol::MoreHorizontal
         | IconSymbol::Lock
         | IconSymbol::Eye
         | IconSymbol::GroupedList
         | IconSymbol::FlatList
         | IconSymbol::Backspace => (foreground, geometry.len(), foreground),
     };
-    let scale = size / 16.0;
-    let origin = Point::new(
-        bounds.x + (bounds.width - size) * 0.5,
-        bounds.y + (bounds.height - size) * 0.5,
-    );
-    let transform =
-        |point: Point| Point::new(origin.x + point.x * scale, origin.y + point.y * scale);
-    for (part, color) in [
-        (&geometry[..split], first_color),
-        (&geometry[split..], last_color),
-    ] {
-        if part.is_empty() {
-            continue;
-        }
-        let segments: Vec<_> = part
-            .iter()
-            .map(|line| StrokeSegment {
-                start: transform(line.start),
-                end: transform(line.end),
-            })
-            .collect();
-        scene.stroke_path(&segments, clip, 1.3 * scale, color);
-    }
+    paint_segments(scene, &geometry[..split], bounds, clip, first_color, 1.3);
+    paint_segments(scene, &geometry[split..], bounds, clip, last_color, 1.3);
 }

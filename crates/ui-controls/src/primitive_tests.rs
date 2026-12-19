@@ -31,6 +31,18 @@ fn every_symbol_is_a_single_bounded_vector_path_without_text_or_font_dependency(
         IconSymbol::Remove,
         IconSymbol::ChevronDown,
         IconSymbol::ChevronRight,
+        IconSymbol::ChevronUp,
+        IconSymbol::ChevronLeft,
+        IconSymbol::Search,
+        IconSymbol::Filter,
+        IconSymbol::Calendar,
+        IconSymbol::Clock,
+        IconSymbol::Calculator,
+        IconSymbol::MoreHorizontal,
+        IconSymbol::Eye,
+        IconSymbol::Backspace,
+        IconSymbol::GroupedList,
+        IconSymbol::FlatList,
         IconSymbol::Save,
         IconSymbol::Pin,
         IconSymbol::FolderOpen,
@@ -42,6 +54,10 @@ fn every_symbol_is_a_single_bounded_vector_path_without_text_or_font_dependency(
         IconSymbol::Lock,
     ] {
         let mut ui = Controls::new(Theme::FluentLight).unwrap();
+        let mut tile = TileItem::new("one", "Tile");
+        tile.icon = Some(symbol);
+        let value = tile_items_to_value(&[tile]);
+        assert_eq!(tile_items_from_value(&value).unwrap()[0].icon, Some(symbol));
         let id = ui.icon(ui.root(), symbol, LayoutStyle::default()).unwrap();
         ui.set_label(id, "Meaningful accessible name").unwrap();
         frame(&mut ui);

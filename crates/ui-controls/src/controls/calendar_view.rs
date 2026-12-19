@@ -91,7 +91,7 @@ impl Controls {
             )?;
             let previous = self.button(
                 title,
-                "‹",
+                "",
                 None,
                 LayoutStyle {
                     width: Length::Px(32.0),
@@ -113,7 +113,7 @@ impl Controls {
             )?;
             let next = self.button(
                 title,
-                "›",
+                "",
                 None,
                 LayoutStyle {
                     width: Length::Px(32.0),
@@ -122,6 +122,13 @@ impl Controls {
                     ..Default::default()
                 },
             )?;
+            for (id, symbol) in [
+                (previous, IconSymbol::ChevronLeft),
+                (next, IconSymbol::ChevronRight),
+            ] {
+                self.set_button_icon(id, Some(ButtonIcon::new(symbol)))?;
+                self.set_button_content_layout(id, ButtonContentLayout::IconOnly)?;
+            }
             for id in [previous, header, next] {
                 self.set_button_chrome(id, ButtonChrome::Flat)?;
             }

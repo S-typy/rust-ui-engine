@@ -83,7 +83,7 @@ impl Controls {
         let result = (|| {
             self.add_step_buttons(&mut parts)?;
             let button =
-                self.add_editor_button(&parts, "Калькулятор", Some(IconSymbol::ChevronDown))?;
+                self.add_editor_button(&parts, "Калькулятор", Some(IconSymbol::Calculator))?;
             parts.buttons.push(button);
             self.set_role(parts.editor, Role::SpinButton);
             self.numeric.entries.insert(

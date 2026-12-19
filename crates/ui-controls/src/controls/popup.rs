@@ -76,10 +76,12 @@ pub(super) fn place_overlay(anchor: Rect, desired: Size, viewport: Size, submenu
         let above = anchor.y;
         (
             anchor.x,
+            // Spend only spare space on separation. A full-size popup still
+            // fits when the margin must collapse near a viewport edge.
             if height > below && above > below {
-                anchor.y - height
+                anchor.y - height - (above - height).clamp(0., 4.)
             } else {
-                anchor.y + anchor.height
+                anchor.y + anchor.height + (below - height).clamp(0., 4.)
             },
         )
     };
@@ -693,6 +695,11 @@ impl Controls {
                 .get_mut(&viewer.viewport)
                 .unwrap()
                 .popup_surface = true;
+            // A second opaque scroll panel would cover the rounded flyout and its border.
+            self.controls
+                .get_mut(&viewer.content)
+                .unwrap()
+                .transparent_panel = true;
             self.edit_props(viewer.content, |props| props.style.gap = 0.0)?;
             let mut ids = Vec::new();
             for entry in entries {
@@ -1245,12 +1252,12 @@ impl Controls {
 pub(super) fn paint_indicator(
     scene: &mut Scene,
     control: &Control,
-    has_popup: bool,
+    expanded: Option<bool>,
     mut bounds: Rect,
     clip: Rect,
     color: Color,
 ) -> Rect {
-    if !has_popup || control.dropdown_target.is_some() {
+    if expanded.is_none() || control.dropdown_target.is_some() {
         return bounds;
     }
     let reserved = bounds.width.min(20.0);
@@ -1261,10 +1268,12 @@ pub(super) fn paint_indicator(
         size,
         size,
     );
-    crate::primitives::paint_icon(
+    crate::primitives::paint_disclosure(
         scene,
         if matches!(control.kind, Kind::MenuItem) {
             IconSymbol::ChevronRight
+        } else if expanded == Some(true) {
+            IconSymbol::ChevronUp
         } else {
             IconSymbol::ChevronDown
         },

@@ -60,7 +60,11 @@ fn composite_popup_semantics_do_not_replace_step_icons_with_extra_arrows() {
     assert_eq!(paths.len(), 3);
     assert_eq!(
         paths.iter().map(|p| p.segments.len()).collect::<Vec<_>>(),
-        [2, 1, 2]
+        [
+            IconSymbol::Calendar.segments().len(),
+            IconSymbol::ChevronDown.segments().len(),
+            IconSymbol::ChevronUp.segments().len()
+        ]
     );
     assert_eq!(ui.popup_expanded(parts.editor), Some(false));
 }

@@ -257,9 +257,11 @@ RadioButton также имеет прозрачную строку и круг�
 Общие compiled styles и декоративные templates описаны в
 [Styles, resources and templates](styles-and-templates.md). Triggers не поддерживаются.
 
-`Icon.Symbol` принимает только `Check`, `Close`, `Add`, `Remove`, `ChevronDown`,
-`ChevronRight`, `Save`, `Pin`, `FolderOpen`, `Copy`, `Edit`, `Eraser`, `Sun`,
-`Moon` или `Lock`. Это собственные векторные символы в координатах
+`Icon.Symbol` и атрибут `Icon` на кнопках поддерживают `Check`, `Close`, `Add`, `Remove`, `ChevronDown`, `ChevronUp`, `ChevronLeft`,
+`ChevronRight`, `Search`, `Filter`, `Calendar`, `Clock`, `Calculator`, `MoreHorizontal`,
+`Save`, `Pin`, `FolderOpen`, `Copy`, `Edit`, `Eraser`, `Sun`, `Moon`, `Lock`, `Eye`,
+`Backspace`, `GroupedList` и `FlatList`.
+Это собственные векторные символы в координатах
 16×16; пути файлов, SVG, шрифтовые имена и внешние ресурсы не загружаются. Разметка
 без Symbol отклоняется. По умолчанию Icon занимает 16×16 logical pixels; явные
 Width/Height задают область, внутри которой символ равномерно масштабируется

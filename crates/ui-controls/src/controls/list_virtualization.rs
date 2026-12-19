@@ -610,7 +610,10 @@ impl Controls {
                 }
                 let mut labels = Vec::new();
                 for _ in &texts {
-                    labels.push(self.label(row, "", LayoutStyle::default())?);
+                    let label = self.label(row, "", LayoutStyle::default())?;
+                    self.controls.get_mut(&label).unwrap().column_label =
+                        Some(selection::ColumnLabel::Value);
+                    labels.push(label);
                 }
                 self.list_virtual
                     .entries

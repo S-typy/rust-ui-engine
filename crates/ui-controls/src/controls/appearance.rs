@@ -364,11 +364,66 @@ pub(super) fn paint_card(scene: &mut Scene, bounds: Rect, clip: Rect, theme: The
     );
 }
 
+/// List and menu rows share the interaction fill and text insets without
+/// shrinking the layout or the hit area.
+#[derive(Default)]
+pub(super) struct RowState {
+    pub selected: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+}
+impl RowState {
+    pub fn paint(&self, scene: &mut Scene, bounds: Rect, clip: Rect, theme: Theme) {
+        if bounds.width <= 0. || bounds.height <= 0. {
+            return;
+        }
+        let chrome = theme.chrome();
+        let vertical = 1.0_f32.min(bounds.height * 0.1);
+        let face = Rect::new(
+            bounds.x,
+            bounds.y + vertical,
+            bounds.width,
+            bounds.height - vertical * 2.,
+        );
+        let radius = 4.0_f32.min(face.height.min(face.width) * 0.5);
+        if self.selected || self.hovered || self.pressed {
+            let fill = if self.selected {
+                theme.selection_fill(self.hovered, self.pressed)
+            } else if self.pressed {
+                chrome.subtle_pressed
+            } else {
+                chrome.subtle_hover
+            };
+            editor_fill(scene, face, clip, radius, fill);
+        }
+        if self.focused {
+            shape_border(
+                scene,
+                face,
+                clip,
+                radius,
+                theme.metrics().border_width,
+                theme.tokens().focus,
+            );
+        }
+    }
+}
+
 pub(super) fn paint_flyout(scene: &mut Scene, bounds: Rect, viewport: Rect, theme: Theme) {
     let chrome = theme.chrome();
-    let radius = theme.metrics().surface_radius;
-    if theme.is_fluent() && chrome.shadow.a > 0. {
-        for (spread, offset, opacity) in [(4.0, 3.0, 0.25), (2.0, 2.0, 0.35), (1.0, 1.0, 0.4)] {
+    let radius = theme
+        .metrics()
+        .surface_radius
+        .min(bounds.width.min(bounds.height) * 0.5);
+    if theme.is_fluent() && !theme.is_high_contrast() && chrome.shadow.a > 0. {
+        for (spread, offset, opacity) in [
+            (6.0, 3.0, 0.08),
+            (4.0, 3.0, 0.16),
+            (3.0, 2.0, 0.20),
+            (2.0, 2.0, 0.24),
+            (1.0, 1.0, 0.32),
+        ] {
             scene.rounded_fill(
                 Rect::new(
                     bounds.x - spread,

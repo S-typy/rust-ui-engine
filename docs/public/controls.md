@@ -247,8 +247,10 @@ Ribbon выбирает эти
 ### Icon, Separator и иконки кнопок
 
 `icon(parent, symbol, layout)` создаёт самостоятельный Icon. `IconSymbol` содержит
-`Check`, `Close`, `Add`, `Remove`, `ChevronDown`, `ChevronRight`, `Save`, `Pin`,
-`FolderOpen`, `Copy`, `Edit`, `Eraser`, `Sun`, `Moon` и `Lock`.
+`Check`, `Close`, `Add`, `Remove`, `ChevronDown`, `ChevronUp`, `ChevronLeft`,
+`ChevronRight`, `Search`, `Filter`, `Calendar`, `Clock`, `Calculator`, `MoreHorizontal`,
+`Save`, `Pin`, `FolderOpen`, `Copy`, `Edit`, `Eraser`, `Sun`, `Moon`, `Lock`, `Eye`,
+`Backspace`, `GroupedList` и `FlatList`.
 Это собственная геометрия линий в системе 16×16, без шрифта, bitmap или внешних
 ресурсов. Auto-размеры равны 16×16 logical pixels; явные прямоугольные bounds
 равномерно масштабируют и центрируют геометрию по меньшей стороне. Толщина линии
@@ -338,6 +340,16 @@ scroll offset. Wheel delta имеет смысл желаемого смещен
 при resize и уменьшении extent offset ограничивается заново.
 
 ### Меню, DropDownButton и SplitButton
+
+В теме Fluent пункты меню выровнены по общему началу подписей. Отмеченная
+команда выводит галочку слева, подменю сохраняет стрелку справа. При смене
+состояния команды текст остаётся на месте. Стрелка раскрытия у кнопки меню
+смотрит вверх, пока оно открыто.
+
+При вертикальном размещении панель отделяется от владельца промежутком
+до 4 логических пикселей. У границы окна промежуток сокращается вплоть до
+нуля. Боковое подменю примыкает к строке. В режиме высокой контрастности
+контур панели сохраняется, тень отключается.
 
 `popup_menu(anchor, &[MenuItem])` сохраняет плоский профиль.
 `popup_menu_entries(anchor, &[MenuEntry])` принимает листья `Item(MenuItem)`,

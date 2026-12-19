@@ -1,6 +1,5 @@
 //! Selection rows and composite chrome share one retained interaction model.
 use super::*;
-use rust_desktop_ui_core::StrokeSegment;
 
 impl Controls {
     pub(super) fn paint_rich_surface(
@@ -17,7 +16,12 @@ impl Controls {
                 .is_some_and(|node| node.props.style.kind == LayoutKind::Grid)
             && matches!(
                 self.rich.composites.get(owner).map(|c| &c.kind),
-                Some(selection::CompositeKind::Spin(_) | selection::CompositeKind::Numeric(_))
+                Some(
+                    selection::CompositeKind::Spin(_)
+                        | selection::CompositeKind::Numeric(_)
+                        | selection::CompositeKind::Time(_)
+                        | selection::CompositeKind::DateTime(_)
+                )
             )
         {
             let state = self.button_paint_state(id).unwrap_or_default();
@@ -54,28 +58,15 @@ impl Controls {
                     );
                 }
             }
-            let half = 4.5_f32.min(bounds.width * 0.4).min(bounds.height * 0.5);
-            let cx = bounds.x + bounds.width * 0.5;
-            let cy = bounds.y + bounds.height * 0.5;
-            let dy = if *direction > 0 {
-                half * 0.5
-            } else {
-                -half * 0.5
-            };
-            let apex = Point::new(cx, cy - dy);
-            self.scene.stroke_path(
-                &[
-                    StrokeSegment {
-                        start: Point::new(cx - half, cy + dy),
-                        end: apex,
-                    },
-                    StrokeSegment {
-                        start: apex,
-                        end: Point::new(cx + half, cy + dy),
-                    },
-                ],
+            crate::primitives::paint_disclosure(
+                &mut self.scene,
+                if *direction > 0 {
+                    IconSymbol::ChevronUp
+                } else {
+                    IconSymbol::ChevronDown
+                },
+                bounds,
                 clip,
-                1.,
                 if enabled {
                     self.theme.tokens().text
                 } else {
@@ -167,10 +158,19 @@ impl Controls {
         let chrome = self.theme.chrome();
         let tokens = self.theme.tokens();
         let radius = if self.theme.is_fluent() { 4.0 } else { 0.0 };
-        if selected {
+        let fluent = self.theme.is_fluent() && !calendar_cell;
+        if fluent {
+            appearance::RowState {
+                selected,
+                hovered,
+                pressed: hovered && self.pressed == Some(id),
+                focused: focused && enabled,
+            }
+            .paint(&mut self.scene, bounds, clip, self.theme);
+        } else if selected {
             editor_fill(&mut self.scene, bounds, clip, radius, tokens.selected);
         }
-        if hovered {
+        if hovered && !fluent {
             editor_fill(
                 &mut self.scene,
                 bounds,
@@ -183,7 +183,10 @@ impl Controls {
                 },
             );
         }
-        if selected && !calendar_cell {
+        if selected
+            && !calendar_cell
+            && (!fluent || self.list_row_presentation(id) == ListItemPresentation::Plain)
+        {
             let height = 16.0_f32.min(bounds.height);
             let width = 3.0_f32.min(bounds.width);
             self.scene.rounded_fill(
@@ -202,22 +205,24 @@ impl Controls {
                 },
             );
         }
-        if focused && enabled {
+        if focused && enabled && !fluent {
             shape_border(&mut self.scene, bounds, clip, radius, 1.0, tokens.focus);
         }
         let label = control.label.clone();
         let indicator_width = self.paint_list_item_indicator(id, bounds, clip);
         if !label.is_empty() {
+            let inset = if calendar_cell {
+                4.
+            } else if fluent {
+                12.
+            } else {
+                10.
+            };
             let text_bounds = Rect::new(
-                bounds.x
-                    + indicator_width
-                    + if calendar_cell {
-                        4.0_f32.min(bounds.width)
-                    } else {
-                        10.0_f32.min(bounds.width)
-                    },
+                bounds.x + (indicator_width + inset).min(bounds.width),
                 bounds.y,
-                (bounds.width - indicator_width - if calendar_cell { 8.0 } else { 18.0 }).max(0.0),
+                (bounds.width - indicator_width - inset - if calendar_cell { 4. } else { 8. })
+                    .max(0.0),
                 bounds.height,
             );
             let mut run = TextRun {
