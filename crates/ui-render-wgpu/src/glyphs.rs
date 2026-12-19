@@ -21,10 +21,11 @@ struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) tint: vec4<f32>,
+    @location(2) @interpolate(flat) contrast: f32,
 };
 @vertex fn vs_main(@builtin(vertex_index) index: u32,
     @location(0) rect: vec4<f32>, @location(1) uv: vec4<f32>,
-    @location(2) tint: vec4<f32>) -> VertexOut {
+    @location(2) tint: vec4<f32>, @location(3) contrast: f32) -> VertexOut {
     var corners = array<vec2<f32>, 6>(vec2(0.0,0.0),vec2(1.0,0.0),vec2(0.0,1.0),
         vec2(0.0,1.0),vec2(1.0,0.0),vec2(1.0,1.0));
     let c = corners[index];
@@ -34,10 +35,18 @@ struct VertexOut {
         1.0 - p.y / viewport.dimensions.y * 2.0, 0.0, 1.0);
     out.uv = uv.xy + c * uv.zw;
     out.tint = tint;
+    out.contrast = contrast;
     return out;
 }
 @fragment fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
     let color = textureSample(atlas, atlas_sampler, input.uv);
+    if input.contrast > 0.0 {
+        // Adjust filtered mask coverage, never the run's opacity. The curve
+        // is monotone, fixes 0 and 1 and adds no ink outside the outline.
+        let coverage = color.a + input.contrast * color.a * (1.0 - color.a);
+        let alpha = coverage * input.tint.a;
+        return vec4(input.tint.rgb * alpha, alpha);
+    }
     return vec4(color.rgb * input.tint.rgb * input.tint.a, color.a * input.tint.a);
 }
 "#;
@@ -48,6 +57,7 @@ struct GlyphInstance {
     rect: [f32; 4],
     uv: [f32; 4],
     tint: [f32; 4],
+    contrast: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,12 +153,25 @@ impl<K: Eq + Hash + Clone> AtlasCache<K> {
     }
 }
 
+// Linear-light compositing makes partially covered dark stems look pale
+// at small sizes. Use the actual scaled em, not a glyph's bounding box:
+// capitals, accents and punctuation in a run need the same treatment.
+// Intrinsically colored glyphs always have a white tint in ui-text, so
+// they follow the original premultiplied path regardless of text color.
+fn mask_contrast([r, g, b, _]: [f32; 4], font_size_px: f32) -> f32 {
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let dark_ink = (1.0 - 2.0 * luminance).max(0.0);
+    let small_type = ((36.0 - font_size_px) / 18.0).clamp(0.0, 1.0);
+    0.85 * dark_ink * small_type
+}
+
 fn clipped_instance(
     bounds: Rect,
     clip: Rect,
     viewport: Rect,
     slot: Slot,
     tint: [f32; 4],
+    font_size_px: f32,
 ) -> Option<GlyphInstance> {
     let visible = bounds.intersection(clip)?.intersection(viewport)?;
     let size = ATLAS_SIZE as f32;
@@ -161,6 +184,7 @@ fn clipped_instance(
             visible.height / size,
         ],
         tint,
+        contrast: mask_contrast(tint, font_size_px),
     })
 }
 
@@ -316,7 +340,8 @@ impl GlyphRenderer {
             label: Some("ui-text-wgsl"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let attributes =
+            wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ui-text-pipeline"),
             layout: Some(&pipeline_layout),
@@ -422,9 +447,14 @@ impl GlyphRenderer {
                     slot.width as f32,
                     slot.height as f32,
                 );
-                if let Some(instance) =
-                    clipped_instance(bounds, glyph.clip, viewport, slot, linear_rgba(glyph.tint))
-                {
+                if let Some(instance) = clipped_instance(
+                    bounds,
+                    glyph.clip,
+                    viewport,
+                    slot,
+                    linear_rgba(glyph.tint),
+                    glyph.key.font_size_px(),
+                ) {
                     self.instances.push(instance);
                 }
             }
@@ -458,6 +488,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn contrast_follows_scaled_size_and_ink_luminance_independently_of_opacity() {
+        let black = [0.0, 0.0, 0.0, 1.0];
+        let normal = mask_contrast(black, 14.0);
+        assert!(normal > 0.0 && normal < 1.0);
+        assert_eq!(normal, mask_contrast([0.0, 0.0, 0.0, 0.4], 14.0));
+        assert_eq!(normal, mask_contrast(black, 18.0));
+        for tint in [[1.0, 1.0, 1.0, 0.3], [0.6, 0.6, 0.6, 1.0]] {
+            assert_eq!(mask_contrast(tint, 14.0), 0.0);
+        }
+        let muted = mask_contrast([0.15, 0.15, 0.15, 1.0], 14.0);
+        assert!(muted > 0.0 && muted < normal);
+        assert!(mask_contrast(black, 28.0) < normal);
+        assert!(mask_contrast(black, 28.0) > 0.0);
+        assert_eq!(mask_contrast(black, 36.0), 0.0);
+        assert_eq!(mask_contrast(black, 64.0), 0.0);
+    }
+
+    #[test]
     fn clipping_crops_geometry_and_uvs_by_the_same_physical_distance() {
         let slot = Slot {
             x: 101,
@@ -473,6 +521,7 @@ mod tests {
             Rect::new(0.0, 0.0, 25.0, 24.0),
             slot,
             tint,
+            14.0,
         )
         .unwrap();
         assert_eq!(instance.rect, [15.0, 12.0, 10.0, 12.0]);
@@ -482,7 +531,15 @@ mod tests {
         );
         assert_eq!(instance.tint, tint);
         assert!(
-            clipped_instance(bounds, Rect::new(0.0, 0.0, 5.0, 5.0), bounds, slot, tint).is_none()
+            clipped_instance(
+                bounds,
+                Rect::new(0.0, 0.0, 5.0, 5.0),
+                bounds,
+                slot,
+                tint,
+                14.0
+            )
+            .is_none()
         );
     }
 

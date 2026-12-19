@@ -36,9 +36,21 @@ raster bearings. Effective clipping is the intersection of the run bounds and
 explicit clip. Selection and caret geometry remain unclipped, so the host can
 scroll them into view.
 
-Fractional outline raster offsets follow the same screen coordinates as layout:
-positive Y moves ink downward. Quarter-pixel glyph caching preserves that direction across
-integer pixel boundaries and display scales.
+Fractional outline offsets use the same screen coordinates as layout.
+Positive Y moves ink downward. Each physical coordinate rounds to the nearest
+quarter pixel for rasterization, with ties toward increasing coordinates.
+Rounding can carry into the next pixel even at negative positions. The error
+is at most one eighth of a pixel per axis. The original shaped positions
+continue to drive line breaking, hit testing, selection and carets.
+
+The GPU adjusts edge coverage for small, dark outline text to keep fine
+strokes visible on light surfaces. The adjustment uses linear foreground
+luminance and `GlyphKey::font_size_px()`, including inline sizes and display
+scale. It has full strength through 18 physical pixels and tapers to zero at
+36. It leaves fully transparent and fully covered pixels unchanged. The shader
+applies foreground opacity after adjusting coverage. Light ink with relative
+luminance of at least 0.5 and color glyphs retain the original blend.
+The adjustment leaves the cached mask available for reuse with other colors.
 
 Each `RasterGlyph` carries an opaque `GlyphKey`, an `Arc<GlyphBitmap>`, and a tint.
 Bitmaps use straight RGBA: outline masks contain white RGB and coverage alpha;

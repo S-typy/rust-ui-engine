@@ -647,3 +647,76 @@ fn render_ribbon_visual_states() {
         }
     }
 }
+
+/// Compare the same type sizes and weights at real device scales.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_typography_visual_states() {
+    use rust_desktop_ui_controls::Theme;
+    use rust_desktop_ui_core::{Rect, Scene, TextAlign, TextRun};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    let (width, height) = (688., 256.);
+    for (theme, name) in [(Theme::FluentLight, "light"), (Theme::FluentDark, "dark")] {
+        let t = theme.tokens();
+        let mut scene = Scene::default();
+        scene.fill(Rect::new(0., 0., width, height), t.surface);
+        let sizes = [12., 13., 14., 16., 18., 20., 24.];
+        for (row, size) in sizes.into_iter().enumerate() {
+            let y = 12. + row as f32 * 33.;
+            for (x, w, text, font_size, weight, color) in [
+                (16., 56., format!("{size} DIP"), 12., 400, t.muted),
+                (80., 216., "Рабочая запись".into(), size, 400, t.text),
+                (304., 196., "Согласовано".into(), size, 600, t.text),
+                (508., 164., "12 345,67 ₽".into(), size, 400, t.text),
+            ] {
+                let bounds = Rect::new(x, y, w, 33.);
+                scene.text(TextRun {
+                    bounds,
+                    clip: bounds,
+                    text,
+                    font_size,
+                    weight,
+                    align: TextAlign::Start,
+                    color,
+                    wrap: false,
+                    sensitive: false,
+                });
+            }
+        }
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let bitmap = gpu
+                .render(
+                    &scene,
+                    [(width * scale) as u32, (height * scale) as u32],
+                    scale,
+                )
+                .unwrap();
+            let bg = &bitmap.pixels()[..3];
+            for row in 0..sizes.len() {
+                let top = ((12. + row as f32 * 33.) * scale).ceil() as usize;
+                let bottom = ((45. + row as f32 * 33.) * scale).floor() as usize;
+                for (left, right) in [(16., 72.), (80., 296.), (304., 500.), (508., 672.)] {
+                    let mut ink = 0;
+                    for y in top..bottom {
+                        for x in (left * scale).ceil() as usize..(right * scale).floor() as usize {
+                            let p = (y * bitmap.width() as usize + x) * 4;
+                            ink += usize::from(bitmap.pixels()[p..p + 3] != *bg);
+                        }
+                    }
+                    assert!(ink > 30, "{name} {scale} row {row} column {left}");
+                }
+            }
+            if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                let file = format!("type-{name}-{}.png", (scale * 100.) as u32);
+                std::fs::write(
+                    std::path::Path::new(&dir).join(file),
+                    encode_bitmap_png(&bitmap).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
+}

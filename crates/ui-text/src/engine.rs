@@ -71,6 +71,13 @@ pub struct GlyphKey {
     skew: u32,
 }
 
+impl GlyphKey {
+    /// Physical font size after shaping, including inline overrides and display scale.
+    pub fn font_size_px(&self) -> f32 {
+        f32::from_bits(self.size)
+    }
+}
+
 /// Straight RGBA pixels: white RGB with alpha for outlines, original color for emoji.
 #[derive(Debug)]
 pub struct GlyphBitmap {
@@ -582,14 +589,16 @@ impl TextEngine {
                     if !x.is_finite() || !y.is_finite() {
                         return Err(TextError::InvalidRun);
                     }
+                    let (origin_x, x_fraction) = raster_origin(x);
+                    let (origin_y, y_fraction) = raster_origin(y);
                     let key = GlyphKey {
                         font: font.data.id(),
                         font_index: font.index,
                         glyph: glyph.id,
                         size: font_run.font_size().to_bits(),
                         coords: Arc::clone(&coords),
-                        x_fraction: ((x - x.floor()) * 4.0).floor() as u8,
-                        y_fraction: ((y - y.floor()) * 4.0).floor() as u8,
+                        x_fraction,
+                        y_fraction,
                         embolden: font_run.synthesis().embolden(),
                         skew: font_run.synthesis().skew().unwrap_or(0.0).to_bits(),
                     };
@@ -598,7 +607,7 @@ impl TextEngine {
                         rasterized_glyphs += 1;
                         color_glyphs += usize::from(image.color);
                         let position =
-                            Point::new(x.floor() + image.left as f32, y.floor() - image.top as f32);
+                            Point::new(origin_x + image.left as f32, origin_y - image.top as f32);
                         let glyph_bounds = Rect::new(
                             position.x,
                             position.y,
@@ -874,7 +883,7 @@ impl TextEngine {
             .font_keys
             .entry((key.font, key.font_index))
             .or_default();
-        let size = f32::from_bits(key.size);
+        let size = key.font_size_px();
         let mut scaler = self
             .scale_context
             .builder(font_ref)
@@ -985,6 +994,17 @@ impl TextEngine {
     }
 }
 
+// Choose the closest cached outline phase. Carry phase four into the pixel
+// origin instead of caching a duplicate of phase zero. Splitting first also
+// keeps large finite coordinates finite and handles negative positions.
+fn raster_origin(value: f32) -> (f32, u8) {
+    let pixel = value.floor();
+    match ((value - pixel) * 4.0).round() as u8 {
+        4 => (pixel + 1.0, 0),
+        phase => (pixel, phase),
+    }
+}
+
 fn caret_distance(rect: Rect, point: Point) -> f32 {
     let dx = point.x - rect.x;
     let dy = if point.y < rect.y {
@@ -1054,6 +1074,22 @@ mod tests {
             engine.prepare(&run, 1.).unwrap().font_runs()[0].font_name,
             "Segoe UI Semibold"
         );
+    }
+
+    #[test]
+    fn raster_origin_uses_nearest_quarter_across_negative_and_positive_pixels() {
+        for step in -512..=512 {
+            let value = step as f32 / 128.0;
+            let (origin, phase) = raster_origin(value);
+            assert!(phase < 4);
+            assert_eq!(origin.fract(), 0.0);
+            let actual = origin + f32::from(phase) * 0.25;
+            assert!((actual - value).abs() <= 0.125);
+            assert_eq!(raster_origin(value + 1.0), (origin + 1.0, phase));
+        }
+        assert_eq!(raster_origin(-0.1), (0.0, 0));
+        assert_eq!(raster_origin(0.9), (1.0, 0));
+        assert_eq!(raster_origin(f32::MAX), (f32::MAX, 0));
     }
 
     #[test]

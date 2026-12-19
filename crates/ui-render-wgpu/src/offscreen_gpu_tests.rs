@@ -134,3 +134,59 @@ fn offscreen_gpu_shared_scene_alpha_clip_cache_and_stride() {
         assert!(renderer.render(&scene, [0, 1], scale).is_err());
     }
 }
+
+#[test]
+#[ignore = "requires a native hardware GPU"]
+fn small_text_coverage_precedes_opacity_and_leaves_light_ink_and_large_text_alone() {
+    use rust_desktop_ui_text::TextEngine;
+
+    let mut renderer = block_on(OffscreenRenderer::new()).unwrap();
+    let mut engine = TextEngine::new();
+    let black = Color::rgb(0, 0, 0);
+    let white = Color::rgb(255, 255, 255);
+    let bounds = Rect::new(0.0, 0.0, 80.0, 80.0);
+    // Reuse the same cached mask across different foregrounds and opacities.
+    // The last two cases also check physical font size at high DPI.
+    for (size, scale, ink, opacity, gain) in [
+        (14.0, 1.0, black, 1.0, 0.85),
+        (14.0, 1.0, black, 0.5, 0.85),
+        (14.0, 1.0, white, 1.0, 0.0),
+        (14.0, 1.0, black, 0.0, 0.85),
+        (18.0, 1.5, black, 1.0, 0.425),
+        (18.0, 2.0, black, 1.0, 0.0),
+    ] {
+        let run = TextRun::new("W", bounds, Color { a: opacity, ..ink }, size);
+        let prepared = engine.prepare(&run, scale).unwrap();
+        assert_eq!(prepared.glyphs.len(), 1);
+        let glyph = &prepared.glyphs[0];
+        assert_eq!(glyph.key.font_size_px(), size * scale);
+        let mut scene = Scene::default();
+        scene.fill(bounds, if ink == black { white } else { black });
+        scene.text(run);
+        let width = (bounds.width * scale) as u32;
+        let frame = renderer.render(&scene, [width; 2], scale).unwrap();
+        let mut partial = 0;
+        for (i, p) in glyph.bitmap.rgba.chunks_exact(4).enumerate() {
+            let x = glyph.position.x as i32 + (i % glyph.bitmap.width as usize) as i32;
+            let y = glyph.position.y as i32 + (i / glyph.bitmap.width as usize) as i32;
+            if !(0..width as i32).contains(&x) || !(0..width as i32).contains(&y) {
+                continue;
+            }
+            let a = f32::from(p[3]) / 255.0;
+            partial += usize::from((0.2..0.8).contains(&a));
+            let amount = opacity * (a + gain * a * (1.0 - a));
+            let linear = if ink == black { 1.0 - amount } else { amount };
+            let expected = (linear_to_srgb(linear) * 255.0).round() as u8;
+            let offset = (y as usize * width as usize + x as usize) * 4;
+            let rgb = &frame.pixels()[offset..offset + 3];
+            // Near black a single fixed-point blend step can span several
+            // sRGB codes. Bound that error in linear light as well.
+            assert!(
+                rgb.iter().all(|v| v.abs_diff(expected) <= 2
+                    || (srgb_to_linear(f32::from(*v) / 255.0) - linear).abs() <= 1.0 / 255.0),
+                "size {size} scale {scale} opacity {opacity} coverage {a}: {rgb:?} vs {expected}"
+            );
+        }
+        assert!(partial > 0);
+    }
+}
