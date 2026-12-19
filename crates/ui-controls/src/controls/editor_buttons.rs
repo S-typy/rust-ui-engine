@@ -326,6 +326,23 @@ impl Controls {
             if spin {
                 self.arrange_spin_steps(composite, stacked, &mut mutations);
             }
+            // Compact just the automatic glyph columns in a cell. Configured
+            // widths and touch targets retain their requested size.
+            let cell = self.controls[&composite.parts.editor]
+                .cell_presentation(self.theme)
+                .is_some()
+                && self.theme.density() != crate::ThemeDensity::Touch;
+            let width = |id: &WidgetId| {
+                let preferred = self.rich.button_settings[id].width;
+                if cell
+                    && self.rich.automatic_button_widths.contains(id)
+                    && self.button_content(*id).is_none()
+                {
+                    preferred.min(24.)
+                } else {
+                    preferred
+                }
+            };
             let mut steps = 0.0_f32;
             let mut other = 0.0;
             for id in &composite.parts.buttons {
@@ -339,9 +356,9 @@ impl Controls {
                         Some(selection::RichAction::Step { .. })
                     )
                 {
-                    steps = steps.max(settings.width);
+                    steps = steps.max(width(id));
                 } else {
-                    other += settings.width;
+                    other += width(id);
                 }
             }
             let desired = steps + other;
@@ -352,10 +369,9 @@ impl Controls {
                 1.0
             };
             for &id in &composite.parts.buttons {
-                let settings = self.rich.button_settings[&id];
                 let original = &self.runtime.tree().node(id).unwrap().props.style;
                 let mut style = original.clone();
-                style.width = Length::Px(settings.width * scale);
+                style.width = Length::Px(width(&id) * scale);
                 if spin {
                     let row = match self.rich.actions.get(&id) {
                         Some(selection::RichAction::Step { direction, .. }) => {

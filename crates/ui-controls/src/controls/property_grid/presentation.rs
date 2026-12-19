@@ -9,6 +9,7 @@ pub(in crate::controls) enum ValueMark {
     Swatch(Srgba8),
     Percent(u8),
     Choice,
+    Popup(IconSymbol),
 }
 
 impl ValueMark {
@@ -116,7 +117,12 @@ impl ValueMark {
                 }
                 text.width = label_width;
             }
-            Self::Choice if text.width >= 40. => {
+            Self::Popup(symbol) if theme.uses_fluent_shades() && text.width >= 40. => {
+                let icon = Rect::new(end - 16., middle - 8., 16., 16.);
+                crate::primitives::paint_icon(scene, symbol, icon, clip, theme.tokens().muted);
+                text.width -= 18.;
+            }
+            Self::Choice | Self::Popup(IconSymbol::ChevronDown) if text.width >= 40. => {
                 crate::primitives::paint_icon(
                     scene,
                     IconSymbol::ChevronDown,
@@ -236,7 +242,20 @@ pub(super) fn action_icon(
         },
     )?;
     ui.set_button_chrome(id, ButtonChrome::Flat)?;
-    ui.set_button_icon(id, Some(ButtonIcon::new(icon)))?;
+    ui.set_button_style(
+        id,
+        ButtonStyle {
+            padding: Some(Edges::all(4.)),
+            ..Default::default()
+        },
+    )?;
+    ui.set_button_icon(
+        id,
+        Some(ButtonIcon {
+            size: 14.,
+            ..ButtonIcon::new(icon)
+        }),
+    )?;
     ui.set_automation_name(id, name)?;
     ui.set_tooltip(id, name)?;
     Ok(id)

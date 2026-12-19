@@ -815,6 +815,13 @@ impl Controls {
         } else {
             None
         };
+        let presentation = match &recipe {
+            _ if grid.source.presentation.view != GridViewMode::Table => None,
+            GridRecipe::BuiltIn(DataFormEditorFactory::CheckBox) => None,
+            GridRecipe::BuiltIn(DataFormEditorFactory::Numeric(_)) => Some(CellEditor::Number),
+            GridRecipe::BuiltIn(_) => Some(CellEditor::Table),
+            GridRecipe::Custom(custom) => custom.choice().map(|_| CellEditor::Table),
+        };
         if let GridRecipe::BuiltIn(recipe) = &recipe {
             let text = super::super::data_form::checked_format(recipe, &schema, &expected)?;
             self.measure_text(&text, 4096.0, false)?;
@@ -860,6 +867,7 @@ impl Controls {
             self.remove(host)?;
             return Err(e);
         }
+        self.controls.get_mut(&editor).unwrap().cell_editor = presentation;
         if let Some(style) = text_style
             && let Err(e) = self.set_edit_box_style(editor, style)
         {

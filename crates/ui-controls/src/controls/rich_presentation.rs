@@ -99,6 +99,16 @@ impl Controls {
                 }
                 return Ok(true);
             }
+            if let Some(cell) = control.cell_presentation(self.theme) {
+                cell.paint(
+                    &mut self.scene,
+                    bounds,
+                    clip,
+                    style,
+                    enabled && control.validation_error.is_some(),
+                );
+                return Ok(true);
+            }
             let focus =
                 self.motion
                     .editor(id, &mut style, enabled, control.validation_error.is_some());

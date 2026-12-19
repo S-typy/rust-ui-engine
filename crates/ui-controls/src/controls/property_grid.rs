@@ -715,6 +715,20 @@ impl PropertyGrid {
                 if inplace_text {
                     style_inplace_text(ui, owner, editor, edit)?;
                 }
+                // A popup changes the draft and its available width, not the
+                // height of the property or the rows after it.
+                let popup_cell = family.is_none()
+                    && (!descriptor.choices.is_empty()
+                        || matches!(
+                            recipe,
+                            DataFormEditorFactory::Date(_) | DataFormEditorFactory::Time(_)
+                        ));
+                if popup_cell {
+                    fit_property_editor(ui, owner)?;
+                }
+                if (inplace_text || popup_cell) && ui.document(editor).is_some() {
+                    ui.controls.get_mut(&editor).unwrap().cell_editor = Some(CellEditor::Property);
+                }
                 let menu_button =
                     if (numeric && inplace_text || color_cell) && !descriptor.metadata.read_only {
                         Some(row_commands::button(ui, host, label)?)
@@ -1560,6 +1574,29 @@ impl PropertyGrid {
                     .position(|p| ui.flyout_descendant(target, p.row))
             {
                 let p = &self.properties[index];
+                // The trailing glyph belongs to the passive value. Once editing
+                // starts, Apply occupies this part of the row. Consume the press
+                // so that the newly mounted action cannot accept the draft.
+                if !p.active
+                    && target == p.edit
+                    && ui.theme.uses_fluent_shades()
+                    && ui.effective_enabled(target)
+                    && matches!(
+                        ui.controls[&target].inspector_part,
+                        Some(InspectorPart::Value(ValueMark::Popup(_)))
+                    )
+                    && ui
+                        .runtime
+                        .bounds(target)
+                        .is_some_and(|b| b.width >= 56. && position.x >= b.x + b.width - 24.)
+                {
+                    let owner = p.owner;
+                    let name = p.schema.name.clone();
+                    self.begin_edit(ui, &name)?;
+                    ui.update(ui.viewport)?;
+                    ui.open_editor_popup(owner)?;
+                    return Ok(true);
+                }
                 if !p.active
                     && p.inplace_text
                     && !p.descriptor.metadata.read_only
@@ -1694,6 +1731,10 @@ fn style_inplace_text(
     } else {
         ui.set_edit_box_style(editor, style)?;
     }
+    fit_property_editor(ui, owner)
+}
+
+fn fit_property_editor(ui: &mut Controls, owner: WidgetId) -> Result<(), ControlError> {
     // The inspector owns the line height, including composite spin/button editors.
     ui.rich.automatic_heights.remove(&owner);
     ui.edit_props(owner, |n| {

@@ -791,3 +791,67 @@ fn inspector_hover_covers_both_columns_but_keeps_the_selected_property() {
     ui.update(size).unwrap();
     assert!(!hot(&ui));
 }
+
+#[test]
+fn choice_cell_uses_row_metrics_and_respects_button_width_overrides() {
+    use crate::{ThemeConfig, ThemeDensity, ThemeMode};
+    let mut name = PropertyDescriptor::new("name");
+    name.choices = vec!["One".into(), "Two".into()];
+    let source = Rc::new(RefCell::new(
+        DataSource::new(CollectionAdapter::new(
+            DataTable::new(
+                TableSchema::new(vec![FieldSchema::new("name", FieldType::Text)]).unwrap(),
+                vec![DataRow::new(1, vec![CellValue::Text("One".into())])],
+            )
+            .unwrap(),
+        ))
+        .unwrap(),
+    ));
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let root = ui.root();
+    let size = Size::new(600., 400.);
+    let mut grid = PropertyGrid::mount(
+        &mut ui,
+        root,
+        source,
+        &[1],
+        PropertyGridSettings {
+            properties: vec![name],
+            ..Default::default()
+        },
+        &DataFormFactories::default(),
+        LayoutStyle {
+            width: Length::Px(540.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.update(size).unwrap();
+    let row = grid.property_row("name").unwrap();
+    let height = ui.runtime.bounds(row).unwrap().height;
+    grid.begin_edit(&mut ui, "name").unwrap();
+    ui.update(size).unwrap();
+    let editor = grid.property_editor("name").unwrap();
+    let owner = ui.rich_owner(editor).unwrap();
+    let button = ui.rich.composites[&owner].parts.buttons[0];
+    for (density, width) in [
+        (ThemeDensity::Comfortable, 24.),
+        (ThemeDensity::Touch, 40.),
+        (ThemeDensity::Compact, 24.),
+    ] {
+        ui.set_theme(Theme::Configured(
+            ThemeConfig::new(ThemeMode::Dark).with_density(density),
+        ))
+        .unwrap();
+        ui.update(size).unwrap();
+        assert_eq!(ui.runtime.bounds(row).unwrap().height, height);
+        assert_eq!(ui.runtime.bounds(button).unwrap().width, width);
+        assert_eq!(ui.document(editor).unwrap().text(), "One");
+    }
+    let mut settings = ui.editor_button_settings(button).unwrap();
+    settings.width = 37.;
+    ui.set_editor_button_settings(button, settings).unwrap();
+    ui.update(size).unwrap();
+    assert_eq!(ui.runtime.bounds(button).unwrap().width, 37.);
+    assert_eq!(ui.runtime.bounds(row).unwrap().height, height);
+}

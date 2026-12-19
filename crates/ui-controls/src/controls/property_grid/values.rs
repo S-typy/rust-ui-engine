@@ -206,6 +206,11 @@ pub(super) fn present(ui: &mut Controls, p: &mut Property) -> Result<(), Control
         .as_ref()
         .unwrap_or(&p.schema.title);
     let accepted = aggregate(&p.baseline);
+    let direct_popup = writable
+        && p.baseline.len() == 1
+        && p.specialized.is_none()
+        && ui.button_content(p.edit).is_none()
+        && matches!(&accepted,PropertyValue::Uniform(v) if *v!=CellValue::Null);
     let mark = match (&accepted, p.descriptor.preview) {
         (PropertyValue::Uniform(CellValue::Text(raw)), PropertyPreview::Color) => raw
             .parse::<Srgba8>()
@@ -227,7 +232,16 @@ pub(super) fn present(ui: &mut Controls, p: &mut Property) -> Result<(), Control
                 ValueMark::Check(state)
             }
         }
-        _ if !p.descriptor.choices.is_empty() => ValueMark::Choice,
+        _ if !p.descriptor.choices.is_empty() => {
+            if direct_popup {
+                ValueMark::Popup(IconSymbol::ChevronDown)
+            } else {
+                ValueMark::Choice
+            }
+        }
+        _ if direct_popup && matches!(p.recipe, DataFormEditorFactory::Date(_)) => {
+            ValueMark::Popup(IconSymbol::Calendar)
+        }
         _ => ValueMark::Plain,
     };
     ui.controls.get_mut(&p.edit).unwrap().inspector_part = Some(InspectorPart::Value(mark));

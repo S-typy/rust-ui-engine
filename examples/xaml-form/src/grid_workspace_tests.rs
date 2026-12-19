@@ -1005,3 +1005,178 @@ fn grouped_workspace_header_gestures_sort_real_records_and_groups() {
     click(&mut ui, Point::new(panel.x + 15., panel.y + 14.));
     assert_eq!(group(&ui), first);
 }
+
+/// Compare the live editor with the underlying row, including composite buttons.
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_cell_visual_states() {
+    use rust_desktop_ui_core::InputEvent;
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_platform_winit::{DesktopApp, PlatformEvent};
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::Theme as WindowTheme;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    for (mode, variant) in [(WindowTheme::Light, "light"), (WindowTheme::Dark, "dark")] {
+        let mut definition = crate::generated_grid_workspace::window_definition();
+        definition.theme = mode;
+        let mut grid =
+            crate::form::Form::new_with_model(definition, false, Some(demo::model().unwrap()))
+                .unwrap();
+        let id = grid.view.find_name("WorkspaceGrid").unwrap();
+        let mut properties = crate::generated_property_editors::window_definition();
+        properties.theme = mode;
+        let mut inspector = crate::form::Form::new(properties, false).unwrap();
+        for form in [&mut grid, &mut inspector] {
+            form.ui.set_visual_transitions(false);
+            form.event(PlatformEvent::Input(InputEvent::WindowFocused(true)))
+                .unwrap();
+        }
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut capture =
+                |form: &crate::form::Form,
+                 name: &str,
+                 size: Size,
+                 editor_bounds: Option<rust_desktop_ui_core::Rect>| {
+                    let bitmap = gpu
+                        .render(
+                            form.ui.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(b) = editor_bounds {
+                        let tokens = form.ui.theme().tokens();
+                        let ink = if name == "table-error" {
+                            tokens.error
+                        } else {
+                            tokens.focus
+                        };
+                        let rgb = [ink.r, ink.g, ink.b].map(|v| (v * 255.).round() as u8);
+                        // Probe across each intended edge away from glyphs. Fractional
+                        // origins can round to either side of the logical boundary.
+                        let line = |x: f32, y: f32, vertical: bool| {
+                            let (x, y) = ((x * scale).round() as i32, (y * scale).round() as i32);
+                            let count = (-3..=3)
+                                .filter(|d| {
+                                    let (px, py) = if vertical { (x + d, y) } else { (x, y + d) };
+                                    let i = ((py as u32 * bitmap.width() + px as u32) * 4) as usize;
+                                    bitmap.pixels()[i..i + 3]
+                                        .iter()
+                                        .zip(rgb)
+                                        .all(|(&v, c)| v.abs_diff(c) <= 1)
+                                })
+                                .count();
+                            assert_eq!(count, 1, "{name} {variant} {scale} at {x},{y}");
+                        };
+                        line(b.x + 12., b.y + b.height, false);
+                        if name.starts_with("table-") {
+                            line(b.x + 12., b.y, false);
+                            line(b.x, b.y + b.height * 0.5, true);
+                            line(b.x + b.width, b.y + b.height * 0.5, true);
+                        }
+                    }
+                    if let Some(dir) = std::env::var_os("UI_VISUAL_FRAME_DIR") {
+                        let file = format!("{name}-{variant}-{}.png", (scale * 100.) as u32);
+                        std::fs::write(
+                            std::path::Path::new(&dir).join(file),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                };
+            let size = Size::new(1360., 900.);
+            grid.update(size, scale).unwrap();
+            grid.update(size, scale).unwrap();
+            let top = Size::new(size.width, 320.);
+            capture(&grid, "table-idle", top, None);
+            for (name, field) in [
+                ("text", "Title"),
+                ("date", "Due"),
+                ("number", "Quantity"),
+                ("price", "Price"),
+                ("error", "Quantity"),
+            ] {
+                grid.ui.begin_grid_edit(id, i64::MIN, field).unwrap();
+                let editor = grid.ui.grid_editor(id).unwrap();
+                if name == "error" {
+                    grid.ui.set_text(editor, "abc").unwrap();
+                    assert!(!grid.ui.commit_grid_edit(id).unwrap());
+                }
+                grid.update(size, scale).unwrap();
+                grid.update(size, scale).unwrap();
+                let mut host = editor;
+                while grid.ui.runtime.tree().parent(host) != Some(id) {
+                    host = grid.ui.runtime.tree().parent(host).unwrap();
+                }
+                let b = grid.ui.runtime.bounds(host).unwrap();
+                assert!(grid.ui.runtime.bounds(editor).unwrap().width > 0.);
+                capture(&grid, &format!("table-{name}"), top, Some(b));
+                grid.ui.cancel_grid_edit(id).unwrap();
+                grid.update(size, scale).unwrap();
+            }
+            let size = Size::new(660., 525.);
+            inspector.update(size, scale).unwrap();
+            inspector.update(size, scale).unwrap();
+            capture(&inspector, "property-idle", size, None);
+            for (name, field) in [
+                ("text", "author"),
+                ("choice", "status"),
+                ("date", "created"),
+                ("time", "time"),
+            ] {
+                let pg = inspector.view.property_grids.values_mut().next().unwrap();
+                let row = pg.property_row(field).unwrap();
+                let row_bounds = inspector.ui.runtime.bounds(row);
+                let editor = pg.property_editor(field).unwrap();
+                let before = inspector
+                    .ui
+                    .scene()
+                    .texts
+                    .iter()
+                    .find(|t| {
+                        t.clip.intersection(row_bounds.unwrap()).is_some() && t.bounds.x > 280.
+                    })
+                    .unwrap()
+                    .bounds;
+                pg.begin_edit(&mut inspector.ui, field).unwrap();
+                inspector.update(size, scale).unwrap();
+                inspector.update(size, scale).unwrap();
+                assert_eq!(
+                    row_bounds,
+                    inspector.ui.runtime.bounds(row),
+                    "{field}: row shifted"
+                );
+                let b = inspector.ui.runtime.bounds(editor).unwrap();
+                assert_eq!(b.height, row_bounds.unwrap().height - 1.);
+                let value = inspector.ui.document(editor).unwrap().text();
+                let run = inspector
+                    .ui
+                    .scene()
+                    .texts
+                    .iter()
+                    .find(|t| t.text == value && t.clip.intersection(b).is_some())
+                    .unwrap();
+                assert!(
+                    (before.x - run.bounds.x).abs() < 0.5 && (before.y - run.bounds.y).abs() < 0.5,
+                    "{field}: {:?} -> {:?}",
+                    before,
+                    run.bounds
+                );
+                capture(&inspector, &format!("property-{name}"), size, Some(b));
+                inspector
+                    .view
+                    .property_grids
+                    .values_mut()
+                    .next()
+                    .unwrap()
+                    .cancel(&mut inspector.ui, field)
+                    .unwrap();
+                inspector.update(size, scale).unwrap();
+            }
+        }
+    }
+}

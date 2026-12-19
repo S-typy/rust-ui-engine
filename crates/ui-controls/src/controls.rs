@@ -587,6 +587,8 @@ impl Kind {
         }
     }
 }
+use appearance::CellEditor;
+
 struct Control {
     kind: Kind,
     label: String,
@@ -610,6 +612,7 @@ struct Control {
     button_content_layout: ButtonContentLayout,
     button_chrome: ButtonChrome,
     inspector_part: Option<property_grid::InspectorPart>,
+    cell_editor: Option<CellEditor>,
     key_tip: Option<String>,
     split_parts: Option<SplitButton>,
     split_owner: Option<WidgetId>,
@@ -1620,6 +1623,7 @@ impl Controls {
                 button_content_layout: ButtonContentLayout::default(),
                 button_chrome: ButtonChrome::default(),
                 inspector_part: None,
+                cell_editor: None,
                 key_tip: None,
                 split_parts: None,
                 split_owner: None,
@@ -4149,7 +4153,9 @@ impl Controls {
             let enabled = self.effective_enabled(id);
             let editor_style = self.edit_box_visual_state(id).map(|state| {
                 let control = &self.controls[&id];
-                let mut style = control.edit_box_style.resolve(self.theme, state);
+                let mut style = control
+                    .effective_editor_style(self.theme, control.edit_box_style)
+                    .resolve(self.theme, state);
                 if state != EditBoxVisualState::Disabled && control.validation_error.is_some() {
                     style.apply_invalid(self.theme, control.edit_box_style.invalid);
                 }
@@ -4167,13 +4173,14 @@ impl Controls {
             let menu = menu_item.is_some();
             if let Some(mut style) = editor_style {
                 if self.rich_owner(id).is_none() {
-                    let focus = self.motion.editor(
-                        id,
-                        &mut style,
-                        enabled,
-                        self.controls[&id].validation_error.is_some(),
-                    );
-                    style.paint_frame(&mut self.scene, bounds, clip, self.theme, focus);
+                    let control = &self.controls[&id];
+                    let invalid = enabled && control.validation_error.is_some();
+                    if let Some(cell) = control.cell_presentation(self.theme) {
+                        cell.paint(&mut self.scene, bounds, clip, style, invalid);
+                    } else {
+                        let focus = self.motion.editor(id, &mut style, enabled, invalid);
+                        style.paint_frame(&mut self.scene, bounds, clip, self.theme, focus);
+                    }
                 }
             } else {
                 if menu {
@@ -4298,7 +4305,10 @@ impl Controls {
                 control.display_label(&self.commands).to_owned()
             };
             let editable = matches!(control.kind, Kind::TextBox(_));
-            let align = if control.kind.clickable()
+            let cell = control.cell_presentation(self.theme);
+            let align = if cell == Some(CellEditor::Number) {
+                TextAlign::End
+            } else if control.kind.clickable()
                 && !matches!(control.kind, Kind::CheckBox | Kind::MenuItem)
             {
                 TextAlign::Center
@@ -4439,6 +4449,15 @@ impl Controls {
                     .prepare(&run, 1.0)
                     .map_err(|e| ControlError::Text(e.to_string()))?;
                 if !control.single_line {
+                    // A plain property uses a wrapping document. Center a short value
+                    // like its preview, retaining the normal scroll origin for overflow.
+                    if cell == Some(CellEditor::Property) && layout.height < text_bounds.height {
+                        run.bounds.y += (text_bounds.height - layout.height) * 0.5;
+                        layout = self
+                            .engine
+                            .prepare(&run, 1.)
+                            .map_err(|e| ControlError::Text(e.to_string()))?;
+                    }
                     let offset = control
                         .text_scroll
                         .clamp(0.0, (layout.height - text_bounds.height).max(0.0));
@@ -4454,7 +4473,12 @@ impl Controls {
                 }
                 if control.single_line {
                     // Center against actual document metrics, never placeholder glyphs.
-                    let padding = ((text_bounds.height - layout.height.ceil()) * 0.5).max(0.0);
+                    let height = if cell.is_some() {
+                        layout.height
+                    } else {
+                        layout.height.ceil()
+                    };
+                    let padding = ((text_bounds.height - height) * 0.5).max(0.0);
                     run.bounds.y = text_bounds.y + padding;
                     run.bounds.height = (text_bounds.height - padding).max(0.0);
                     // Give an unwrapped RTL line its full intrinsic width before

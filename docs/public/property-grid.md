@@ -208,6 +208,17 @@ resize feedback.
 
 ## Cell editors
 
+The built-in text, choice, date and time editors fit the same 28 DIP value area
+as their previews. The separator takes one additional DIP. A wrapped name or
+a custom template may require more space. In the built-in Fluent themes the
+focused field and its buttons share a single bottom line.
+
+For a single writable object with a non-null value, click the arrow on a
+plain choice or the calendar icon on a date to open the popup directly.
+Clicking the caption of the value still enters edit mode. Escape closes
+the popup first. A second Escape cancels the draft. The Apply button
+remains available for explicit confirmation.
+
 Set `Editor` on a property to choose the control that prepares its typed value.
 When a row requires explicit confirmation, its Apply action writes to all selected
 objects in one transaction. Escape restores the accepted value. An open popup

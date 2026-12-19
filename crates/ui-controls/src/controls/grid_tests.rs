@@ -1602,3 +1602,50 @@ fn observable_grid_accepts_new_selected_key_before_first_layout() {
             .any(|row| row.selected && row.key == RowKey(1000))
     );
 }
+
+#[test]
+fn numeric_cell_keeps_caret_and_selection_inside_the_value_area() {
+    let (mut ui, grid, source) = setup(2);
+    ui.set_grid_editor_factory(grid, "amount", "Auto", &DataFormFactories::default())
+        .unwrap();
+    frame(&mut ui);
+    ui.begin_grid_edit(grid, -10, "amount").unwrap();
+    let editor = ui.grid_editor(grid).unwrap();
+    for value in ["7", "123456789012345678901234567890"] {
+        ui.set_text(editor, value).unwrap();
+        for index in [value.len(), 0, value.len()] {
+            ui.set_editor_selection(editor, index, index).unwrap();
+            frame(&mut ui);
+            let area = ui.runtime.bounds(editor).unwrap();
+            let caret = ui.caret_bounds().unwrap();
+            assert!(
+                caret.x >= area.x + 7.5 && caret.x + caret.width <= area.x + area.width - 4.5,
+                "{value}@{index}: {area:?} {caret:?}"
+            );
+            if index > 0 {
+                assert!(caret.x > area.x + area.width - 9.);
+            }
+        }
+    }
+    ui.set_text(editor, "147").unwrap();
+    ui.set_editor_selection(editor, 1, 3).unwrap();
+    for theme in [
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+        Theme::FluentLight,
+    ] {
+        ui.set_theme(theme).unwrap();
+        frame(&mut ui);
+        assert_eq!(ui.grid_editor(grid), Some(editor));
+        assert_eq!(ui.document(editor).unwrap().selected_text(), "47");
+        assert_eq!(
+            ui.controls[&editor].cell_presentation(theme).is_some(),
+            theme.uses_fluent_shades()
+        );
+    }
+    ui.cancel_grid_edit(grid).unwrap();
+    assert_eq!(
+        source.borrow().value(-10, "amount"),
+        Some(&CellValue::Integer(0))
+    );
+}

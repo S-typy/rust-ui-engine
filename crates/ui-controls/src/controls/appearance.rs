@@ -2,6 +2,80 @@ use super::*;
 use crate::theme::Elevation;
 use rust_desktop_ui_core::{RuleEdge, SurfaceShadow};
 
+/// The row owns cell geometry. The editor paints once over the value area,
+/// including any embedded actions. It must not add another rounded frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CellEditor {
+    Table,
+    Number,
+    Property,
+}
+
+impl Control {
+    pub(super) fn cell_presentation(&self, theme: Theme) -> Option<CellEditor> {
+        self.cell_editor.filter(|_| theme.uses_fluent_shades())
+    }
+
+    pub(super) fn effective_editor_style(
+        &self,
+        theme: Theme,
+        mut style: EditBoxStyle,
+    ) -> EditBoxStyle {
+        if let Some(cell) = self.cell_presentation(theme) {
+            style.padding.get_or_insert(Edges {
+                left: 8.,
+                right: if cell == CellEditor::Property { 8. } else { 5. },
+                top: 3.,
+                bottom: 3.,
+            });
+        }
+        style
+    }
+}
+
+impl CellEditor {
+    pub(super) fn paint(
+        self,
+        scene: &mut Scene,
+        b: Rect,
+        clip: Rect,
+        style: crate::editor::ResolvedEditBoxStyle,
+        invalid: bool,
+    ) {
+        fill_clipped(scene, b, clip, style.background);
+        if !style.focus_visible && !invalid && self == Self::Property {
+            return;
+        }
+        let color = if style.focus_visible && !invalid {
+            style.accent
+        } else {
+            style.border
+        };
+        let w = b.width.min(1.);
+        let h = b.height.min(1.);
+        for (edge, rect) in [
+            (
+                RuleEdge::Bottom,
+                Rect::new(b.x, b.y + b.height - h, b.width, h),
+            ),
+            (RuleEdge::Top, Rect::new(b.x, b.y, b.width, h)),
+            (RuleEdge::Left, Rect::new(b.x, b.y, w, b.height)),
+            (
+                RuleEdge::Right,
+                Rect::new(b.x + b.width - w, b.y, w, b.height),
+            ),
+        ] {
+            if let Some(strip) = rect.intersection(clip) {
+                scene.fill_rect(strip, color, Some(edge));
+            }
+            // The inspector already draws the divider and the selected name.
+            if self == Self::Property && !invalid {
+                break;
+            }
+        }
+    }
+}
+
 /// Shared surface for a retained control. Frame geometry never grows on
 /// hover or focus, and the optional lower edge stays inside the same clip.
 struct ControlFrame {

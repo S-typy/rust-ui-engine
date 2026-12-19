@@ -58,7 +58,9 @@ impl Controls {
         style: EditBoxStyle,
     ) -> Result<(), ControlError> {
         let control = self.editor_control(id)?;
-        let resolved = style.resolve(self.theme, self.edit_box_visual_state(id).unwrap());
+        let resolved = control
+            .effective_editor_style(self.theme, style)
+            .resolve(self.theme, self.edit_box_visual_state(id).unwrap());
         let width = self
             .runtime
             .bounds(id)

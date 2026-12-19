@@ -957,6 +957,7 @@ impl Controls {
                 ..Default::default()
             },
         )?;
+        self.controls.get_mut(&editor).unwrap().cell_editor = Some(CellEditor::Table);
         self.edit_props(editor, |props| {
             props.visible = false;
             props.collapsed = true;

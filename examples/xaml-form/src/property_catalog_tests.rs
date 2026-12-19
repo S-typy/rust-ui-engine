@@ -562,3 +562,41 @@ fn render_property_editor_catalog() {
         }
     }
 }
+
+#[test]
+fn property_disclosure_opens_on_first_press_without_accepting_on_release() {
+    for field in ["status", "created"] {
+        let mut form = Form::new(
+            crate::generated_property_editors::window_definition(),
+            false,
+        )
+        .unwrap();
+        let size = Size::new(660., 525.);
+        form.event(PlatformEvent::Input(InputEvent::WindowFocused(true)))
+            .unwrap();
+        form.update(size, 1.25).unwrap();
+        form.update(size, 1.25).unwrap();
+        let pg = form.view.property_grids.values().next().unwrap();
+        let before = pg.accepted(field).unwrap();
+        let row = pg.property_row(field).unwrap();
+        let idle = form.ui.runtime.bounds(row).unwrap();
+        let preview = pg.property_actions(field).unwrap().0;
+        let b = form.ui.runtime.bounds(preview).unwrap();
+        click(
+            &mut form,
+            Point::new(b.x + b.width - 14., b.y + b.height * 0.5),
+        );
+        form.update(size, 1.25).unwrap();
+        assert!(form.ui.popup_open(), "{field}: popup closed after release");
+        assert_eq!(form.ui.runtime.bounds(row).unwrap(), idle);
+        press_key(&mut form, Key::Escape);
+        form.update(size, 1.25).unwrap();
+        assert!(!form.ui.popup_open(), "{field}");
+        let pg = form.view.property_grids.values().next().unwrap();
+        assert_eq!(pg.accepted(field), Some(before));
+        assert_eq!(form.ui.runtime.focused(), pg.property_editor(field));
+        press_key(&mut form, Key::Escape);
+        form.update(size, 1.25).unwrap();
+        assert_eq!(form.ui.runtime.bounds(preview), Some(b));
+    }
+}

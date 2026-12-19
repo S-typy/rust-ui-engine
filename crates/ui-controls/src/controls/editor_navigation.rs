@@ -378,7 +378,7 @@ impl Controls {
         self.document(id)?;
         let bounds = self.runtime.bounds(id)?;
         let style = control
-            .edit_box_style
+            .effective_editor_style(self.theme, control.edit_box_style)
             .resolve(self.theme, self.edit_box_visual_state(id)?);
         Some(Rect::new(
             bounds.x + style.padding.left.min(bounds.width),
