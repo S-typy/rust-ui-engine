@@ -53,6 +53,21 @@ fn test_scene() -> Scene {
     );
     cropped.source = Rect::new(1.0, 0.0, 1.0, 1.0);
     scene.image(cropped);
+    // A single centre sample loses the outer white columns completely.
+    let stripes = Bitmap::new_rgba8(
+        4,
+        1,
+        vec![
+            255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255,
+        ],
+    )
+    .unwrap();
+    let mut reduced = ImagePrimitive::new(stripes, Rect::new(40., 20., 1., 8.));
+    scene.image(reduced.clone());
+    reduced.bounds.x = 42.;
+    reduced.clip = reduced.bounds;
+    reduced.sampling = ImageSampling::Nearest;
+    scene.image(reduced);
     let mut view = Scene::default();
     let mut clipped = ImagePrimitive::new(pixel(vec![255; 4]), Rect::new(0.0, 0.0, 16.0, 8.0));
     clipped.opacity = 0.25;
@@ -104,7 +119,7 @@ fn readback_scene(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> 
     images
         .prepare(&scene.images, 1.0, viewport, device, queue)
         .unwrap();
-    assert_eq!(images.uploaded, 4);
+    assert_eq!(images.uploaded, 5);
     images
         .prepare(&scene.images, 1.0, viewport, device, queue)
         .unwrap();
@@ -224,6 +239,8 @@ fn readback_scene(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> 
         ("source crop last", 63, 8, [255, 255, 255, 255]),
         ("scaled image left clip", 11, 24, [0, 0, 0, 255]),
         ("scaled opacity", 12, 24, [137, 137, 137, 255]),
+        ("linear minification", 40, 24, [188, 188, 188, 255]),
+        ("nearest minification", 42, 24, [0, 0, 0, 255]),
         ("scaled image right clip", 28, 24, [0, 0, 0, 255]),
     ] {
         let offset = (y * 64 + x) * 4;

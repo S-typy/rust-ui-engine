@@ -1,6 +1,7 @@
 //! Retained PDF viewing and print preview over one immutable page snapshot.
 use crate::{
-    ControlError, Controls, EditorSettings,
+    ButtonChrome, ButtonIcon, ButtonStyle, ControlError, Controls, EditorSettings, IconSymbol,
+    SurfaceKind, TextStyle, TextTone,
     pdf::{PdfDocument, PdfMatch},
 };
 use rust_desktop_ui_core::{
@@ -33,6 +34,11 @@ pub struct PageViewer {
     zoom: Option<f32>,
     fit_width: bool,
     text_visible: bool,
+    sidebar_visible: bool,
+    sidebar: WidgetId,
+    body: WidgetId,
+    query: Option<String>,
+    reveal_hit: bool,
     offset: Point,
     actions: Vec<(WidgetId, &'static str)>,
     thumbnails: Vec<WidgetId>,
@@ -55,6 +61,7 @@ impl PageViewer {
         let mut viewer =
             Self::print_preview(ui, parent, document.print_document().map_err(err)?, style)?;
         viewer.pdf = Some(document);
+        viewer.text_visible = true;
         viewer.configure_mode(ui)?;
         viewer.last_text_page = None;
         viewer.load_field(ui)?;
@@ -73,7 +80,7 @@ impl PageViewer {
                 kind: LayoutKind::Grid,
                 grid_columns: vec![GridTrack::Fr(1.0)],
                 grid_rows: vec![
-                    GridTrack::Px(36.0),
+                    GridTrack::Px(44.0),
                     GridTrack::Fr(1.0),
                     GridTrack::Px(38.0),
                     GridTrack::Px(40.0),
@@ -95,92 +102,117 @@ impl PageViewer {
                 root,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
-                    grid_columns: Self::pdf_columns(),
-                    gap: 3.0,
+                    grid_columns: Self::columns(false),
+                    padding: Edges::all(4.),
+                    gap: 2.,
                     ..row(1)
                 },
             )?;
+            ui.set_surface(toolbar, SurfaceKind::Card)?;
+            let column = |n| LayoutStyle {
+                grid_column: GridPlacement {
+                    start: Some(n),
+                    span: 1,
+                },
+                ..row(1)
+            };
             let mut actions = Vec::new();
-            for (column, title, action) in [
-                (1, "←", "previous"),
-                (2, "→", "next"),
-                (4, "Go", "goto"),
-                (5, "−", "zoom-out"),
-                (6, "+", "zoom-in"),
-                (7, "Fit", "fit"),
-                (9, "Find", "find"),
-                (10, "Bookmark", "bookmark"),
-                (11, "По ширине", "width"),
-                (13, "Текст страницы", "text"),
+            for (slot, title, action, icon, tip) in [
+                (
+                    1,
+                    "Миниатюры",
+                    "sidebar",
+                    Some(IconSymbol::GroupedList),
+                    "Показать или скрыть миниатюры",
+                ),
+                (
+                    2,
+                    "Предыдущая страница",
+                    "previous",
+                    Some(IconSymbol::ChevronLeft),
+                    "Предыдущая страница",
+                ),
+                (
+                    4,
+                    "Следующая страница",
+                    "next",
+                    Some(IconSymbol::ChevronRight),
+                    "Следующая страница",
+                ),
+                (5, "Перейти", "goto", None, "Перейти к странице (Enter)"),
+                (
+                    6,
+                    "Уменьшить",
+                    "zoom-out",
+                    Some(IconSymbol::Remove),
+                    "Уменьшить масштаб",
+                ),
+                (7, "100 %", "actual", None, "Установить масштаб 100 %"),
+                (
+                    8,
+                    "Увеличить",
+                    "zoom-in",
+                    Some(IconSymbol::Add),
+                    "Увеличить масштаб",
+                ),
+                (9, "Вписать", "fit", None, "Вся страница"),
+                (10, "По ширине", "width", None, "Вписать по ширине"),
+                (
+                    11,
+                    "Текст страницы",
+                    "text",
+                    Some(IconSymbol::FlatList),
+                    "Показать или скрыть текст страницы",
+                ),
+                (
+                    12,
+                    "Закладки",
+                    "bookmark",
+                    Some(IconSymbol::Pin),
+                    "Следующая закладка",
+                ),
+                (
+                    14,
+                    "Предыдущее совпадение",
+                    "find-prev",
+                    Some(IconSymbol::ChevronUp),
+                    "Предыдущее совпадение (Shift+Enter)",
+                ),
+                (
+                    15,
+                    "Следующее совпадение",
+                    "find",
+                    Some(IconSymbol::ChevronDown),
+                    "Следующее совпадение (Enter)",
+                ),
             ] {
-                let id = ui.button(
-                    toolbar,
-                    title,
-                    None,
-                    LayoutStyle {
-                        grid_column: GridPlacement {
-                            start: Some(column),
-                            span: 1,
-                        },
-                        grid_row: GridPlacement {
-                            start: Some(1),
-                            span: 1,
-                        },
+                let label = if icon.is_some() { "" } else { title };
+                let id = if matches!(action, "sidebar" | "text" | "fit" | "width") {
+                    ui.toggle(toolbar, label, None, false, column(slot))?
+                } else {
+                    ui.button(toolbar, label, None, column(slot))?
+                };
+                if let Some(icon) = icon {
+                    ui.set_automation_name(id, title)?;
+                    ui.set_button_icon(id, Some(ButtonIcon::new(icon)))?;
+                }
+                ui.set_tooltip(id, tip)?;
+                ui.set_button_chrome(id, ButtonChrome::Flat)?;
+                ui.set_button_style(
+                    id,
+                    ButtonStyle {
+                        padding: Some(Edges::all(4.)),
+                        font_size: Some(13.),
                         ..Default::default()
                     },
                 )?;
-                if let Some(icon) = match action {
-                    "previous" => Some(crate::IconSymbol::ChevronLeft),
-                    "next" => Some(crate::IconSymbol::ChevronRight),
-                    "zoom-in" => Some(crate::IconSymbol::Add),
-                    "zoom-out" => Some(crate::IconSymbol::Remove),
-                    _ => None,
-                } {
-                    ui.set_label(id, "")?;
-                    ui.set_automation_name(id, title)?;
-                    ui.set_button_icon(id, Some(crate::ButtonIcon::new(icon)))?;
-                    ui.set_button_style(
-                        id,
-                        crate::ButtonStyle {
-                            padding: Some(Edges::all(6.)),
-                            ..Default::default()
-                        },
-                    )?;
-                }
                 actions.push((id, action));
             }
-            let page_number = ui.text_box(
-                toolbar,
-                "Page number",
-                "1",
-                LayoutStyle {
-                    grid_column: GridPlacement {
-                        start: Some(3),
-                        span: 1,
-                    },
-                    grid_row: GridPlacement {
-                        start: Some(1),
-                        span: 1,
-                    },
-                    ..Default::default()
-                },
-            )?;
-            let search = ui.text_box(
-                toolbar,
-                "Search document",
-                "",
-                LayoutStyle {
-                    grid_column: GridPlacement {
-                        start: Some(8),
-                        span: 1,
-                    },
-                    grid_row: GridPlacement {
-                        start: Some(1),
-                        span: 1,
-                    },
-                    ..Default::default()
-                },
-            )?;
+            let page_number = ui.edit_box(toolbar, "Номер страницы", "1", column(3))?;
+            ui.set_tooltip(page_number, "Введите номер страницы и нажмите Enter")?;
+            let search = ui.edit_box(toolbar, "Поиск в PDF", "", column(13))?;
+            ui.set_placeholder(search, "Поиск в PDF")?;
+            ui.set_tooltip(search, "Поиск в PDF (Ctrl+F)")?;
             let body = ui.transparent_panel(
                 root,
                 LayoutStyle {
@@ -244,55 +276,41 @@ impl PageViewer {
                 LayoutStyle {
                     kind: LayoutKind::Grid,
                     grid_columns: vec![
-                        GridTrack::Px(100.0),
-                        GridTrack::Fr(1.0),
-                        GridTrack::Px(100.0),
-                        GridTrack::Px(100.0),
+                        GridTrack::Px(0.),
+                        GridTrack::Fr(1.),
+                        GridTrack::Px(0.),
+                        GridTrack::Px(188.),
                     ],
                     gap: 4.0,
                     ..row(3)
                 },
             )?;
-            let field_value = ui.text_box(
-                fields,
-                "Field value or annotation text",
-                "",
-                LayoutStyle {
-                    grid_column: GridPlacement {
-                        start: Some(2),
-                        span: 1,
-                    },
-                    grid_row: GridPlacement {
-                        start: Some(1),
-                        span: 1,
-                    },
-                    ..Default::default()
-                },
-            )?;
-            for (column, title, action) in [
-                (1, "Next field", "field-next"),
-                (3, "Apply field", "field-apply"),
-                (4, "Add note", "note"),
+            let field_value = ui.text_box(fields, "Текст заметки", "", column(2))?;
+            for (slot, title, action, icon) in [
+                (1, "К полю", "field-next", IconSymbol::ChevronRight),
+                (3, "Применить", "field-apply", IconSymbol::Check),
+                (4, "Добавить заметку", "note", IconSymbol::Edit),
             ] {
-                let id = ui.button(
-                    fields,
-                    title,
-                    None,
-                    LayoutStyle {
-                        grid_column: GridPlacement {
-                            start: Some(column),
-                            span: 1,
-                        },
-                        grid_row: GridPlacement {
-                            start: Some(1),
-                            span: 1,
-                        },
+                let id = ui.button(fields, title, None, column(slot))?;
+                ui.set_button_icon(id, Some(ButtonIcon::new(icon)))?;
+                ui.set_button_style(
+                    id,
+                    ButtonStyle {
+                        padding: Some(Edges::all(5.)),
                         ..Default::default()
                     },
                 )?;
                 actions.push((id, action));
             }
-            let page_text = ui.text_box(root, "Extracted page text", "", row(4))?;
+            let page_text = ui.text_box(
+                root,
+                "Текст текущей страницы",
+                "",
+                LayoutStyle {
+                    height: Length::Percent(1.),
+                    ..row(4)
+                },
+            )?;
             ui.set_editor_settings(
                 page_text,
                 EditorSettings {
@@ -301,6 +319,15 @@ impl PageViewer {
                 },
             )?;
             let status = ui.label(root, "", row(5))?;
+            ui.set_text_style(
+                status,
+                TextStyle {
+                    font_size: Some(13.),
+                    tone: TextTone::Secondary,
+                    wrap: false,
+                    ..Default::default()
+                },
+            )?;
             let mut viewer = Self {
                 parts: PageViewerParts {
                     root,
@@ -317,6 +344,11 @@ impl PageViewer {
                 zoom: None,
                 fit_width: false,
                 text_visible: false,
+                sidebar_visible: true,
+                body,
+                sidebar,
+                query: None,
+                reveal_hit: false,
                 offset: Point::ZERO,
                 actions,
                 thumbnails,
@@ -338,18 +370,24 @@ impl PageViewer {
         }
         result
     }
-    fn pdf_columns() -> Vec<GridTrack> {
+    fn columns(bookmarks: bool) -> Vec<GridTrack> {
+        use GridTrack::{Fr, Px};
         vec![
-            GridTrack::Px(50.0),
-            GridTrack::Px(50.0),
-            GridTrack::Px(60.0),
-            GridTrack::Px(52.0),
-            GridTrack::Px(46.0),
-            GridTrack::Px(46.0),
-            GridTrack::Px(48.0),
-            GridTrack::Fr(1.0),
-            GridTrack::Px(64.0),
-            GridTrack::Px(88.0),
+            Px(32.),
+            Px(32.),
+            Px(58.),
+            Px(32.),
+            Px(66.),
+            Px(32.),
+            Px(56.),
+            Px(32.),
+            Px(70.),
+            Px(86.),
+            Px(32.),
+            Px(if bookmarks { 32. } else { 0. }),
+            Fr(1.),
+            Px(32.),
+            Px(32.),
         ]
     }
     fn set_part(
@@ -392,58 +430,53 @@ impl PageViewer {
             .tree()
             .parent(self.parts.field_value)
             .ok_or_else(|| err("Fields removed"))?;
-        Self::set_part(ui, fields, pdf, |_| {})?;
-        Self::set_part(ui, self.parts.search, pdf, |_| {})?;
-        Self::set_part(ui, self.parts.page_text, pdf || self.text_visible, |_| {})?;
-        let mut style = ui
-            .runtime
-            .tree()
-            .node(self.parts.root)
-            .unwrap()
-            .props
-            .style
-            .clone();
-        style.grid_rows[2] = GridTrack::Px(if pdf { 38. } else { 0. });
-        style.grid_rows[3] = GridTrack::Px(if pdf || self.text_visible { 40. } else { 0. });
-        ui.runtime.apply(Mutation::SetStyle {
-            node: self.parts.root,
-            style,
+        let editable = self.pdf.as_ref().is_some_and(|p| !p.fields().is_empty());
+        let bookmarks = self.pdf.as_ref().is_some_and(|p| !p.bookmarks().is_empty());
+        Self::set_part(ui, fields, pdf, |s| {
+            s.grid_columns[0] = GridTrack::Px(if editable { 96. } else { 0. });
+            s.grid_columns[2] = GridTrack::Px(if editable { 120. } else { 0. });
+            s.gap = if editable { 4. } else { 0. };
+            s.grid_columns[3] = GridTrack::Px(176.);
         })?;
-        Self::set_part(ui, toolbar, true, |style| {
-            // Retain the same column numbers for the common actions in both modes.
-            style.grid_columns = if pdf {
-                Self::pdf_columns()
-            } else {
-                vec![
-                    GridTrack::Px(40.),
-                    GridTrack::Px(40.),
-                    GridTrack::Px(58.),
-                    GridTrack::Px(94.),
-                    GridTrack::Px(40.),
-                    GridTrack::Px(40.),
-                    GridTrack::Px(102.),
-                    GridTrack::Px(0.),
-                    GridTrack::Px(0.),
-                    GridTrack::Px(0.),
-                    GridTrack::Px(112.),
-                    GridTrack::Fr(1.),
-                    GridTrack::Px(148.),
-                ]
-            };
+        Self::set_part(ui, self.parts.field_value, pdf, |s| {
+            s.margin.right = if editable { 0. } else { 6. }
+        })?;
+        Self::set_part(ui, self.parts.search, pdf, |_| {})?;
+        Self::set_part(ui, self.parts.page_text, self.text_visible, |_| {})?;
+        Self::set_part(ui, self.parts.root, true, |s| {
+            s.grid_rows[2] = GridTrack::Px(if pdf { 38. } else { 0. });
+            s.grid_rows[3] = GridTrack::Px(if self.text_visible { 82. } else { 0. });
+        })?;
+        Self::set_part(ui, toolbar, true, |s| {
+            s.grid_columns = Self::columns(bookmarks);
+            if !pdf {
+                s.grid_columns[13..].fill(GridTrack::Px(0.));
+            }
+        })?;
+        Self::set_part(ui, self.sidebar, self.sidebar_visible, |_| {})?;
+        Self::set_part(ui, self.body, true, |s| {
+            s.grid_columns[0] = GridTrack::Px(if self.sidebar_visible { 126. } else { 0. });
+            s.gap = if self.sidebar_visible { 8. } else { 0. };
         })?;
         for &(id, action) in &self.actions {
-            match action {
-                "find" | "bookmark" => Self::set_part(ui, id, pdf, |_| {})?,
-                "width" | "text" => Self::set_part(ui, id, !pdf, |_| {})?,
-                "goto" => ui.set_label(id, if pdf { "Go" } else { "Перейти" })?,
-                "fit" => {
-                    ui.set_label(id, if pdf { "Fit" } else { "Вписать" })?;
-                    ui.set_automation_name(id, "Fit")?;
-                }
-                _ => {}
-            }
+            let visible = match action {
+                "find" | "find-prev" | "note" => pdf,
+                "bookmark" => bookmarks,
+                "field-next" | "field-apply" => editable,
+                _ => continue,
+            };
+            Self::set_part(ui, id, visible, |_| {})?;
         }
         Ok(())
+    }
+    /// Show or collapse the read-only text pane without recreating the editor.
+    pub fn set_text_visible(
+        &mut self,
+        ui: &mut Controls,
+        visible: bool,
+    ) -> Result<(), ControlError> {
+        self.text_visible = visible;
+        self.configure_mode(ui)
     }
     pub fn document(&self) -> &PrintDocument {
         &self.document
@@ -470,8 +503,17 @@ impl PageViewer {
             return Ok(false);
         }
         self.guard_field(ui)?;
+        if [self.parts.search, self.parts.page_number]
+            .iter()
+            .any(|&id| Self::composing(ui, id))
+        {
+            return Err(err("Завершите ввод перед заменой документа"));
+        }
         let document = pdf.print_document().map_err(err)?;
         self.bump()?;
+        if self.pdf.is_none() {
+            self.text_visible = true;
+        }
         self.pdf = Some(pdf);
         self.document = document;
         self.configure_mode(ui)?;
@@ -479,7 +521,8 @@ impl PageViewer {
         self.field = 0;
         self.bookmark = 0;
         self.offset = Point::ZERO;
-        self.matches.clear();
+        self.clear_matches();
+        ui.set_editor_value(self.parts.search, "")?;
         self.last_text_page = None;
         self.load_field(ui)?;
         self.update_text(ui)?;
@@ -498,14 +541,16 @@ impl PageViewer {
             .document(self.parts.field_value)
             .is_some_and(|d| d.composition().is_some() || d.text() != self.field_loaded)
         {
-            return Err(err("Apply or cancel the field/note draft first"));
+            return Err(err(
+                "Примените значение поля, добавьте заметку или отмените ввод",
+            ));
         }
         Ok(())
     }
     fn load_field(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
         let field = self.pdf.as_ref().and_then(|p| p.fields().get(self.field));
         let name = field.map_or_else(
-            || "Field value or annotation text".to_owned(),
+            || "Текст заметки".to_owned(),
             |field| format!("PDF field {}", field.name),
         );
         self.field_loaded = self
@@ -514,6 +559,13 @@ impl PageViewer {
             .and_then(|p| p.fields().get(self.field))
             .map_or(String::new(), |f| f.value.clone());
         ui.set_editor_value(self.parts.field_value, &self.field_loaded)?;
+        ui.set_placeholder(
+            self.parts.field_value,
+            field.map_or_else(
+                || "Заметка к текущей странице".into(),
+                |f| format!("Поле: {}", f.name),
+            ),
+        )?;
         ui.set_automation_name(self.parts.field_value, name)?;
         Ok(())
     }
@@ -524,7 +576,7 @@ impl PageViewer {
             .document(self.parts.field_value)
             .is_some_and(|d| d.composition().is_some())
         {
-            return Err(err("Finish composition first"));
+            return Err(err("Завершите ввод текста"));
         }
         ui.set_editor_value(self.parts.field_value, &self.field_loaded)?;
         Ok(())
@@ -581,7 +633,11 @@ impl PageViewer {
         if page >= self.document.pages().len() {
             return Err(err("Page outside document"));
         }
+        if Self::composing(ui, self.parts.page_number) {
+            return Err(err("Завершите ввод номера страницы"));
+        }
         self.page = page;
+        self.reveal_hit = false;
         self.offset = Point::ZERO;
         ui.set_editor_value(self.parts.page_number, &(page + 1).to_string())?;
         self.update_text(ui)
@@ -590,7 +646,7 @@ impl PageViewer {
         if self.last_text_page == Some(self.page) {
             return Ok(());
         }
-        let text = self.pdf.as_ref().map_or_else(
+        let mut text = self.pdf.as_ref().map_or_else(
             || {
                 self.document.pages()[self.page]
                     .scene
@@ -598,7 +654,7 @@ impl PageViewer {
                     .iter()
                     .map(|t| t.text.as_str())
                     .collect::<Vec<_>>()
-                    .join(" ")
+                    .join("\n")
             },
             |p| {
                 p.pages()[self.page]
@@ -606,29 +662,87 @@ impl PageViewer {
                     .iter()
                     .map(|t| t.text.as_str())
                     .collect::<Vec<_>>()
-                    .join(" ")
+                    .join("\n")
             },
         );
-        let mut text = text.replace(['\n', '\r'], " ");
         if text.len() > 1024 * 1024 {
             let mut end = 1024 * 1024 - 100;
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
             text.truncate(end);
-            text.push_str(
-                " […] Extracted-text preview truncated; document and search remain intact.",
-            );
+            text.push_str(" […] Показан фрагмент текста. Поиск работает по всему документу.");
         }
         ui.set_editor_value(self.parts.page_text, &text)?;
+        ui.set_editor_selection(self.parts.page_text, 0, 0)?;
         ui.set_editor_value(self.parts.page_number, &(self.page + 1).to_string())?;
         self.last_text_page = Some(self.page);
         Ok(())
     }
+    fn composing(ui: &Controls, id: WidgetId) -> bool {
+        ui.document(id).is_some_and(|d| d.composition().is_some())
+    }
+    fn clear_matches(&mut self) {
+        self.query = None;
+        self.matches.clear();
+        self.hit = 0;
+        self.reveal_hit = false;
+    }
+    fn find(&mut self, ui: &mut Controls, backwards: bool) -> Result<(), ControlError> {
+        let Some(pdf) = &self.pdf else { return Ok(()) };
+        if Self::composing(ui, self.parts.search) || Self::composing(ui, self.parts.page_number) {
+            return Err(err("Завершите ввод перед поиском"));
+        }
+        let needle = ui.document(self.parts.search).unwrap().text();
+        if needle.trim().is_empty() {
+            self.clear_matches();
+            return Ok(());
+        }
+        if self.query.as_deref() != Some(needle) {
+            let hits = pdf.search(needle).map_err(err)?;
+            self.hit = if backwards {
+                hits.len().saturating_sub(1)
+            } else {
+                0
+            };
+            self.matches = hits;
+            self.query = Some(needle.to_owned());
+        } else if !self.matches.is_empty() {
+            let n = self.matches.len();
+            self.hit = if backwards {
+                (self.hit + n - 1) % n
+            } else {
+                (self.hit + 1) % n
+            };
+        }
+        if let Some(hit) = self.matches.get(self.hit) {
+            self.set_page(ui, hit.page)?;
+            self.reveal_hit = true;
+        }
+        Ok(())
+    }
+    fn go_to_number(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
+        let page = ui
+            .document(self.parts.page_number)
+            .unwrap()
+            .text()
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .filter(|n| *n < self.document.pages().len())
+            .ok_or_else(|| {
+                err(format!(
+                    "Укажите страницу от 1 до {}",
+                    self.document.pages().len()
+                ))
+            })?;
+        self.set_page(ui, page)
+    }
     pub fn activate(&mut self, ui: &mut Controls, id: WidgetId) -> Result<bool, ControlError> {
         if let Some(index) = self.thumbnails.iter().position(|i| *i == id) {
             let page = self.page / 4 * 4 + index;
-            if page < self.document.pages().len() {
+            if self.sidebar_visible && page < self.document.pages().len() {
                 self.set_page(ui, page)?;
             }
             return Ok(true);
@@ -646,63 +760,31 @@ impl PageViewer {
         match action {
             "previous" => self.set_page(ui, self.page.saturating_sub(1))?,
             "next" => self.set_page(ui, (self.page + 1).min(self.document.pages().len() - 1))?,
-            "goto" => {
-                let page = ui
-                    .document(self.parts.page_number)
-                    .unwrap()
-                    .text()
-                    .parse::<usize>()
-                    .map_err(err)?;
-                self.set_page(
-                    ui,
-                    page.checked_sub(1).ok_or_else(|| err("Pages start at 1"))?,
-                )?;
+            "goto" => self.go_to_number(ui)?,
+            "actual" => {
+                self.zoom = Some(1.);
+                self.offset = Point::ZERO;
+            }
+            "sidebar" => {
+                self.sidebar_visible = !self.sidebar_visible;
+                self.configure_mode(ui)?;
             }
             "zoom-in" => self.zoom_by(ui, 1.25, None),
             "zoom-out" => self.zoom_by(ui, 1.0 / 1.25, None),
-            "text" if self.pdf.is_none() => {
-                self.text_visible = !self.text_visible;
-                self.configure_mode(ui)?;
-                ui.set_label(
-                    id,
-                    if self.text_visible {
-                        "Скрыть текст"
-                    } else {
-                        "Текст страницы"
-                    },
-                )?;
-            }
+            "text" => self.set_text_visible(ui, !self.text_visible)?,
             "width" | "fit" => {
                 self.fit_width = action == "width";
                 self.zoom = None;
                 self.offset = Point::ZERO;
             }
-            "find" => {
-                let needle = ui.document(self.parts.search).unwrap().text();
-                if let Some(pdf) = &self.pdf {
-                    let hits = pdf.search(needle).map_err(err)?;
-                    self.hit = if hits.len() == self.matches.len()
-                        && !hits.is_empty()
-                        && hits.iter().zip(&self.matches).all(|(a, b)| {
-                            a.page == b.page && a.item == b.item && a.byte_range == b.byte_range
-                        }) {
-                        (self.hit + 1) % hits.len()
-                    } else {
-                        0
-                    };
-                    self.matches = hits;
-                    if let Some(hit) = self.matches.get(self.hit) {
-                        self.set_page(ui, hit.page)?;
-                    }
-                }
-            }
+            "find" | "find-prev" => self.find(ui, action == "find-prev")?,
             "bookmark" => {
                 if let Some(pdf) = &self.pdf
                     && !pdf.bookmarks().is_empty()
                 {
                     let page = pdf.bookmarks()[self.bookmark % pdf.bookmarks().len()].page;
-                    self.bookmark += 1;
                     self.set_page(ui, page)?;
+                    self.bookmark += 1;
                 }
             }
             "field-next" => {
@@ -710,9 +792,9 @@ impl PageViewer {
                 if let Some(pdf) = &self.pdf
                     && !pdf.fields().is_empty()
                 {
-                    self.field = (self.field + 1) % pdf.fields().len();
-                    let f = pdf.fields()[self.field].clone();
-                    self.set_page(ui, f.page)?;
+                    let index = (self.field + 1) % pdf.fields().len();
+                    self.set_page(ui, pdf.fields()[index].page)?;
+                    self.field = index;
                     self.load_field(ui)?;
                 }
             }
@@ -721,7 +803,7 @@ impl PageViewer {
                     .document(self.parts.field_value)
                     .is_some_and(|d| d.composition().is_some())
                 {
-                    return Err(err("Finish composition first"));
+                    return Err(err("Завершите ввод текста"));
                 }
                 let value = ui
                     .document(self.parts.field_value)
@@ -735,15 +817,29 @@ impl PageViewer {
                 if action == "field-apply" {
                     next.set_field(self.field, &value).map_err(err)?;
                 } else {
-                    next.add_annotation(self.page, Rect::new(20.0, 20.0, 24.0, 24.0), &value)
-                        .map_err(err)?;
+                    if value.trim().is_empty() {
+                        return Err(err("Введите текст заметки"));
+                    }
+                    let size = self.document.pages()[self.page].size;
+                    let side = 24_f32.min(size.width).min(size.height);
+                    let count = next
+                        .annotations()
+                        .iter()
+                        .filter(|a| a.page == self.page)
+                        .count();
+                    let y = (16. + 30. * count as f32).min(size.height - side);
+                    next.add_annotation(
+                        self.page,
+                        Rect::new((size.width - side).min(16.), y, side, side),
+                        &value,
+                    )
+                    .map_err(err)?;
                 }
                 let document = next.print_document().map_err(err)?;
                 self.bump()?;
                 self.pdf = Some(next);
                 self.document = document;
-                self.field_loaded = value;
-                ui.set_editor_value(self.parts.field_value, &self.field_loaded)?;
+                self.load_field(ui)?;
                 self.last_text_page = None;
             }
             _ => {}
@@ -751,23 +847,78 @@ impl PageViewer {
         self.update_text(ui)?;
         Ok(true)
     }
-    pub fn input(&mut self, ui: &mut Controls, event: &InputEvent) -> Result<bool, ControlError> {
-        if ui.runtime.focused() == Some(self.parts.field_value)
-            && ui.is_enabled(self.parts.field_value)
-            && matches!(
-                event,
-                InputEvent::KeyDown {
-                    key: Key::Escape,
-                    ..
-                }
-            )
-            && ui
-                .document(self.parts.field_value)
-                .is_none_or(|d| d.composition().is_none())
+    /// Route a host search shortcut to the PDF query without interrupting composition.
+    pub fn focus_search(&self, ui: &mut Controls) -> Result<bool, ControlError> {
+        if self.pdf.is_none()
+            || !ui.is_enabled(self.parts.search)
+            || Self::composing(ui, self.parts.search)
+            || ui
+                .runtime
+                .focused()
+                .is_some_and(|id| Self::composing(ui, id))
         {
-            self.cancel_field_draft(ui)?;
-            return Ok(true);
+            return Ok(false);
         }
+        ui.runtime.apply(Mutation::Focus(Some(self.parts.search)))?;
+        let len = ui.document(self.parts.search).unwrap().text().len();
+        ui.set_editor_selection(self.parts.search, 0, len)?;
+        Ok(true)
+    }
+    pub fn input(&mut self, ui: &mut Controls, event: &InputEvent) -> Result<bool, ControlError> {
+        if let InputEvent::KeyDown { key, modifiers, .. } = event
+            && let Some(id) = ui.runtime.focused()
+            && ui.is_enabled(id)
+            && !Self::composing(ui, id)
+            && !modifiers.alt
+            && !modifiers.super_key
+        {
+            let in_viewer = [
+                self.parts.page_number,
+                self.parts.canvas,
+                self.parts.page_text,
+                self.parts.search,
+                self.parts.field_value,
+            ]
+            .contains(&id)
+                || self.thumbnails.contains(&id)
+                || self.actions.iter().any(|(i, _)| *i == id);
+            if self.pdf.is_some() && in_viewer && ui.is_enabled(self.parts.search) {
+                if modifiers.control
+                    && !modifiers.shift
+                    && matches!(key,Key::Character(c) if c.eq_ignore_ascii_case("f"))
+                {
+                    return self.focus_search(ui);
+                }
+                if !modifiers.control
+                    && (*key == Key::F3 || (id == self.parts.search && *key == Key::Enter))
+                {
+                    self.find(ui, modifiers.shift)?;
+                    return Ok(true);
+                }
+            }
+            if !modifiers.control && !modifiers.shift {
+                match key {
+                    Key::Enter if id == self.parts.page_number => self.go_to_number(ui)?,
+                    Key::Escape if id == self.parts.page_number => {
+                        ui.set_editor_value(id, &(self.page + 1).to_string())?;
+                    }
+                    Key::Escape if id == self.parts.search => {
+                        ui.set_editor_value(id, "")?;
+                        self.clear_matches();
+                    }
+                    Key::Escape if id == self.parts.field_value => self.cancel_field_draft(ui)?,
+                    _ => return self.canvas_input(ui, event),
+                }
+                return Ok(true);
+            }
+        }
+        self.canvas_input(ui, event)
+    }
+    fn canvas_input(
+        &mut self,
+        ui: &mut Controls,
+        event: &InputEvent,
+    ) -> Result<bool, ControlError> {
         if !ui.is_enabled(self.parts.canvas) {
             return Ok(false);
         }
@@ -822,12 +973,29 @@ impl PageViewer {
     }
     pub fn refresh(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
         self.update_text(ui)?;
+        if self
+            .query
+            .as_ref()
+            .is_some_and(|q| ui.document(self.parts.search).is_none_or(|d| d.text() != q))
+        {
+            self.clear_matches();
+        }
         let tokens = ui.theme().tokens();
         if let Some(bounds) = ui.runtime.bounds(self.parts.canvas) {
             let page = &self.document.pages()[self.page];
             let scale = self.effective_zoom(bounds);
-            self.offset = self.limit_offset(bounds, scale, self.offset);
             let base = self.centered_origin(bounds, scale);
+            if self.reveal_hit
+                && let Some(hit) = self.matches.get(self.hit)
+            {
+                let r = hit.bounds;
+                self.offset = Point::new(
+                    base.x - bounds.x + (r.x + r.width * 0.5) * scale - bounds.width * 0.5,
+                    base.y - bounds.y + (r.y + r.height * 0.5) * scale - bounds.height * 0.5,
+                );
+                self.reveal_hit = false;
+            }
+            self.offset = self.limit_offset(bounds, scale, self.offset);
             let origin = Point::new(base.x - self.offset.x, base.y - self.offset.y);
             let mut scene = Scene::default();
             let theme = ui.theme();
@@ -879,35 +1047,89 @@ impl PageViewer {
                     bounds,
                 )
                 .map_err(err)?;
-            if let Some(hit) = self.matches.get(self.hit).filter(|h| h.page == self.page) {
+            // PDF text geometry belongs to a fragment. Do not double-paint repeated hits in one fragment.
+            let active = self.matches.get(self.hit).filter(|m| m.page == self.page);
+            let mut last_item = None;
+            for hit in self.matches.iter().filter(|hit| hit.page == self.page) {
+                if last_item == Some(hit.item) {
+                    continue;
+                }
+                last_item = Some(hit.item);
                 let r = hit.bounds;
-                scene.rounded_stroke(
-                    Rect::new(
-                        origin.x + r.x * scale,
-                        origin.y + r.y * scale,
-                        r.width * scale,
-                        r.height * scale,
-                    ),
-                    bounds,
-                    0.0,
-                    2.0,
-                    tokens.focus,
+                let highlight = Rect::new(
+                    origin.x + r.x * scale - 2.,
+                    origin.y + r.y * scale - 2.,
+                    r.width * scale + 4.,
+                    r.height * scale + 4.,
                 );
+                let current = active.is_some_and(|m| m.item == hit.item);
+                scene.rounded_fill(
+                    highlight,
+                    bounds,
+                    2.,
+                    Color {
+                        a: if current { 0.35 } else { 0.18 },
+                        ..Color::rgb(255, 195, 36)
+                    },
+                );
+                if current {
+                    scene.rounded_stroke(highlight, bounds, 2., 2., Color::rgb(219, 125, 0));
+                }
             }
             if let Some(pdf) = &self.pdf {
                 for a in pdf.annotations().iter().filter(|a| a.page == self.page) {
-                    scene.rounded_fill(
-                        Rect::new(
-                            origin.x + a.bounds.x * scale,
-                            origin.y + a.bounds.y * scale,
-                            24.0 * scale,
-                            24.0 * scale,
-                        ),
-                        bounds,
-                        3.0,
-                        tokens.selected,
+                    let marker = Rect::new(
+                        origin.x + a.bounds.x * scale,
+                        origin.y + a.bounds.y * scale,
+                        (a.bounds.width * scale).clamp(12., 28.),
+                        (a.bounds.height * scale).clamp(12., 28.),
                     );
+                    scene.rounded_fill(marker, bounds, 3., Color::rgb(255, 217, 96));
+                    scene.rounded_stroke(marker, bounds, 3., 1., Color::rgb(169, 104, 4));
+                    for y in [0.35, 0.6] {
+                        scene.rounded_fill(
+                            Rect::new(
+                                marker.x + marker.width * 0.22,
+                                marker.y + marker.height * y,
+                                marker.width * 0.56,
+                                1.,
+                            ),
+                            bounds,
+                            0.,
+                            Color::rgb(100, 65, 0),
+                        );
+                    }
                 }
+            }
+            // Show how much of a zoomed sheet is visible, in the margin of the viewport.
+            let thumb = |view: f32, content: f32, offset: f32| {
+                let range = content + 2. * Self::MARGIN - view;
+                if range < 0.1 || view <= 48. {
+                    return None;
+                }
+                let track = view - 24.;
+                let length = (track * view / (view + range)).max(24.);
+                Some((12. + (track - length) * offset / range, length))
+            };
+            let tint = Color {
+                a: 0.55,
+                ..tokens.text
+            };
+            if let Some((pos, length)) = thumb(bounds.height, paper.height, self.offset.y) {
+                scene.rounded_fill(
+                    Rect::new(bounds.x + bounds.width - 9., bounds.y + pos, 4., length),
+                    bounds,
+                    2.,
+                    tint,
+                );
+            }
+            if let Some((pos, length)) = thumb(bounds.width, paper.width, self.offset.x) {
+                scene.rounded_fill(
+                    Rect::new(bounds.x + pos, bounds.y + bounds.height - 9., length, 4.),
+                    bounds,
+                    2.,
+                    tint,
+                );
             }
             let focused = ui.runtime.focused() == Some(self.parts.canvas);
             scene.rounded_stroke(
@@ -926,7 +1148,10 @@ impl PageViewer {
         for (index, &id) in self.thumbnails.iter().enumerate() {
             let number = self.page / 4 * 4 + index;
             let page = self.document.pages().get(number);
-            Self::set_part(ui, id, page.is_some(), |_| {})?;
+            Self::set_part(ui, id, self.sidebar_visible && page.is_some(), |_| {})?;
+            if !self.sidebar_visible {
+                continue;
+            }
             let Some(page) = page else { continue };
             let Some(bounds) = ui.runtime.bounds(id) else {
                 continue;
@@ -953,7 +1178,20 @@ impl PageViewer {
             } else {
                 chrome.surface_border
             };
-            scene.rounded_stroke(bounds, bounds, radius, if active { 2. } else { 1. }, edge);
+            scene.rounded_stroke(bounds, bounds, radius, 1., edge);
+            if active {
+                scene.rounded_fill(
+                    Rect::new(
+                        bounds.x + 3.,
+                        bounds.y + bounds.height * 0.25,
+                        3.,
+                        bounds.height * 0.5,
+                    ),
+                    bounds,
+                    1.5,
+                    edge,
+                );
+            }
             if state.focused {
                 scene.rounded_stroke(
                     Rect::new(
@@ -998,7 +1236,7 @@ impl PageViewer {
             }
             if caption > 0. {
                 let mut run = TextRun::new(
-                    (number + 1).to_string(),
+                    format!("Страница {}", number + 1),
                     Rect::new(
                         bounds.x,
                         bounds.y + bounds.height - caption - 2.,
@@ -1014,49 +1252,69 @@ impl PageViewer {
                 scene.text(run);
             }
             ui.set_custom_scene(id, scene)?;
-            ui.set_automation_name(id, format!("Page {} thumbnail", number + 1))?;
+            ui.set_automation_name(id, format!("Миниатюра страницы {}", number + 1))?;
         }
         let warnings = self.pdf.as_ref().map_or(0, |p| p.diagnostics().len());
         let zoom = ui
             .runtime
             .bounds(self.parts.canvas)
             .map_or(1., |b| self.effective_zoom(b));
-        ui.set_label(
-            self.parts.status,
-            if self.pdf.is_none() {
-                let mode = if self.zoom.is_some() {
-                    ""
-                } else if self.fit_width {
-                    " · По ширине"
-                } else {
-                    " · Вся страница"
-                };
-                format!(
-                    "Страница {} из {}    ·    Масштаб {:.0} %{}",
-                    self.page + 1,
-                    self.document.pages().len(),
-                    zoom * 100.,
-                    mode
-                )
+        let mode = if self.zoom.is_some() {
+            ""
+        } else if self.fit_width {
+            " · По ширине"
+        } else {
+            " · Вся страница"
+        };
+        let page_label = format!(
+            "Страница {} из {}",
+            self.page + 1,
+            self.document.pages().len()
+        );
+        let mut status = format!("{page_label}    ·    Масштаб {:.0} %{}", zoom * 100., mode);
+        if self.query.is_some() {
+            if self.matches.is_empty() {
+                status.push_str("    ·    Ничего не найдено");
             } else {
-                format!(
-                    "Page {}/{} · {} search matches · {} diagnostics",
-                    self.page + 1,
-                    self.document.pages().len(),
-                    self.matches.len(),
-                    warnings
-                )
-            },
-        )?;
-        ui.set_automation_name(
-            self.parts.canvas,
-            format!(
-                "Document page {} of {}. Extracted text is available below the page.",
-                self.page + 1,
-                self.document.pages().len()
-            ),
-        )?;
+                status.push_str(&format!(
+                    "    ·    Совпадение {} из {}",
+                    self.hit + 1,
+                    self.matches.len()
+                ));
+            }
+        }
+        if let Some(pdf) = &self.pdf {
+            let notes = pdf
+                .annotations()
+                .iter()
+                .filter(|a| a.page == self.page)
+                .count();
+            if notes > 0 {
+                status.push_str(&format!("    ·    Заметок: {notes}"));
+            }
+            if warnings > 0 {
+                status.push_str(&format!("    ·    Предупреждений: {warnings}"));
+            }
+        }
+        ui.set_label(self.parts.status, status)?;
+        ui.set_automation_name(self.parts.canvas, page_label)?;
         for (id, action) in &self.actions {
+            let checked = match *action {
+                "fit" => Some(self.zoom.is_none() && !self.fit_width),
+                "width" => Some(self.zoom.is_none() && self.fit_width),
+                "text" => Some(self.text_visible),
+                "sidebar" => Some(self.sidebar_visible),
+                "actual" => {
+                    ui.set_label(*id, format!("{:.0} %", zoom * 100.))?;
+                    None
+                }
+                _ => None,
+            };
+            if let Some(value) = checked
+                && ui.checked(*id) != checked
+            {
+                ui.set_checked(*id, value)?;
+            }
             if matches!(*action, "previous" | "next") {
                 let enabled = if *action == "previous" {
                     self.page > 0
@@ -1070,14 +1328,22 @@ impl PageViewer {
                     ui.set_enabled(*id, enabled)?;
                 }
             }
-            if matches!(*action, "field-next" | "field-apply") {
-                ui.set_enabled(
-                    *id,
-                    self.pdf.as_ref().is_some_and(|p| !p.fields().is_empty()),
-                )?;
-            }
-            if matches!(*action, "note" | "find" | "bookmark") {
-                ui.set_enabled(*id, self.pdf.is_some())?;
+            if matches!(*action, "note" | "find" | "find-prev") {
+                let editor = if *action == "note" {
+                    self.parts.field_value
+                } else {
+                    self.parts.search
+                };
+                let enabled = self.pdf.is_some()
+                    && ui
+                        .document(editor)
+                        .is_some_and(|d| d.composition().is_none() && !d.text().trim().is_empty());
+                if ui
+                    .button_visual_state(*id)
+                    .is_some_and(|s| s.enabled != enabled)
+                {
+                    ui.set_enabled(*id, enabled)?;
+                }
             }
         }
         Ok(())

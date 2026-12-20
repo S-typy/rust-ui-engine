@@ -123,6 +123,15 @@ pub struct ReportResult {
     pub totals: Vec<CellValue>,
     pub groups: Vec<QueryGroup>,
 }
+/// Presentation choices for one build. The stored report definition is unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReportLayoutOptions {
+    /// Insert a page break between successive groups. A large group can span pages.
+    pub start_groups_on_new_page: bool,
+    /// Align integer, decimal and real values to the end of their text boxes.
+    pub align_numbers: bool,
+}
+
 pub struct ReportEngine;
 struct Context<'a> {
     definition: &'a ReportDefinition,
@@ -139,6 +148,7 @@ struct BandOutput {
 }
 struct Builder<'a> {
     context: Context<'a>,
+    layout: ReportLayoutOptions,
     engine: &'a mut TextEngine,
     pages: Vec<PrintPage>,
     fields: Vec<(usize, usize, bool)>,
@@ -154,6 +164,25 @@ impl ReportEngine {
         table: &DataTable,
         parameters: &BTreeMap<String, CellValue>,
         engine: &mut TextEngine,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<ReportResult, ReportError> {
+        Self::build_with_layout(
+            definition,
+            table,
+            parameters,
+            engine,
+            ReportLayoutOptions::default(),
+            cancelled,
+        )
+    }
+
+    /// Build with explicit group pagination and numeric alignment.
+    pub fn build_with_layout(
+        definition: &ReportDefinition,
+        table: &DataTable,
+        parameters: &BTreeMap<String, CellValue>,
+        engine: &mut TextEngine,
+        layout: ReportLayoutOptions,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<ReportResult, ReportError> {
         if cancelled() {
@@ -189,6 +218,7 @@ impl ReportEngine {
         };
         let mut b = Builder {
             context,
+            layout,
             engine,
             pages: Vec::new(),
             fields: Vec::new(),
@@ -208,9 +238,12 @@ impl ReportEngine {
                 b.place("detail", &definition.detail)?;
             }
         } else {
-            for group in &result.groups {
+            for (index, group) in result.groups.iter().enumerate() {
                 if cancelled() {
                     return Err(error("group", "cancelled"));
+                }
+                if index > 0 && layout.start_groups_on_new_page {
+                    b.new_page()?;
                 }
                 b.context.group = Some(group);
                 b.context.row = None;
@@ -403,37 +436,50 @@ impl Builder<'_> {
                     value,
                 } => {
                     let c = &self.context;
+                    let mut align = TextAlign::Start;
+                    let mut display = |v: &CellValue| {
+                        if self.layout.align_numbers
+                            && matches!(
+                                v,
+                                CellValue::Integer(_) | CellValue::Real(_) | CellValue::Decimal(_)
+                            )
+                        {
+                            align = TextAlign::End;
+                        }
+                        v.display()
+                    };
                     let text = match value {
                         ReportValue::Literal(s) => s.clone(),
-                        ReportValue::Parameter(p) => c
-                            .parameters
-                            .get(p)
-                            .ok_or_else(|| make_error("unknown parameter".into()))?
-                            .display(),
-                        ReportValue::Expression(e) => QueryEngine::evaluate_expression(
-                            c.table,
-                            c.row
-                                .ok_or_else(|| make_error("row context missing".into()))?,
-                            e,
-                        )
-                        .map_err(|e| make_error(e.to_string()))?
-                        .display(),
-                        ReportValue::Total(i) => c
-                            .result
-                            .aggregates
-                            .get(*i)
-                            .ok_or_else(|| make_error("total missing".into()))?
-                            .display(),
-                        ReportValue::GroupTotal(i) => c
-                            .group
-                            .and_then(|g| g.aggregates.get(*i))
-                            .ok_or_else(|| make_error("group total missing".into()))?
-                            .display(),
-                        ReportValue::GroupKey(i) => c
-                            .group
-                            .and_then(|g| g.key.get(*i))
-                            .ok_or_else(|| make_error("group key missing".into()))?
-                            .display(),
+                        ReportValue::Parameter(p) => display(
+                            c.parameters
+                                .get(p)
+                                .ok_or_else(|| make_error("unknown parameter".into()))?,
+                        ),
+                        ReportValue::Expression(e) => display(
+                            &QueryEngine::evaluate_expression(
+                                c.table,
+                                c.row
+                                    .ok_or_else(|| make_error("row context missing".into()))?,
+                                e,
+                            )
+                            .map_err(|e| make_error(e.to_string()))?,
+                        ),
+                        ReportValue::Total(i) => display(
+                            c.result
+                                .aggregates
+                                .get(*i)
+                                .ok_or_else(|| make_error("total missing".into()))?,
+                        ),
+                        ReportValue::GroupTotal(i) => display(
+                            c.group
+                                .and_then(|g| g.aggregates.get(*i))
+                                .ok_or_else(|| make_error("group total missing".into()))?,
+                        ),
+                        ReportValue::GroupKey(i) => display(
+                            c.group
+                                .and_then(|g| g.key.get(*i))
+                                .ok_or_else(|| make_error("group key missing".into()))?,
+                        ),
                         ReportValue::PageNumber | ReportValue::PageCount => "888".into(),
                     };
                     if text.len() > 32_768 {
@@ -441,6 +487,7 @@ impl Builder<'_> {
                     }
                     let mut run =
                         TextRun::new(text, Rect::new(*x, *y, *width, 6000.0), *color, *font_size);
+                    run.align = align;
                     run.wrap = true;
                     run.weight = if *bold { 700 } else { 400 };
                     let prepared = self

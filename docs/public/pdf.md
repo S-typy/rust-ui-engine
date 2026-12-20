@@ -71,11 +71,28 @@ strokes above 16 segments and combined transparent fill/stroke return an error
 instead of introducing extra alpha blends. Forms invoked while a path remains
 unfinished are outside the current profile.
 
-`PageViewer::pdf` mounts page navigation, four-page thumbnail groups, fit/zoom,
-scrolling, search highlighting, bookmarks, an extracted-text editor and a
-field/note editor. `begin_load`/`complete_load` discard outdated load tokens.
-Unapplied field drafts block replacement. Only the extracted-text preview is
-truncated above 1 MiB; the document and search stay intact.
+## Viewing and finding text
+
+`PageViewer::pdf` mounts the shared [page toolbar](printing-and-reports.md)
+with a query editor and note entry. Bookmark navigation and field commands
+are visible only when the document contains the corresponding items.
+`PageViewer::set_text_visible` controls the read-only text pane. The control
+initially shows it for PDFs. The example starts with it collapsed. Text is
+listed in extraction order, with a line break between fragments. The preview
+is capped at 1 MiB. Search still uses the entire extracted text.
+
+Use Ctrl+F inside the viewer to select the query. A host can also call
+`focus_search` to route a window shortcut. Enter and Shift+Enter in the query
+move to the next and previous matches with wraparound. F3 and Shift+F3 work
+from other viewer controls. The first backward search starts at the last
+match. Escape clears the query. A changed query invalidates the highlights.
+The viewer scrolls to the current text fragment. Several matches within a
+fragment share a highlight because the document exposes fragment bounds.
+The status line distinguishes no results from an inactive search.
+
+`begin_load` and `complete_load` discard outdated load tokens. Unapplied
+field or note drafts and active composition in the search or page number
+editor block replacement. A successful load clears the previous query.
 
 Wheel down scrolls the viewport down; Shift redirects vertical wheel movement
 to horizontal scrolling. Ctrl+wheel up zooms in. Both wheel and toolbar zoom
@@ -85,10 +102,14 @@ Escape in the field/note editor calls `cancel_field_draft`, restoring its last
 applied text even after blur accepted a generic editor draft. An active IME
 composition must finish or be cancelled first. The accessible field name is
 updated on initial load, field navigation and document replacement.
+Adding a nonblank note restores the current field value, or clears the
+note entry if the document has no fields. The viewer shows a marker and
+the number of notes on the current page. Markers can overlap near the
+bottom of a page. Use Save to persist changes to the PDF.
 
 Run `cargo run --locked -p xaml-form -- --pdf`. Open/Save and explicit printer
 commands run in the host. The example never opens a file or submits a print
-job merely by starting. Windows DX12/Vulkan checks cover page keys, search,
+job merely by starting. Earlier Windows DX12/Vulkan checks covered page keys, search,
 bookmarks, flat text fields, notes and explicit file dialogs. Saved Unicode
 field values and notes were reopened by an independent PDF parser. Windows
 Narrator reading was verified for the separate extracted-text and field editors.

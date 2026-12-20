@@ -91,7 +91,24 @@ impl OutputDemo {
                 Spreadsheet::mount(&mut form.ui, host, sample_workbook()?, style).map_err(err)?,
             )),
             _ => {
-                let document = sample_report()?.document;
+                let report = sample_report()?;
+                let summary = match mode {
+                    OutputMode::Report => format!(
+                        "Подразделений: {}     ·     Работ: {}     ·     Всего: {} руб.",
+                        report.groups.len(),
+                        report.row_keys.len(),
+                        report.totals[0].display()
+                    ),
+                    OutputMode::Pdf => {
+                        "Ctrl+F — поиск     ·     Enter и Shift+Enter — переход по совпадениям"
+                            .into()
+                    }
+                    _ => "Ctrl и колесо — масштаб     ·     Page Up и Page Down — смена страницы"
+                        .into(),
+                };
+                let result = form.find_name("OutputResult").unwrap();
+                form.ui.set_label(result, summary).map_err(err)?;
+                let document = report.document;
                 let viewer = if matches!(mode, OutputMode::Pdf) {
                     let bytes = printing::export_pdf(&document, &mut TextEngine::new(), || false)
                         .map_err(err)?;
@@ -104,7 +121,9 @@ impl OutputDemo {
                 } else {
                     PageViewer::print_preview(&mut form.ui, host, document, style)
                 };
-                View::Pages(Box::new(viewer.map_err(err)?))
+                let mut viewer = viewer.map_err(err)?;
+                viewer.set_text_visible(&mut form.ui, false).map_err(err)?;
+                View::Pages(Box::new(viewer))
             }
         };
         let title_id = form.find_name("OutputTitle").unwrap();
@@ -113,14 +132,13 @@ impl OutputDemo {
                 title_id,
                 match mode {
                     OutputMode::Spreadsheet => "Электронная таблица",
-                    OutputMode::Pdf => "PDF — просмотр и поиск",
+                    OutputMode::Pdf => "Просмотр PDF",
                     OutputMode::Preview => "Предпросмотр печати",
-                    OutputMode::Report => "Отчёт — группы, итоги и страницы",
+                    OutputMode::Report => "Отчёт по подразделениям",
                 },
             )
             .map_err(err)?;
         let preview = matches!(mode, OutputMode::Preview | OutputMode::Report);
-        let spreadsheet = matches!(mode, OutputMode::Spreadsheet);
         let omitted = if preview { 2 } else { 0 };
         let parent = form.find_name("OutputActions").unwrap();
         let toolbar = form
@@ -129,27 +147,15 @@ impl OutputDemo {
                 parent,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
-                    grid_columns: if spreadsheet {
-                        [
-                            GridTrack::Px(94.),
-                            GridTrack::Px(104.),
-                            GridTrack::Px(120.),
-                            GridTrack::Px(92.),
-                            GridTrack::Fr(1.),
-                            GridTrack::Px(92.),
-                            GridTrack::Px(82.),
-                        ]
-                    } else {
-                        [
-                            GridTrack::Px(110.),
-                            GridTrack::Px(110.),
-                            GridTrack::Px(132.),
-                            GridTrack::Px(110.0),
-                            GridTrack::Fr(1.0),
-                            GridTrack::Px(110.0),
-                            GridTrack::Px(90.0),
-                        ]
-                    }
+                    grid_columns: [
+                        GridTrack::Px(94.),
+                        GridTrack::Px(104.),
+                        GridTrack::Px(120.),
+                        GridTrack::Px(92.),
+                        GridTrack::Fr(1.),
+                        GridTrack::Px(92.),
+                        GridTrack::Px(82.),
+                    ]
                     .into_iter()
                     .skip(usize::from(omitted))
                     .collect(),
@@ -187,8 +193,18 @@ impl OutputDemo {
                 )
                 .map_err(err)?;
             actions.push((id, action));
-            if spreadsheet {
-                use rust_desktop_ui_controls::{ButtonChrome, ButtonStyle};
+            {
+                use rust_desktop_ui_controls::{ButtonChrome, ButtonIcon, ButtonStyle, IconSymbol};
+                if !matches!(mode, OutputMode::Spreadsheet) && matches!(action, "open" | "save") {
+                    let icon = if action == "open" {
+                        IconSymbol::FolderOpen
+                    } else {
+                        IconSymbol::Save
+                    };
+                    form.ui
+                        .set_button_icon(id, Some(ButtonIcon::new(icon)))
+                        .map_err(err)?;
+                }
                 form.ui
                     .set_button_style(
                         id,
@@ -204,7 +220,7 @@ impl OutputDemo {
                         .map_err(err)?;
                 }
             }
-            if action == "export" {
+            if action == "export" && matches!(mode, OutputMode::Spreadsheet) {
                 form.ui
                     .set_button_icon(
                         id,
@@ -621,6 +637,8 @@ impl DesktopApp for OutputDemo {
                 PlatformEvent::Input(input) => {
                     let handled = match &mut self.view {
                         View::Sheet(s) => s.input(&mut self.form.ui, &input),
+                        View::Pages(v) if matches!(&input, InputEvent::KeyDown {key:Key::Character(c),modifiers,..} if c.eq_ignore_ascii_case("f") && modifiers.control && !modifiers.alt && !modifiers.shift && !modifiers.super_key)
+                            => v.focus_search(&mut self.form.ui),
                         View::Pages(v) => v.input(&mut self.form.ui, &input),
                     }
                     .map_err(err)?;
@@ -952,6 +970,7 @@ fn append_size_examples(book: &mut Workbook) -> Result<(), String> {
 pub(crate) fn sample_report() -> Result<ReportResult, String> {
     let schema = TableSchema::new(vec![
         FieldSchema::new("department", FieldType::Text),
+        FieldSchema::new("code", FieldType::Text),
         FieldSchema::new("product", FieldType::Text),
         FieldSchema::new("amount", FieldType::Integer),
     ])
@@ -971,7 +990,23 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
                             }
                             .into(),
                         ),
-                        CellValue::Text(format!("Работа №{}", i + 1)),
+                        CellValue::Text(format!("{}-{:03}", if i < 18 { "Р" } else { "П" }, i + 1)),
+                        CellValue::Text(format!(
+                            "{} · {}",
+                            if i < 18 {
+                                ["Проектирование", "Разработка", "Тестирование"]
+                            } else {
+                                ["Диагностика", "Настройка", "Обновление"]
+                            }[(i as usize % 18) / 6],
+                            [
+                                "Личный кабинет",
+                                "Каталог товаров",
+                                "Учёт заказов",
+                                "Доставка",
+                                "Уведомления",
+                                "Аналитика"
+                            ][i as usize % 6]
+                        )),
                         CellValue::Integer((i + 1) * 125),
                     ],
                 )
@@ -983,7 +1018,7 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
     let accent = Color::rgb(23, 78, 126);
     let light = Color::rgb(225, 239, 250);
     let white = Color::rgb(255, 255, 255);
-    let rule = Color::rgb(191, 205, 219);
+    let rule = Color::rgb(214, 225, 235);
     let text = |x, y, width, font_size, bold, color, value| ReportItem::Text {
         x,
         y,
@@ -1008,32 +1043,41 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
             ..Default::default()
         },
         page_header: ReportBand {
-            height: 96.,
+            height: 110.,
             items: vec![
-                band(0., 0., 5., 32., accent),
+                band(0., 0., 5., 35., accent),
                 text(
-                    16.,
+                    18.,
                     0.,
-                    600.,
-                    25.,
+                    620.,
+                    26.,
                     true,
                     ink,
                     ReportValue::Literal("Отчёт по подразделениям".into()),
                 ),
-                band(0., 49., 698., 37., accent),
+                band(0., 60., 698., 42., accent),
                 text(
-                    14.,
-                    56.,
-                    450.,
+                    16.,
+                    69.,
+                    86.,
+                    16.,
+                    true,
+                    white,
+                    ReportValue::Literal("Код".into()),
+                ),
+                text(
+                    112.,
+                    69.,
+                    410.,
                     16.,
                     true,
                     white,
                     ReportValue::Literal("Выполненные работы".into()),
                 ),
                 text(
-                    536.,
-                    56.,
-                    154.,
+                    588.,
+                    69.,
+                    108.,
                     16.,
                     true,
                     white,
@@ -1042,19 +1086,28 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
             ],
         },
         group_header: ReportBand {
-            height: 38.,
+            height: 46.,
             items: vec![
-                band(0., 0., 698., 37., light),
-                text(14., 6., 610., 17., true, accent, ReportValue::GroupKey(0)),
+                band(0., 0., 698., 42., light),
+                text(16., 8., 610., 18., true, accent, ReportValue::GroupKey(0)),
             ],
         },
         detail: ReportBand {
-            height: 31.,
+            height: 37.,
             items: vec![
                 text(
-                    24.,
-                    4.,
-                    472.,
+                    16.,
+                    7.,
+                    88.,
+                    16.,
+                    false,
+                    accent,
+                    ReportValue::Expression(QueryExpression::field("code")),
+                ),
+                text(
+                    112.,
+                    7.,
+                    418.,
                     16.,
                     false,
                     ink,
@@ -1062,51 +1115,52 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
                 ),
                 text(
                     536.,
-                    4.,
-                    154.,
+                    7.,
+                    146.,
                     16.,
                     false,
                     ink,
                     ReportValue::Expression(QueryExpression::field("amount")),
                 ),
-                band(0., 30., 698., 1., rule),
+                band(0., 35., 698., 2., rule),
             ],
         },
         group_footer: ReportBand {
-            height: 46.,
+            height: 58.,
             items: vec![
+                band(0., 0., 698., 44., light),
                 text(
-                    14.,
-                    7.,
+                    16.,
+                    10.,
                     470.,
                     16.,
                     true,
                     ink,
                     ReportValue::Literal("Итого по подразделению".into()),
                 ),
-                text(536., 7., 154., 16., true, ink, ReportValue::GroupTotal(0)),
+                text(536., 10., 146., 16., true, ink, ReportValue::GroupTotal(0)),
             ],
         },
         report_footer: ReportBand {
-            height: 46.,
+            height: 58.,
             items: vec![
-                band(0., 0., 698., 44., accent),
+                band(0., 0., 698., 50., accent),
                 text(
-                    14.,
-                    9.,
+                    16.,
+                    12.,
                     472.,
                     18.,
                     true,
                     white,
                     ReportValue::Literal("Общий итог".into()),
                 ),
-                text(536., 9., 154., 18., true, white, ReportValue::Total(0)),
+                text(536., 12., 146., 18., true, white, ReportValue::Total(0)),
             ],
         },
         page_footer: ReportBand {
             height: 36.,
             items: vec![
-                band(0., 0., 698., 1., rule),
+                band(0., 0., 698., 2., rule),
                 text(
                     0.,
                     10.,
@@ -1117,22 +1171,40 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
                     ReportValue::Literal("Учёт работ".into()),
                 ),
                 text(
-                    565.,
+                    544.,
                     10.,
-                    86.,
+                    84.,
                     14.,
                     false,
                     ink,
                     ReportValue::Literal("Страница".into()),
                 ),
-                text(656., 10., 42., 14., true, ink, ReportValue::PageNumber),
+                text(617., 10., 32., 14., true, ink, ReportValue::PageNumber),
+                text(
+                    649.,
+                    10.,
+                    12.,
+                    14.,
+                    false,
+                    ink,
+                    ReportValue::Literal("/".into()),
+                ),
+                text(666., 10., 32., 14., true, ink, ReportValue::PageCount),
             ],
         },
         ..Default::default()
     };
-    ReportEngine::build(&d, &table, &BTreeMap::new(), &mut TextEngine::new(), || {
-        false
-    })
+    ReportEngine::build_with_layout(
+        &d,
+        &table,
+        &BTreeMap::new(),
+        &mut TextEngine::new(),
+        ReportLayoutOptions {
+            start_groups_on_new_page: true,
+            align_numbers: true,
+        },
+        || false,
+    )
     .map_err(err)
 }
 
@@ -1266,12 +1338,159 @@ mod tests {
                 assert!(page.scene.texts.iter().any(|t| t.text == caption));
             }
         }
+        for (page, group) in pages.iter().zip(&report.groups) {
+            let runs = &page.scene.texts;
+            assert!(runs.iter().any(|t| t.text == group.key[0].display()));
+            let subtotal = group.aggregates[0].display();
+            assert!(
+                runs.iter()
+                    .any(|t| t.text == subtotal && t.align == TextAlign::End)
+            );
+            assert_eq!(
+                runs.iter()
+                    .filter(|t| t.text.starts_with("Р-") || t.text.starts_with("П-"))
+                    .count(),
+                18
+            );
+            assert_eq!(
+                runs.iter()
+                    .filter(|t| t.align == TextAlign::End && t.weight == 400)
+                    .count(),
+                18
+            );
+        }
         assert!(pages[1].scene.texts.iter().any(|t| t.text == "83250"));
         let bytes =
             printing::export_pdf(&report.document, &mut TextEngine::new(), || false).unwrap();
         let pdf = PdfDocument::open(&bytes).unwrap();
         assert_eq!(pdf.pages().len(), 2);
         assert_eq!(pdf.print_document().unwrap().pages().len(), 2);
+        assert_eq!(pdf.search("Сумма, руб.").unwrap().len(), 2);
+        assert_eq!(pdf.search("83250").unwrap()[0].page, 1);
+    }
+
+    #[test]
+    #[ignore = "requires a hardware GPU adapter"]
+    fn render_page_visual_states() {
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("pages"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for state in [
+                "form", "search", "notfound", "note", "narrow", "preview", "width", "compact",
+                "text", "report", "last", "zoom",
+            ] {
+                let size = if matches!(state, "compact" | "narrow") {
+                    Size::new(780., 620.)
+                } else {
+                    Size::new(1280., 900.)
+                };
+                let mode = match state {
+                    "form" | "search" | "notfound" | "note" | "narrow" => OutputMode::Pdf,
+                    "report" | "last" | "zoom" => OutputMode::Report,
+                    _ => OutputMode::Preview,
+                };
+                let mut window = crate::generated_output::window_definition();
+                window.theme = theme;
+                let mut app = OutputDemo::new(window, false, mode).unwrap();
+                app.form.ui.set_visual_transitions(false);
+                app.update(size, 1.).unwrap();
+                let View::Pages(viewer) = &mut app.view else {
+                    unreachable!()
+                };
+                let ui = &mut app.form.ui;
+                let action = |ui: &rust_desktop_ui_controls::Controls, title: &str| {
+                    ui.semantics()
+                        .into_iter()
+                        .find(|n| n.label == title)
+                        .unwrap_or_else(|| panic!("Missing {title}"))
+                        .id
+                };
+                match state {
+                    "search" | "notfound" => {
+                        let needle = if state == "search" {
+                            "Сумма"
+                        } else {
+                            "Не найдено"
+                        };
+                        ui.set_text(viewer.parts.search, needle).unwrap();
+                        let find = action(ui, "Следующее совпадение");
+                        viewer.activate(ui, find).unwrap();
+                    }
+                    "note" => {
+                        ui.set_text(viewer.parts.field_value, "Уточнить сумму")
+                            .unwrap();
+                        let note = action(ui, "Добавить заметку");
+                        viewer.activate(ui, note).unwrap();
+                    }
+                    "width" | "text" => {
+                        let id = action(
+                            ui,
+                            if state == "width" {
+                                "По ширине"
+                            } else {
+                                "Текст страницы"
+                            },
+                        );
+                        viewer.activate(ui, id).unwrap();
+                    }
+                    "last" => viewer.set_page(ui, 1).unwrap(),
+                    "zoom" => {
+                        let bounds = ui.runtime.bounds(viewer.parts.canvas).unwrap();
+                        for _ in 0..7 {
+                            assert!(
+                                viewer
+                                    .input(
+                                        ui,
+                                        &InputEvent::Wheel {
+                                            position: Point::new(
+                                                bounds.x + bounds.width * 0.42,
+                                                bounds.y + bounds.height * 0.24
+                                            ),
+                                            delta: Point::new(0., -48.),
+                                            modifiers: Modifiers {
+                                                control: true,
+                                                ..Default::default()
+                                            }
+                                        }
+                                    )
+                                    .unwrap()
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+                app.update(size, 1.).unwrap();
+                assert!(app.take_dialog_request().is_none());
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1824,6 +2043,55 @@ mod tests {
         platform::AccessibilitySnapshot::default()
             .update(tree)
             .unwrap();
+    }
+    #[test]
+    fn pdf_shortcut_and_compact_toolbar_use_retained_controls() {
+        let mut app = OutputDemo::new(
+            crate::generated_output::window_definition(),
+            false,
+            OutputMode::Pdf,
+        )
+        .unwrap();
+        let size = Size::new(780., 620.);
+        app.update(size, 1.).unwrap();
+        let View::Pages(view) = &app.view else {
+            unreachable!()
+        };
+        let search = view.parts.search;
+        let ui = &app.form.ui;
+        assert!(ui.runtime.bounds(search).unwrap().width >= 112.);
+        assert!(ui.runtime.bounds(app.printer).unwrap().width >= 128.);
+        assert!(
+            !ui.semantics()
+                .iter()
+                .any(|n| matches!(n.label.as_str(), "К полю" | "Применить" | "Закладки"))
+        );
+        app.event(PlatformEvent::Input(InputEvent::KeyDown {
+            key: Key::Character("f".into()),
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            repeat: false,
+        }))
+        .unwrap();
+        assert_eq!(app.form.ui.runtime.focused(), Some(search));
+        app.event(PlatformEvent::Text("Сумма".into())).unwrap();
+        app.event(PlatformEvent::Input(InputEvent::KeyDown {
+            key: Key::Enter,
+            modifiers: Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            repeat: false,
+        }))
+        .unwrap();
+        app.update(size, 1.).unwrap();
+        let View::Pages(view) = &app.view else {
+            unreachable!()
+        };
+        assert_eq!(view.page(), 1);
+        assert!(app.take_dialog_request().is_none());
     }
     #[test]
     fn viewer_rejects_stale_load_and_navigation_does_not_recreate_text_editor() {

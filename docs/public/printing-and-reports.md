@@ -86,14 +86,22 @@ lines retain their full Unicode text; clipping is not redaction. Direct PDF
 DeviceRGB transparency and GPU linear-light compositing can differ in color.
 
 Run `xaml-form --print-preview` or `--report` to open a two-page report.
-Column headings repeat on the second page. The thumbnail strip shows up
-to four pages at a time and marks the current page. Use “Вписать” for the
-whole sheet or “По ширине” to track the viewport width as it changes.
+Each department in the example starts on its own page with a repeated
+column header, work codes and right-aligned amounts. Each page contains
+18 work items and a subtotal. The last page includes the grand total.
+The thumbnail strip shows up to four pages and marks the active page.
+Toggle it to change the available width. Enter or “Перейти” confirms the
+page number. Escape restores the current number. With focus on the page,
+Page Up and Page Down change pages and Home and End go to the ends.
+
+Use “Вписать” for the whole sheet or “По ширине” to track the viewport width.
 Ctrl+wheel zooms around the pointer within the scrollable range. The page
-stays centered along axes where it fits. “Текст страницы” toggles a read-only
-text area. Search, bookmarks and form fields appear in PDF mode.
-The preview background, page outline and shadow stay outside the print
-document and the exported PDF.
+stays centered along axes where it fits. The percentage button returns to
+100%. Edge indicators show the visible fraction of a zoomed page and
+do not accept input. “Текст страницы” toggles a read-only text area.
+The background, selection, indicators and shadow stay outside the print
+document and the exported PDF. [PDF viewing](pdf.md) adds search, notes and
+document-dependent commands to the same toolbar.
 
 Select “Принтеры” to enumerate,
 enter/accept a printer name, then explicitly press “Печатать”. No job is
@@ -119,6 +127,17 @@ does not fit. A band larger than a printable body fails the whole build.
 Page numbers/counts are resolved after pagination. Results are repeatable for
 the same data, definition and font environment. Totals are computed over the
 selected data, not truncated page slices.
+
+Use `ReportEngine::build_with_layout` to configure a single build.
+Its `ReportLayoutOptions` argument follows the text engine and precedes
+the cancellation callback. Both options default to false, matching
+`ReportEngine::build`. The JSON definition and query remain unchanged.
+
+- `start_groups_on_new_page` inserts a page break between groups. The
+  first group follows the report header. Large groups can span pages.
+- `align_numbers` applies `TextAlign::End` to integer, real and decimal
+  values in expressions, parameters, keys and totals. Literal strings,
+  page numbers and page counts keep their original alignment.
 
 Limits include 20,000 result rows, 256 definition items, 64 parameters and
 512 pages, with incremental command/text budgets. Cancellation returns an

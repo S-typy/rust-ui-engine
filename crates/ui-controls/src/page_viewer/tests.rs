@@ -242,7 +242,7 @@ fn preview_hides_empty_slots_and_restores_pdf_commands_on_load() {
     ui.update(size).unwrap();
     viewer.refresh(&mut ui).unwrap();
     assert!(!hidden(&ui, viewer.parts.search) && !hidden(&ui, viewer.parts.page_text));
-    assert!(hidden(&ui, text) && hidden(&ui, width));
+    assert!(!hidden(&ui, text) && !hidden(&ui, width));
     assert_eq!(
         ui.document(viewer.parts.field_value).unwrap().text(),
         "Initial"
@@ -287,4 +287,176 @@ fn pointer_zoom_keeps_document_coordinates_and_clamps_scroll_to_paper() {
     assert_eq!(viewer.offset, max);
     viewer.zoom_by(&ui, 0.01, Some(at));
     assert_eq!(viewer.offset, Point::ZERO);
+}
+
+fn action_id(viewer: &PageViewer, action: &str) -> WidgetId {
+    viewer.actions.iter().find(|(_, a)| *a == action).unwrap().0
+}
+
+fn press(key: Key, control: bool, shift: bool) -> InputEvent {
+    InputEvent::KeyDown {
+        key,
+        modifiers: Modifiers {
+            control,
+            shift,
+            ..Default::default()
+        },
+        repeat: false,
+    }
+}
+
+fn two_pages() -> PdfDocument {
+    use rust_desktop_ui_core::pages::PrintPage;
+    let pages = [40., 1350.]
+        .into_iter()
+        .map(|y| {
+            let mut scene = Scene::default();
+            scene.text(TextRun::new(
+                "Сумма",
+                Rect::new(180., y, 300., 30.),
+                Color::rgb(10, 10, 10),
+                18.,
+            ));
+            PrintPage {
+                size: Size::new(800., 1500.),
+                scene,
+            }
+        })
+        .collect();
+    let document = PrintDocument::new("Поиск", pages).unwrap();
+    let bytes = crate::printing::export_pdf(
+        &document,
+        &mut rust_desktop_ui_text::TextEngine::new(),
+        || false,
+    )
+    .unwrap();
+    PdfDocument::open(&bytes).unwrap()
+}
+
+#[test]
+fn search_cycles_in_both_directions_reveals_hits_and_drops_stale_geometry() {
+    let (mut ui, mut viewer) = fixture();
+    let token = viewer.begin_load().unwrap();
+    let pdf = two_pages();
+    viewer.complete_load(&mut ui, token, pdf.clone()).unwrap();
+    let search = viewer.parts.search;
+    let canvas = viewer.parts.canvas;
+    ui.runtime.apply(Mutation::Focus(Some(canvas))).unwrap();
+    let shortcut = press(Key::Character("f".into()), true, false);
+    assert!(viewer.input(&mut ui, &shortcut).unwrap());
+    assert_eq!(ui.runtime.focused(), Some(search));
+    ui.set_text(search, "Сумма").unwrap();
+    viewer.zoom = Some(1.);
+    for (key, shift, index) in [
+        (Key::Enter, true, 1),
+        (Key::Enter, false, 0),
+        (Key::F3, false, 1),
+        (Key::F3, true, 0),
+    ] {
+        assert!(viewer.input(&mut ui, &press(key, false, shift)).unwrap());
+        viewer.refresh(&mut ui).unwrap();
+        assert_eq!(
+            (viewer.page(), viewer.hit, viewer.matches.len()),
+            (index, index, 2)
+        );
+        let b = ui.runtime.bounds(canvas).unwrap();
+        let top =
+            viewer.centered_origin(b, 1.).y + viewer.matches[index].bounds.y - viewer.offset.y;
+        assert!(top >= b.y && top + viewer.matches[index].bounds.height <= b.y + b.height);
+    }
+    ui.set_text(search, "Нет").unwrap();
+    viewer.refresh(&mut ui).unwrap();
+    assert!(viewer.matches.is_empty() && viewer.query.is_none());
+    viewer.find(&mut ui, false).unwrap();
+    viewer.refresh(&mut ui).unwrap();
+    assert!(
+        ui.semantics()
+            .iter()
+            .any(|n| n.id == viewer.parts.status && n.label.contains("Ничего не найдено"))
+    );
+    assert!(
+        viewer
+            .input(&mut ui, &press(Key::Escape, false, false))
+            .unwrap()
+    );
+    assert_eq!(ui.document(search).unwrap().text(), "");
+    assert!(viewer.query.is_none());
+    ui.set_text(search, "Сумма").unwrap();
+    viewer.find(&mut ui, false).unwrap();
+    let token = viewer.begin_load().unwrap();
+    viewer.complete_load(&mut ui, token, pdf).unwrap();
+    assert!(viewer.matches.is_empty() && viewer.query.is_none());
+    assert_eq!(ui.document(search).unwrap().text(), "");
+}
+
+#[test]
+fn number_navigation_cancels_invalid_input_and_respects_composition() {
+    let (mut ui, mut viewer) = fixture();
+    let token = viewer.begin_load().unwrap();
+    viewer.complete_load(&mut ui, token, two_pages()).unwrap();
+    let number = viewer.parts.page_number;
+    ui.runtime.apply(Mutation::Focus(Some(number))).unwrap();
+    let enter = press(Key::Enter, false, false);
+    let escape = press(Key::Escape, false, false);
+    ui.set_text(number, "2").unwrap();
+    assert!(viewer.input(&mut ui, &enter).unwrap());
+    assert_eq!(viewer.page(), 1);
+    for value in ["0", "3", "-1", "abc"] {
+        ui.set_text(number, value).unwrap();
+        assert!(viewer.input(&mut ui, &enter).is_err());
+        assert_eq!(viewer.page(), 1);
+        assert!(viewer.input(&mut ui, &escape).unwrap());
+        assert_eq!(ui.document(number).unwrap().text(), "2");
+    }
+    for id in [number, viewer.parts.search] {
+        ui.runtime.apply(Mutation::Focus(Some(id))).unwrap();
+        ui.ime_preedit("に", Some((0, 0))).unwrap();
+        assert!(!viewer.input(&mut ui, &enter).unwrap());
+        assert!(!viewer.input(&mut ui, &escape).unwrap());
+        assert!(
+            !viewer
+                .input(&mut ui, &press(Key::Character("f".into()), true, false))
+                .unwrap()
+        );
+        let token = viewer.begin_load().unwrap();
+        assert!(viewer.complete_load(&mut ui, token, pdf("New")).is_err());
+        assert!(PageViewer::composing(&ui, id));
+        ui.ime_preedit("", None).unwrap();
+    }
+}
+
+#[test]
+fn toggles_resize_the_canvas_without_accepting_a_note_as_a_form_value() {
+    let (mut ui, mut viewer) = fixture();
+    let size = Size::new(748., 540.);
+    let field = viewer.parts.field_value;
+    let canvas = viewer.parts.canvas;
+    ui.set_text(field, "Текст заметки").unwrap();
+    for name in ["sidebar", "text"] {
+        ui.update(size).unwrap();
+        let before = ui.runtime.bounds(canvas).unwrap();
+        let id = action_id(&viewer, name);
+        viewer.activate(&mut ui, id).unwrap();
+        ui.update(size).unwrap();
+        viewer.refresh(&mut ui).unwrap();
+        let after = ui.runtime.bounds(canvas).unwrap();
+        assert!(if name == "text" {
+            after.height > before.height
+        } else {
+            after.width > before.width
+        });
+        assert_eq!(ui.checked(id), Some(false));
+        assert_eq!(ui.document(field).unwrap().text(), "Текст заметки");
+    }
+    let id = action_id(&viewer, "note");
+    viewer.activate(&mut ui, id).unwrap();
+    assert_eq!(ui.document(field).unwrap().text(), "Initial");
+    let pdf = viewer.pdf_document().unwrap();
+    assert_eq!(pdf.fields()[0].value, "Initial");
+    assert_eq!(pdf.annotations().len(), 1);
+    assert_eq!(pdf.annotations()[0].text, "Текст заметки");
+    viewer.guard_field(&ui).unwrap();
+    let id = action_id(&viewer, "actual");
+    viewer.activate(&mut ui, id).unwrap();
+    assert_eq!(viewer.zoom, Some(1.));
 }

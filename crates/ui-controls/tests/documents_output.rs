@@ -581,3 +581,52 @@ fn pdf_jpeg_image_is_decoded_with_declared_dimensions() {
     assert_eq!((bitmap.width(), bitmap.height()), (2, 1));
     assert!(bitmap.pixels()[0] > 220 && bitmap.pixels()[1] < 40);
 }
+
+#[test]
+fn report_layout_options_keep_the_query_and_default_layout_intact() {
+    let mut definition = definition();
+    definition.page_size.height = 2500.;
+    let table = data();
+    let mut engine = TextEngine::new();
+    let params = BTreeMap::new();
+    let old = ReportEngine::build(&definition, &table, &params, &mut engine, || false).unwrap();
+    assert_eq!(old.document.pages().len(), 1);
+    let mut build = |layout| {
+        ReportEngine::build_with_layout(&definition, &table, &params, &mut engine, layout, || false)
+            .unwrap()
+    };
+    let default = build(ReportLayoutOptions::default());
+    assert_eq!(
+        old.document.pages()[0].scene,
+        default.document.pages()[0].scene
+    );
+    for start_groups_on_new_page in [false, true] {
+        for align_numbers in [false, true] {
+            let result = build(ReportLayoutOptions {
+                start_groups_on_new_page,
+                align_numbers,
+            });
+            assert_eq!(result.row_keys, old.row_keys);
+            assert_eq!(result.totals, old.totals);
+            let pages = result.document.pages();
+            assert_eq!(pages.len(), if start_groups_on_new_page { 2 } else { 1 });
+            for (index, page) in pages.iter().enumerate() {
+                let runs = &page.scene.texts;
+                assert_eq!(runs[0].text, (index + 1).to_string());
+                assert_eq!(runs[1].text, pages.len().to_string());
+                assert_eq!(runs[2].text, if index == 0 { "A" } else { "B" });
+                for run in &runs[2..] {
+                    let numeric = run.text.parse::<i64>().is_ok();
+                    assert_eq!(
+                        run.align,
+                        if numeric && align_numbers {
+                            TextAlign::End
+                        } else {
+                            TextAlign::Start
+                        }
+                    );
+                }
+            }
+        }
+    }
+}

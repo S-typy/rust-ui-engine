@@ -16,21 +16,39 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) uv_clip: vec4<f32>,
     @location(2) @interpolate(flat) opacity: f32,
+    @location(3) @interpolate(flat) grid: vec4<f32>,
 };
 @vertex fn vs_main(@builtin(vertex_index) index: u32,
     @location(0) rect: vec4<f32>, @location(1) uv: vec4<f32>,
-    @location(2) uv_clip: vec4<f32>, @location(3) opacity: f32) -> VertexOut {
+    @location(2) uv_clip: vec4<f32>, @location(3) opacity: f32,
+    @location(4) grid: vec4<f32>) -> VertexOut {
     var corners = array<vec2<f32>, 6>(vec2(0.0,0.0),vec2(1.0,0.0),vec2(0.0,1.0),
         vec2(0.0,1.0),vec2(1.0,0.0),vec2(1.0,1.0));
     let c = corners[index]; let p = rect.xy + c * rect.zw;
     var out: VertexOut;
     out.position = vec4(p.x / viewport.dimensions.x * 2.0 - 1.0,
         1.0 - p.y / viewport.dimensions.y * 2.0, 0.0, 1.0);
-    out.uv = uv.xy + c * uv.zw; out.uv_clip = uv_clip; out.opacity = opacity;
+    out.uv = uv.xy + c * uv.zw; out.uv_clip = uv_clip; out.opacity = opacity; out.grid = grid;
     return out;
 }
 @fragment fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
-    return textureSample(bitmap, bitmap_sampler, clamp(input.uv, input.uv_clip.xy, input.uv_clip.zw)) * input.opacity;
+    let lo = input.uv_clip.xy;
+    let hi = input.uv_clip.zw;
+    let n = input.grid.xy;
+    if all(n == vec2(1.0)) {
+        return textureSampleLevel(bitmap, bitmap_sampler, clamp(input.uv, lo, hi), 0.0) * input.opacity;
+    }
+    // Average premultiplied samples in linear light. Clamp each tap to the source crop.
+    let step_uv = input.grid.zw;
+    let start = input.uv - (n - vec2(1.0)) * step_uv * 0.5;
+    var accum = vec4(0.0);
+    for (var y = 0u; y < u32(n.y); y++) {
+        for (var x = 0u; x < u32(n.x); x++) {
+            let at = start + vec2<f32>(f32(x), f32(y)) * step_uv;
+            accum += textureSampleLevel(bitmap, bitmap_sampler, clamp(at, lo, hi), 0.0);
+        }
+    }
+    return accum * (input.opacity / (n.x * n.y));
 }
 "#;
 
@@ -41,6 +59,7 @@ struct ImageInstance {
     uv: [f32; 4],
     uv_clip: [f32; 4],
     opacity: f32,
+    grid: [f32; 4],
 }
 
 fn image_instance(item: &ImagePrimitive, scale: f32, viewport: Rect) -> Option<ImageInstance> {
@@ -53,6 +72,18 @@ fn image_instance(item: &ImagePrimitive, scale: f32, viewport: Rect) -> Option<I
     let s = item.source;
     let half_x = 0.5_f32.min(s.width * 0.5);
     let half_y = 0.5_f32.min(s.height * 0.5);
+    // Each bilinear tap spans two texels. Base the footprint on the uncut
+    // destination so that panning past a clip edge cannot change the filter.
+    let axis = |source: f32, dest: f32, extent: f32| {
+        if item.sampling == ImageSampling::Nearest || source <= dest * 2. {
+            return (1., 0.);
+        }
+        let footprint = source / dest.max(1.);
+        let count = (footprint * 0.5).ceil().clamp(1., 4.);
+        (count, footprint / (count * extent))
+    };
+    let (nx, dx) = axis(s.width, bounds.width, w);
+    let (ny, dy) = axis(s.height, bounds.height, h);
     // Divide before multiplying, so very small destinations do not overflow.
     Some(ImageInstance {
         rect: [visible.x, visible.y, visible.width, visible.height],
@@ -69,6 +100,7 @@ fn image_instance(item: &ImagePrimitive, scale: f32, viewport: Rect) -> Option<I
             (s.y + s.height - half_y) / h,
         ],
         opacity: item.opacity,
+        grid: [nx, ny, dx, dy],
     })
 }
 
@@ -163,8 +195,7 @@ impl ImageRenderer {
             bind_group_layouts: &[Some(viewport_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-            wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32];
+        const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32,4=>Float32x4];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ui-image-pipeline"),
             layout: Some(&layout),
@@ -340,6 +371,21 @@ mod tests {
         assert_eq!(instance.uv, [0.375, 0.0, 0.375, 1.0]);
         assert_eq!(instance.uv_clip, [0.375, 0.25, 0.625, 0.75]);
     }
+    #[test]
+    fn filter_grid_is_bounded_and_uses_physical_size_before_clipping() {
+        let bitmap = Bitmap::new_rgba8(64, 8, vec![255; 64 * 8 * 4]).unwrap();
+        let mut item = ImagePrimitive::new(bitmap, Rect::new(0., 0., 4., 2.));
+        let viewport = Rect::new(0., 0., 32., 32.);
+        let grid =
+            |image: &ImagePrimitive, scale| image_instance(image, scale, viewport).unwrap().grid;
+        assert_eq!(grid(&item, 1.), [4., 2., 0.0625, 0.25]);
+        item.clip = Rect::new(1., 1., 1., 1.);
+        assert_eq!(grid(&item, 1.), [4., 2., 0.0625, 0.25]);
+        assert_eq!(grid(&item, 2.), [4., 1., 0.03125, 0.]);
+        item.sampling = ImageSampling::Nearest;
+        assert_eq!(grid(&item, 1.), [1., 1., 0., 0.]);
+    }
+
     #[test]
     fn upload_premultiplies_linear_rgb_and_discards_transparent_color() {
         let b = Bitmap::new_rgba8(2, 1, vec![255, 0, 0, 128, 0, 255, 0, 0]).unwrap();
