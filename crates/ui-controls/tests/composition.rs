@@ -896,3 +896,225 @@ fn dashboard_tile_headings_do_not_overlap_content_after_theme_and_size_changes()
         }
     }
 }
+
+#[test]
+fn report_preview_navigates_accepted_pages_without_mutating_the_draft() {
+    let (mut ui, mut v) = designer();
+    let mut definition = v.session().definition().clone();
+    definition.detail.height = 560.;
+    let rev = v.session().revision();
+    v.session_mut().replace(rev, definition).unwrap();
+    v.refresh(&mut ui).unwrap();
+    let item = v.item_widgets()[0].1;
+    v.activate(&mut ui, item).unwrap();
+    ui.set_text(v.properties[4], "черновик").unwrap();
+    let toggle = v.action_widget("preview").unwrap();
+    let delete = v.action_widget("delete").unwrap();
+    v.activate(&mut ui, toggle).unwrap();
+    let size = Size::new(1080., 800.);
+    for _ in 0..2 {
+        ui.update(size).unwrap();
+        v.refresh(&mut ui).unwrap();
+    }
+    let viewer = v.preview_viewer().unwrap();
+    let root = viewer.parts.root;
+    assert!(viewer.document().pages().len() > 1);
+    let number = viewer.parts.page_number;
+    ui.perform_action(
+        number,
+        rust_desktop_ui_controls::SemanticAction::Focus,
+        None,
+    )
+    .unwrap();
+    ui.set_text(number, "2").unwrap();
+    assert!(v.input(&mut ui, &key_down(Key::Enter)).unwrap());
+    assert_eq!(v.preview_viewer().unwrap().page(), 1);
+    assert!(ui.runtime.tree().node(delete).unwrap().props.collapsed);
+    assert!(!v.activate(&mut ui, delete).unwrap());
+    assert_eq!(v.session().definition().detail.items.len(), 1);
+    v.activate(&mut ui, toggle).unwrap();
+    ui.update(size).unwrap();
+    v.refresh(&mut ui).unwrap();
+    assert!(ui.runtime.tree().node(root).is_none());
+    assert_eq!(v.item_widgets()[0].1, item);
+    assert_eq!(ui.document(v.properties[4]).unwrap().text(), "черновик");
+    assert!(!ui.runtime.tree().node(delete).unwrap().props.collapsed);
+    v.set_preview(true);
+    v.prepare_layout(&mut ui).unwrap();
+    let old = v.preview_viewer().unwrap().parts.root;
+    v.session_mut().undo().unwrap();
+    v.prepare_layout(&mut ui).unwrap();
+    assert!(ui.runtime.tree().node(old).is_none());
+    assert_eq!(v.preview_viewer().unwrap().document().pages().len(), 1);
+}
+
+fn key_down(key: Key) -> InputEvent {
+    InputEvent::KeyDown {
+        key,
+        modifiers: Default::default(),
+        repeat: false,
+    }
+}
+
+#[test]
+fn dashboard_title_draft_and_history_keep_grid_identity_and_manual_width() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let root = ui.root();
+    let mut v = Dashboard::mount(
+        &mut ui,
+        root,
+        dashboard(),
+        LayoutStyle {
+            width: Length::Percent(1.),
+            height: Length::Percent(1.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    v.set_designer(true);
+    let size = Size::new(1000., 700.);
+    for _ in 0..3 {
+        ui.update(size).unwrap();
+        v.refresh(&mut ui).unwrap();
+    }
+    let grid = v.widget("grid").unwrap();
+    let chart = v.widget("chart").unwrap();
+    let mut layout = ui.grid_arrangement(grid).unwrap();
+    layout[0].width = 113.;
+    ui.arrange_grid_columns(grid, layout.clone()).unwrap();
+    let heading = |id| {
+        ui.runtime
+            .tree()
+            .children(ui.runtime.tree().parent(id).unwrap())
+            .unwrap()[0]
+    };
+    let rows = heading(grid);
+    let other = heading(chart);
+    assert!(v.activate(&mut ui, rows).unwrap());
+    ui.update(size).unwrap();
+    assert!(ui.runtime.bounds(v.title_editor).unwrap().y < ui.runtime.bounds(rows).unwrap().y);
+    let focus = |ui: &mut Controls| {
+        ui.perform_action(
+            v.title_editor,
+            rust_desktop_ui_controls::SemanticAction::Focus,
+            None,
+        )
+        .unwrap()
+    };
+    focus(&mut ui);
+    ui.set_text(v.title_editor, "Черновик").unwrap();
+    ui.set_grid_selected_key(grid, Some(2)).unwrap();
+    assert!(v.selection_changed(&ui).unwrap());
+    v.refresh(&mut ui).unwrap();
+    assert!(v.activate(&mut ui, other).is_err());
+    assert!(
+        v.activate(&mut ui, v.action_widget("mode").unwrap())
+            .is_err()
+    );
+    assert_eq!(ui.document(v.title_editor).unwrap().text(), "Черновик");
+    assert!(v.input(&mut ui, &key_down(Key::Escape)).unwrap());
+    assert_eq!(ui.document(v.title_editor).unwrap().text(), "Rows");
+    ui.set_text(v.title_editor, "Продажи").unwrap();
+    ui.ime_preedit("に", Some((0, 3))).unwrap();
+    assert!(!v.input(&mut ui, &key_down(Key::Enter)).unwrap());
+    assert!(
+        v.activate(&mut ui, v.action_widget("title").unwrap())
+            .is_err()
+    );
+    ui.cancel_preedit();
+    assert!(v.input(&mut ui, &key_down(Key::Enter)).unwrap());
+    for (action, expected) in [("", "Продажи"), ("undo", "Rows"), ("redo", "Продажи")]
+    {
+        if !action.is_empty() {
+            v.activate(&mut ui, v.action_widget(action).unwrap())
+                .unwrap();
+        }
+        ui.update(size).unwrap();
+        v.refresh(&mut ui).unwrap();
+        assert_eq!(ui.document(v.title_editor).unwrap().text(), expected);
+        assert!(
+            ui.semantics()
+                .iter()
+                .any(|n| n.id == rows && n.label == expected)
+        );
+        assert_eq!(v.widget("grid"), Some(grid));
+        assert_eq!(v.widget("chart"), Some(chart));
+        assert_eq!(ui.grid_arrangement(grid).as_ref(), Some(&layout));
+    }
+}
+
+#[test]
+fn report_section_button_and_resize_grip_share_canvas_geometry() {
+    let (mut ui, mut v) = designer();
+    let size = Size::new(1100., 900.);
+    let first = ui
+        .semantics()
+        .iter()
+        .find(|node| node.label.starts_with("Заголовок отчёта"))
+        .unwrap()
+        .id;
+    let original = v.session().save().unwrap();
+    assert!(v.activate(&mut ui, first).unwrap());
+    v.activate(&mut ui, v.action_widget("text").unwrap())
+        .unwrap();
+    assert_eq!(
+        v.session().selection().unwrap().band,
+        ReportBandKind::ReportHeader
+    );
+    for _ in 0..2 {
+        ui.update(size).unwrap();
+        v.refresh(&mut ui).unwrap();
+    }
+    // Mounted nodes keep their identity when an item is inserted above them.
+    let bounds = |band| {
+        let id = v
+            .item_widgets()
+            .iter()
+            .find(|(s, _)| s.band == band)
+            .unwrap()
+            .1;
+        ui.runtime.bounds(id).unwrap()
+    };
+    let r = bounds(ReportBandKind::ReportHeader);
+    assert!(r.height > 0. && r.y + r.height <= bounds(ReportBandKind::Detail).y);
+    let point = Point::new(r.x + r.width - 3., r.y + r.height - 3.);
+    let drag = |ui: &mut Controls, v: &mut ReportDesigner, dx: f32| {
+        assert!(
+            v.input(
+                ui,
+                &InputEvent::PointerDown {
+                    position: point,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default()
+                }
+            )
+            .unwrap()
+        );
+        assert!(
+            v.input(
+                ui,
+                &InputEvent::PointerUp {
+                    position: Point::new(point.x + dx, point.y),
+                    button: PointerButton::Primary,
+                    modifiers: Default::default()
+                }
+            )
+            .unwrap()
+        );
+        assert!(ui.runtime.captured().is_none());
+    };
+    let rev = v.session().revision();
+    drag(&mut ui, &mut v, 0.);
+    assert_eq!(v.session().revision(), rev);
+    drag(&mut ui, &mut v, 24.);
+    let ReportItem::Text { x, width, .. } = v.session().definition().report_header.items[0] else {
+        panic!()
+    };
+    assert_eq!(x, 8.);
+    assert!(width > 180.);
+    v.activate(&mut ui, v.action_widget("undo").unwrap())
+        .unwrap();
+    v.activate(&mut ui, v.action_widget("undo").unwrap())
+        .unwrap();
+    assert_eq!(v.session().save().unwrap(), original);
+}

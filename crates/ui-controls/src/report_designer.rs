@@ -30,13 +30,13 @@ impl ReportBandKind {
     ];
     pub fn title(self) -> &'static str {
         match self {
-            Self::ReportHeader => "Report header",
-            Self::PageHeader => "Page header",
-            Self::GroupHeader => "Group header",
-            Self::Detail => "Detail",
-            Self::GroupFooter => "Group footer",
-            Self::ReportFooter => "Report footer",
-            Self::PageFooter => "Page footer",
+            Self::ReportHeader => "Заголовок отчёта",
+            Self::PageHeader => "Верхний колонтитул",
+            Self::GroupHeader => "Заголовок группы",
+            Self::Detail => "Данные",
+            Self::GroupFooter => "Итог группы",
+            Self::ReportFooter => "Итог отчёта",
+            Self::PageFooter => "Нижний колонтитул",
         }
     }
     pub fn band(self, d: &ReportDefinition) -> &ReportBand {

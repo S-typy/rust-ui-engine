@@ -134,9 +134,12 @@ impl CompositionDemo {
             )
             .map_err(err)?;
         let parent = form.find_name("OutputActions").unwrap();
-        let toolbar = if let View::Dashboard(panel) = &view {
-            // The dashboard already owns a wrapping command strip. Reuse its
-            // line and give the output host the space of the unused file row.
+        let strip = match &view {
+            View::Report(v) => Some(v.toolbar),
+            View::Dashboard(v) => Some(v.toolbar),
+            View::Media(_) => None,
+        };
+        let toolbar = if let Some(toolbar) = strip {
             let mut props = form.ui.runtime.tree().node(parent).unwrap().props.clone();
             props.visible = false;
             props.collapsed = true;
@@ -164,7 +167,7 @@ impl CompositionDemo {
                 .runtime
                 .apply(Mutation::SetStyle { node: host, style })
                 .map_err(err)?;
-            panel.toolbar
+            toolbar
         } else {
             form.ui
                 .transparent_panel(
@@ -186,9 +189,10 @@ impl CompositionDemo {
             ("Следующий файл", "next"),
             ("Отмена операции", "cancel"),
         ] {
-            let icon = if matches!(mode, CompositionMode::Dashboard) {
+            let icon = if strip.is_some() {
                 match action {
-                    "pdf" | "previous" | "next" => continue,
+                    "previous" | "next" => continue,
+                    "pdf" if matches!(mode, CompositionMode::Dashboard) => continue,
                     "open" => Some(ButtonIcon::new(IconSymbol::FolderOpen)),
                     "save" => Some(ButtonIcon::new(IconSymbol::Save)),
                     _ => None,
@@ -219,6 +223,11 @@ impl CompositionDemo {
                     },
                 )
                 .map_err(err)?;
+            if strip.is_some() {
+                form.ui
+                    .set_button_chrome(id, rust_desktop_ui_controls::ButtonChrome::Flat)
+                    .map_err(err)?;
+            }
             if icon.is_some() {
                 form.ui.set_button_icon(id, icon).map_err(err)?;
             }
@@ -239,11 +248,7 @@ impl CompositionDemo {
         let playlist_label = form
             .ui
             .label(
-                if matches!(mode, CompositionMode::Dashboard) {
-                    parent
-                } else {
-                    toolbar
-                },
+                if strip.is_some() { parent } else { toolbar },
                 "",
                 LayoutStyle {
                     height: Length::Px(30.0),
@@ -273,7 +278,9 @@ impl CompositionDemo {
             capture: None,
         };
         result.message(if matches!(mode, CompositionMode::Dashboard) {
-            "Открытие и сохранение работают с описанием панели. Фильтры действуют только в текущем сеансе."
+            "Фильтры действуют до закрытия панели."
+        } else if matches!(mode, CompositionMode::ReportDesigner) {
+            "В PDF попадают только применённые изменения."
         } else {
             "Изменения принимаются после проверки. Файлы сохраняются только по команде."
         })?;
@@ -464,6 +471,11 @@ impl CompositionDemo {
                     v.session_mut().restore(revision, &json).map_err(err)?
                 }
                 (Done::Open(Revision::Dashboard(revision), json), View::Dashboard(v)) => {
+                    if v.pending_title(&self.form.ui) {
+                        return Err(
+                            "Панель не заменена. Примените или верните название плитки.".into()
+                        );
+                    }
                     v.session_mut().restore(revision, &json).map_err(err)?
                 }
                 (Done::Saved, _) => {}
@@ -486,7 +498,10 @@ impl DesktopApp for CompositionDemo {
     }
     fn update(&mut self, size: Size, scale: f32) -> Result<(), String> {
         self.completed()?;
-        if matches!(self.view, View::Dashboard(_)) {
+        if let View::Report(v) = &mut self.view {
+            v.prepare_layout(&mut self.form.ui).map_err(err)?;
+        }
+        if !matches!(self.view, View::Media(_)) {
             for &(id, action) in &self.actions {
                 let enabled = if action == "cancel" {
                     let props = &self.form.ui.runtime.tree().node(id).unwrap().props;
@@ -503,6 +518,8 @@ impl DesktopApp for CompositionDemo {
                     self.busy
                 } else {
                     !self.busy
+                        && !matches!(&self.view,View::Report(v) if v.property_grid().is_some())
+                        && !matches!(&self.view,View::Dashboard(v) if v.pending_title(&self.form.ui))
                 };
                 if self.form.ui.is_enabled(id) != enabled {
                     self.form.ui.set_enabled(id, enabled).map_err(err)?;
@@ -522,10 +539,11 @@ impl DesktopApp for CompositionDemo {
                     .view
                     .names
                     .retain(|name, _| !name.starts_with("Designer"));
-                self.form
-                    .view
-                    .names
-                    .insert("DesignerCanvas".into(), v.canvas);
+                self.form.view.names.insert(
+                    "DesignerCanvas".into(),
+                    v.preview_viewer()
+                        .map_or(v.canvas, |viewer| viewer.parts.canvas),
+                );
                 for (i, id) in v.properties.iter().enumerate() {
                     self.form
                         .view
@@ -645,7 +663,7 @@ impl DesktopApp for CompositionDemo {
                     let handled = match &mut self.view {
                         View::Report(v) => v.input(&mut self.form.ui, &input).map_err(err)?,
                         View::Media(v) => v.input(&self.form.ui, &input).map_err(err)?,
-                        _ => false,
+                        View::Dashboard(v) => v.input(&mut self.form.ui, &input).map_err(err)?,
                     };
                     if !handled {
                         self.form.ui.dispatch(input).map_err(err)?;
@@ -820,63 +838,60 @@ fn data() -> Result<DataTable, String> {
     .map_err(err)
 }
 fn report_sample() -> Result<(ReportDefinition, DataTable), String> {
-    let item = |x, width, value, bold| ReportItem::Text {
+    let ink = Color::rgb(32, 51, 74);
+    let blue = Color::rgb(22, 87, 161);
+    let white = Color::rgb(255, 255, 255);
+    let item = |x, y, width, font_size, bold, color, value| ReportItem::Text {
         x,
-        y: 0.0,
+        y,
         width,
-        font_size: 16.0,
+        font_size,
         bold,
-        color: Color::rgb(30, 35, 45),
+        color,
         value,
     };
+    let bar = |y, h, color| ReportItem::Rectangle {
+        bounds: Rect::new(0., y, 680., h),
+        color,
+    };
+    let field = |name| ReportValue::Expression(QueryExpression::field(name));
+    let literal = |text: &str| ReportValue::Literal(text.into());
     Ok((
         ReportDefinition {
             title: "Продажи по месяцам".into(),
-            report_header: ReportBand {
-                height: 48.0,
-                items: vec![item(
-                    0.0,
-                    650.0,
-                    ReportValue::Literal("Продажи по месяцам".into()),
-                    true,
-                )],
-            },
             page_header: ReportBand {
-                height: 32.0,
+                height: 104.,
                 items: vec![
-                    item(0.0, 150.0, ReportValue::Literal("Месяц".into()), true),
-                    item(180.0, 220.0, ReportValue::Literal("Регион".into()), true),
-                    item(430.0, 200.0, ReportValue::Literal("Сумма".into()), true),
+                    item(12., 8., 600., 26., true, ink, literal("Продажи по месяцам")),
+                    bar(58., 42., blue),
+                    item(14., 67., 144., 15., true, white, literal("Месяц")),
+                    item(200., 67., 230., 15., true, white, literal("Регион")),
+                    item(490., 67., 175., 15., true, white, literal("Сумма, ₽")),
                 ],
             },
             detail: ReportBand {
-                height: 30.0,
+                height: 42.,
                 items: vec![
-                    item(
-                        0.0,
-                        150.0,
-                        ReportValue::Expression(QueryExpression::field("month")),
-                        false,
-                    ),
-                    item(
-                        180.0,
-                        220.0,
-                        ReportValue::Expression(QueryExpression::field("region")),
-                        false,
-                    ),
-                    item(
-                        430.0,
-                        200.0,
-                        ReportValue::Expression(QueryExpression::field("amount")),
-                        false,
-                    ),
+                    item(14., 8., 144., 16., false, ink, field("month")),
+                    item(200., 8., 230., 16., false, ink, field("region")),
+                    item(490., 8., 175., 16., false, ink, field("amount")),
+                    bar(40., 2., Color::rgb(216, 226, 238)),
                 ],
             },
             report_footer: ReportBand {
-                height: 36.0,
+                height: 60.,
                 items: vec![
-                    item(0.0, 400.0, ReportValue::Literal("Итого".into()), true),
-                    item(430.0, 200.0, ReportValue::Total(0), true),
+                    bar(0., 50., Color::rgb(227, 240, 255)),
+                    item(14., 11., 390., 18., true, blue, literal("Всего за год")),
+                    item(490., 11., 175., 18., true, blue, ReportValue::Total(0)),
+                ],
+            },
+            page_footer: ReportBand {
+                height: 38.,
+                items: vec![
+                    bar(0., 2., Color::rgb(202, 216, 230)),
+                    item(14., 9., 260., 13., false, ink, literal("Отчёт о продажах")),
+                    item(570., 9., 100., 13., false, ink, ReportValue::PageNumber),
                 ],
             },
             query: QueryRequest {
@@ -1033,6 +1048,128 @@ mod tests {
                 app.form.ui.chart_model(chart).unwrap().selected(),
                 Some(point.key)
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a hardware GPU adapter"]
+    fn render_studio_visual_states() {
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("studio"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for state in [
+                "form",
+                "selection",
+                "move",
+                "settings",
+                "preview",
+                "compact",
+                "dashboard",
+                "designer",
+                "tile",
+                "filtered",
+                "rename",
+                "small",
+            ] {
+                let size = if matches!(state, "compact" | "small") {
+                    Size::new(885., 596.)
+                } else {
+                    Size::new(1280., 900.)
+                };
+                let mut window = crate::generated_output::window_definition();
+                window.theme = theme;
+                let dashboard = matches!(
+                    state,
+                    "dashboard" | "designer" | "tile" | "filtered" | "rename" | "small"
+                );
+                let mut app = CompositionDemo::new(
+                    window,
+                    false,
+                    if dashboard {
+                        CompositionMode::Dashboard
+                    } else {
+                        CompositionMode::ReportDesigner
+                    },
+                    matches!(state, "preview" | "designer" | "tile" | "rename" | "small"),
+                    None,
+                )
+                .unwrap();
+                app.form.ui.set_visual_transitions(false);
+                app.update(size, 1.).unwrap();
+                if state == "filtered" {
+                    app.select_june(size);
+                }
+                let ui = &mut app.form.ui;
+                match &mut app.view {
+                    View::Report(v) if matches!(state, "selection" | "move" | "compact") => {
+                        let id = v
+                            .item_widgets()
+                            .iter()
+                            .find(|(sel, _)| sel.band == ReportBandKind::Detail && sel.item == 2)
+                            .unwrap()
+                            .1;
+                        v.activate(ui, id).unwrap();
+                        if state == "move" {
+                            let old = ui
+                                .document(v.properties[0])
+                                .unwrap()
+                                .text()
+                                .parse::<f32>()
+                                .unwrap();
+                            ui.set_text(v.properties[0], &(old - 24.).to_string())
+                                .unwrap();
+                            v.activate(ui, v.action_widget("apply").unwrap()).unwrap();
+                        }
+                    }
+                    View::Report(v) if state == "settings" => {
+                        v.activate(ui, v.action_widget("settings").unwrap())
+                            .unwrap();
+                    }
+                    View::Dashboard(v) if matches!(state, "tile" | "rename" | "small") => {
+                        let id = ui
+                            .semantics()
+                            .iter()
+                            .find(|n| n.label == "Продажи по месяцам")
+                            .unwrap()
+                            .id;
+                        assert!(v.activate(ui, id).unwrap());
+                        if state == "rename" {
+                            ui.set_text(v.title_editor, "Динамика продаж за год")
+                                .unwrap();
+                        }
+                    }
+                    _ => {}
+                }
+                app.update(size, 1.).unwrap();
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
         }
     }
 
@@ -1198,7 +1335,7 @@ mod tests {
             app.update(Size::new(1280.0, 900.0), 1.5).unwrap();
             app.update(Size::new(885.0, 596.0), 1.5).unwrap();
             for (id, action) in &app.actions {
-                if matches!(mode, CompositionMode::Dashboard) && *action == "cancel" {
+                if !matches!(mode, CompositionMode::Media) && *action == "cancel" {
                     assert!(
                         app.form
                             .ui
@@ -1216,7 +1353,16 @@ mod tests {
             }
             match &app.view {
                 View::Report(v) => {
-                    assert!(app.form.ui.runtime.bounds(v.canvas).unwrap().height > 200.0)
+                    let viewer = v.preview_viewer().unwrap();
+                    assert!(
+                        app.form
+                            .ui
+                            .runtime
+                            .bounds(viewer.parts.canvas)
+                            .unwrap()
+                            .height
+                            > 200.
+                    );
                 }
                 View::Media(v) => {
                     assert!(app.form.ui.runtime.bounds(v.canvas).unwrap().height > 200.0)

@@ -1,5 +1,6 @@
 use super::*;
-use crate::composition_ui::error;
+use crate::composition_ui::{error, show_part as visible};
+use crate::page_viewer::PageViewer;
 use crate::{ControlError, Controls, composition_ui::*};
 
 pub struct ReportDesigner {
@@ -7,7 +8,16 @@ pub struct ReportDesigner {
     pub canvas: WidgetId,
     pub status: WidgetId,
     pub properties: [WidgetId; 5],
+    pub toolbar: WidgetId,
     body: WidgetId,
+    sections: WidgetId,
+    section_buttons: Vec<(ReportBandKind, WidgetId)>,
+    editor: WidgetId,
+    heading: WidgetId,
+    field_labels: Vec<WidgetId>,
+    bands: Vec<(ReportBandKind, Rect)>,
+    grid_visible: bool,
+    viewer: Option<(ReportRevision, PageViewer)>,
     settings_host: crate::ScrollViewer,
     inspector: Option<super::inspector::Inspector>,
     items: Vec<(ReportSelection, WidgetId)>,
@@ -15,7 +25,6 @@ pub struct ReportDesigner {
     actions: Vec<(WidgetId, &'static str)>,
     band: ReportBandKind,
     preview: bool,
-    page: usize,
     scale: f32,
     geometry: Vec<(ReportSelection, Rect)>,
     loaded: Option<(ReportRevision, Option<ReportSelection>)>,
@@ -32,11 +41,11 @@ impl ReportDesigner {
     ) -> Result<Self, ControlError> {
         let root = frame(ui, parent, style)?;
         let result = (|| {
-            let actions = toolbar(
+            let (toolbar, actions) = design_strip(
                 ui,
                 root,
-                1,
                 &[
+                    ("Просмотр", "preview"),
                     ("Текст", "text"),
                     ("Прямоугольник", "rectangle"),
                     ("Изображение", "image"),
@@ -45,7 +54,7 @@ impl ReportDesigner {
                     ("Удалить", "delete"),
                     ("Отменить", "undo"),
                     ("Повторить", "redo"),
-                    ("Просмотр", "preview"),
+                    ("Сетка", "grid"),
                     ("Настройки", "settings"),
                     ("Применить настройки", "settings_apply"),
                     ("Отмена настроек", "settings_cancel"),
@@ -55,7 +64,7 @@ impl ReportDesigner {
                 root,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
-                    grid_columns: vec![GridTrack::Fr(1.0), GridTrack::Px(230.0)],
+                    grid_columns: vec![GridTrack::Fr(1.0), GridTrack::Px(280.0)],
                     grid_rows: vec![GridTrack::Fr(1.0)],
                     gap: 8.0,
                     ..cell(2, 1)
@@ -75,71 +84,84 @@ impl ReportDesigner {
             )?;
             ui.set_automation_name(
                 canvas,
-                "Report design surface; arrows move selected item, Shift resizes",
+                "Макет отчёта. Стрелки перемещают элемент, Shift со стрелками меняет размер",
             )?;
-            let inspector = ui
-                .scroll_view(
-                    body,
-                    LayoutStyle {
-                        kind: LayoutKind::Stack(Axis::Vertical),
-                        gap: 4.0,
-                        ..cell(1, 2)
-                    },
-                    540.0,
-                )?
-                .content;
-            ui.label(
-                inspector,
-                "Свойства элемента",
+            let side = ui.scroll_view(body, cell(1, 2), 344.)?;
+            ui.set_surface(side.viewport, crate::SurfaceKind::Card)?;
+            ui.set_surface(side.content, crate::SurfaceKind::Transparent)?;
+            let sections = ui.transparent_panel(
+                side.content,
                 LayoutStyle {
-                    height: Length::Px(30.0),
+                    kind: LayoutKind::Stack(Axis::Vertical),
+                    height: Length::Px(330.),
+                    width: Length::Percent(1.),
+                    padding: Edges::all(6.),
+                    gap: 4.,
                     ..Default::default()
                 },
             )?;
-            let mut properties = Vec::new();
-            for title in [
-                "X",
-                "Y",
-                "Ширина",
-                "Размер текста / высота",
-                "Текст или =выражение",
-            ] {
-                ui.label(
-                    inspector,
-                    title,
+            let title = ui.label(
+                sections,
+                "Секции отчёта",
+                LayoutStyle {
+                    height: Length::Px(34.),
+                    ..Default::default()
+                },
+            )?;
+            caption(ui, title, true)?;
+            let mut section_buttons = Vec::new();
+            for band in ReportBandKind::ALL {
+                let btn = ui.button(
+                    sections,
+                    band.title(),
+                    None,
                     LayoutStyle {
-                        height: Length::Px(23.0),
+                        height: Length::Px(36.),
+                        width: Length::Percent(1.),
                         ..Default::default()
                     },
                 )?;
-                properties.push(ui.text_box(
-                    inspector,
-                    title,
-                    "",
-                    LayoutStyle {
-                        height: Length::Px(34.0),
-                        ..Default::default()
-                    },
-                )?);
+                section_buttons.push((band, btn));
             }
-            let apply = ui.button(
-                inspector,
-                "Применить",
-                None,
+            let editor = ui.transparent_panel(
+                side.content,
                 LayoutStyle {
-                    height: Length::Px(34.0),
+                    kind: LayoutKind::Grid,
+                    grid_columns: vec![GridTrack::Fr(1.0); 2],
+                    grid_rows: [32., 21., 38., 21., 38., 21., 38., 38.]
+                        .map(GridTrack::Px)
+                        .to_vec(),
+                    height: Length::Px(320.),
+                    width: Length::Percent(1.),
+                    padding: Edges::all(6.),
+                    gap: 6.,
                     ..Default::default()
                 },
             )?;
-            let cancel = ui.button(
-                inspector,
-                "Вернуть свойства",
-                None,
-                LayoutStyle {
-                    height: Length::Px(34.0),
-                    ..Default::default()
-                },
-            )?;
+            let mut span = cell(1, 1);
+            span.grid_column.span = 2;
+            let heading = ui.label(editor, "Свойства элемента", span)?;
+            caption(ui, heading, true)?;
+            let mut properties = Vec::new();
+            let mut field_labels = Vec::new();
+            for (n, title) in ["X", "Y", "Ширина", "Высота", "Текст или =выражение"]
+                .into_iter()
+                .enumerate()
+            {
+                let mut style = cell(2 + 2 * (n as u16 / 2), 1 + n as u16 % 2);
+                if n == 4 {
+                    style.grid_column.span = 2;
+                }
+                let label = ui.label(editor, title, style.clone())?;
+                caption(ui, label, false)?;
+                field_labels.push(label);
+                style.grid_row.start = style.grid_row.start.map(|row| row + 1);
+                properties.push(ui.text_box(editor, title, "", style)?);
+            }
+            let apply = ui.button(editor, "Применить", None, cell(8, 1))?;
+            ui.set_button_chrome(apply, crate::ButtonChrome::Primary)?;
+            let cancel = ui.button(editor, "Вернуть", None, cell(8, 2))?;
+            visible(ui, editor, false)?;
             let status = ui.label(
                 root,
                 "",
@@ -164,6 +186,7 @@ impl ReportDesigner {
                 },
             )?;
             visible(ui, settings_host.viewport, false)?;
+            caption(ui, status, false)?;
             let mut actions = actions;
             actions.extend([(apply, "apply"), (cancel, "cancel")]);
             Ok(Self {
@@ -179,7 +202,15 @@ impl ReportDesigner {
                 actions,
                 band: ReportBandKind::Detail,
                 preview: false,
-                page: 0,
+                toolbar,
+                editor,
+                sections,
+                heading,
+                field_labels,
+                section_buttons,
+                bands: Vec::new(),
+                grid_visible: true,
+                viewer: None,
                 scale: 1.0,
                 geometry: Vec::new(),
                 loaded: None,
@@ -205,7 +236,81 @@ impl ReportDesigner {
     pub fn set_preview(&mut self, value: bool) {
         self.preview = value;
         self.drag = None;
-        self.page = 0;
+        self.drag_position = None;
+    }
+    pub fn preview_viewer(&self) -> Option<&PageViewer> {
+        self.viewer
+            .as_ref()
+            .filter(|(rev, _)| self.preview && *rev == self.session.revision())
+            .map(|(_, v)| v)
+    }
+    /// Synchronize the active surface before measuring the host.
+    pub fn prepare_layout(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
+        let settings = self.inspector.is_some();
+        let preview = self.preview && !settings;
+        if preview {
+            self.cancel_interaction(ui)?;
+        }
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|(rev, _)| !preview || *rev != self.session.revision())
+            && let Some((_, old)) = self.viewer.take()
+        {
+            ui.remove(old.parts.root)?;
+        }
+        if preview && self.viewer.is_none() {
+            let viewer = PageViewer::print_preview(
+                ui,
+                self.root,
+                self.session.preview().document.clone(),
+                LayoutStyle {
+                    height: Length::Percent(1.),
+                    width: Length::Percent(1.),
+                    ..cell(2, 1)
+                },
+            )?;
+            self.viewer = Some((self.session.revision(), viewer));
+        }
+        visible(ui, self.body, !preview && !settings)?;
+        visible(ui, self.status, !preview && !settings)?;
+        for &(id, key) in &self.actions {
+            let show = match key {
+                "settings_apply" | "settings_cancel" => settings,
+                "preview" => !settings,
+                _ => !preview && !settings,
+            };
+            visible(ui, id, show)?;
+            if key == "grid" {
+                ui.set_button_chrome(
+                    id,
+                    if self.grid_visible {
+                        crate::ButtonChrome::Standard
+                    } else {
+                        crate::ButtonChrome::Flat
+                    },
+                )?;
+            }
+            if key == "preview" {
+                ui.set_label(
+                    id,
+                    if preview {
+                        "Конструктор"
+                    } else {
+                        "Просмотр"
+                    },
+                )?;
+                ui.set_button_icon(
+                    id,
+                    Some(crate::ButtonIcon::new(if preview {
+                        crate::IconSymbol::Edit
+                    } else {
+                        crate::IconSymbol::Eye
+                    })),
+                )?;
+            }
+        }
+        Ok(())
     }
     pub fn item_widgets(&self) -> &[(ReportSelection, WidgetId)] {
         &self.items
@@ -253,6 +358,42 @@ impl ReportDesigner {
         let key = (self.session.revision(), self.session.selection());
         if self.loaded == Some(key) {
             return Ok(());
+        }
+        let selected = self.selected().is_some();
+        visible(ui, self.sections, !selected)?;
+        visible(ui, self.editor, selected)?;
+        if let Some(s) = self.session.selection() {
+            self.band = s.band;
+            let kind = match self.selected() {
+                Some(ReportItem::Rectangle { .. }) => "Прямоугольник",
+                Some(ReportItem::Image { .. }) => "Изображение",
+                _ => "Текст",
+            };
+            ui.set_label(self.heading, format!("{} · {}", kind, s.item + 1))?;
+            let is_text = matches!(self.selected(), Some(ReportItem::Text { .. }));
+            ui.set_label(
+                self.field_labels[3],
+                if is_text {
+                    "Кегль"
+                } else {
+                    "Высота"
+                },
+            )?;
+            visible(ui, self.field_labels[4], is_text)?;
+            visible(ui, self.properties[4], is_text)?;
+        } else {
+            for &(band, id) in &self.section_buttons {
+                let count = band.band(self.session.definition()).items.len();
+                ui.set_label(id, format!("{}  ·  {}", band.title(), count))?;
+                ui.set_button_chrome(
+                    id,
+                    if band == self.band {
+                        crate::ButtonChrome::Primary
+                    } else {
+                        crate::ButtonChrome::Flat
+                    },
+                )?;
+            }
         }
         let values = match self.selected() {
             Some(ReportItem::Text {
@@ -354,6 +495,34 @@ impl ReportDesigner {
         self.session.replace_selected(item).map_err(error)
     }
     pub fn activate(&mut self, ui: &mut Controls, id: WidgetId) -> Result<bool, ControlError> {
+        if self.inspector.is_some()
+            && !["settings_cancel", "settings_apply"]
+                .iter()
+                .any(|key| self.action_widget(key) == Some(id))
+        {
+            return Ok(false);
+        }
+        if !self.preview
+            && self.inspector.is_none()
+            && self.properties.iter().any(|id| {
+                ui.document(*id)
+                    .is_some_and(|doc| doc.composition().is_some())
+            })
+            && (self.actions.iter().any(|(btn, _)| *btn == id)
+                || self.items.iter().any(|(_, btn)| *btn == id))
+        {
+            return Err(error("Завершите ввод текста"));
+        }
+        if self.preview && self.inspector.is_none() && self.action_widget("preview") != Some(id) {
+            return match self.viewer.as_mut() {
+                Some((_, v)) => v.activate(ui, id),
+                None => Ok(false),
+            };
+        }
+        if let Some(&(band, _)) = self.section_buttons.iter().find(|(_, btn)| *btn == id) {
+            self.select_band(ui, band)?;
+            return Ok(true);
+        }
         if let Some(selection) = self
             .items
             .iter()
@@ -439,25 +608,21 @@ impl ReportDesigner {
                     .iter()
                     .position(|b| *b == self.band)
                     .unwrap();
-                self.band = ReportBandKind::ALL[(n + 1) % 7];
+                self.select_band(ui, ReportBandKind::ALL[(n + 1) % ReportBandKind::ALL.len()])?;
             }
             "next" => {
-                if self.preview {
-                    self.page = (self.page + 1) % self.session.preview().document.pages().len();
-                } else {
-                    let all = ReportBandKind::ALL
-                        .into_iter()
-                        .flat_map(|band| {
-                            (0..band.band(self.session.definition()).items.len())
-                                .map(move |item| ReportSelection { band, item })
-                        })
-                        .collect::<Vec<_>>();
-                    let n = all
-                        .iter()
-                        .position(|s| Some(*s) == self.session.selection())
-                        .map_or(0, |n| (n + 1) % all.len().max(1));
-                    self.session.select(all.get(n).copied()).map_err(error)?;
-                }
+                let all = ReportBandKind::ALL
+                    .into_iter()
+                    .flat_map(|band| {
+                        (0..band.band(self.session.definition()).items.len())
+                            .map(move |item| ReportSelection { band, item })
+                    })
+                    .collect::<Vec<_>>();
+                let n = all
+                    .iter()
+                    .position(|s| Some(*s) == self.session.selection())
+                    .map_or(0, |n| (n + 1) % all.len().max(1));
+                self.session.select(all.get(n).copied()).map_err(error)?;
             }
             "delete" => self.session.delete_selected().map_err(error)?,
             "undo" => {
@@ -466,7 +631,12 @@ impl ReportDesigner {
             "redo" => {
                 self.session.redo().map_err(error)?;
             }
-            "preview" => self.set_preview(!self.preview),
+            "grid" => self.grid_visible = !self.grid_visible,
+            "preview" => {
+                self.cancel_interaction(ui)?;
+                self.set_preview(!self.preview);
+                self.prepare_layout(ui)?;
+            }
             "apply" => {
                 self.apply_properties(ui)?;
                 ui.perform_action(self.canvas, crate::SemanticAction::Focus, None)?;
@@ -477,12 +647,26 @@ impl ReportDesigner {
             }
             _ => {}
         }
-        self.load_properties(ui)?;
+        if !self.preview && self.inspector.is_none() {
+            self.load_properties(ui)?;
+        }
         Ok(true)
+    }
+    fn select_band(&mut self, ui: &mut Controls, band: ReportBandKind) -> Result<(), ControlError> {
+        self.session.select(None).map_err(error)?;
+        self.band = band;
+        self.loaded = None;
+        self.load_properties(ui)
     }
     pub fn input(&mut self, ui: &mut Controls, event: &InputEvent) -> Result<bool, ControlError> {
         if let Some(i) = &mut self.inspector {
             return i.grid.input(ui, event);
+        }
+        if self.preview {
+            return match &mut self.viewer {
+                Some((_, viewer)) => viewer.input(ui, event),
+                None => Ok(false),
+            };
         }
         if self
             .properties
@@ -516,16 +700,25 @@ impl ReportDesigner {
                     .find(|(_, r)| r.contains(position.x, position.y))
                     .copied()
                 {
+                    let resize = modifiers.shift
+                        || (self.session.selection() == Some(selection)
+                            && position.x >= bounds.x + bounds.width - 8.
+                            && position.y >= bounds.y + bounds.height - 8.);
                     self.session.select(Some(selection)).map_err(error)?;
                     self.band = selection.band;
-                    self.drag = Some((self.session.revision(), *position, bounds, modifiers.shift));
+                    self.drag = Some((self.session.revision(), *position, bounds, resize));
                     self.drag_position = Some(*position);
                     ui.runtime.apply(Mutation::Focus(Some(self.canvas)))?;
                     ui.runtime
                         .apply(Mutation::CapturePointer(Some(self.canvas)))?;
                     self.load_properties(ui)?;
                 } else {
-                    self.session.select(None).map_err(error)?;
+                    let band = self
+                        .bands
+                        .iter()
+                        .find(|(_, r)| r.contains(position.x, position.y))
+                        .map_or(self.band, |(band, _)| *band);
+                    self.select_band(ui, band)?;
                     self.drag = None;
                 }
                 Ok(true)
@@ -537,12 +730,18 @@ impl ReportDesigner {
             } if self.drag.is_some() => {
                 let (revision, start, _, resize) = self.drag.take().unwrap();
                 self.cancel_interaction(ui)?;
-                if revision != self.session.revision() {
+                if revision != self.session.revision() || start == *position {
                     return Ok(true);
                 }
                 self.move_or_resize(
                     (position.x - start.x) / self.scale,
-                    (position.y - start.y) / self.scale,
+                    (position.y - start.y)
+                        / self.scale
+                        / if resize && matches!(self.selected(), Some(ReportItem::Text { .. })) {
+                            1.5
+                        } else {
+                            1.
+                        },
                     resize,
                 )?;
                 self.load_properties(ui)?;
@@ -613,6 +812,10 @@ impl ReportDesigner {
         self.session.replace_selected(item).map_err(error)
     }
     pub fn refresh(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
+        self.prepare_layout(ui)?;
+        if let Some((_, viewer)) = &mut self.viewer {
+            return viewer.refresh(ui);
+        }
         if let Some(i) = &mut self.inspector {
             i.grid.refresh(ui)?;
             if let (Some(grid), Some(view)) = (
@@ -639,141 +842,195 @@ impl ReportDesigner {
         self.last_bounds = Some(bounds);
         let tokens = ui.theme().tokens();
         let mut scene = Scene::default();
+        let theme = ui.theme();
         scene.fill(bounds, tokens.canvas);
         self.geometry.clear();
-        if self.preview {
-            self.page = self
-                .page
-                .min(self.session.preview().document.pages().len() - 1);
-            let page = &self.session.preview().document.pages()[self.page];
-            let scale = ((bounds.width - 16.0) / page.size.width)
-                .min((bounds.height - 16.0) / page.size.height)
-                .clamp(0.01, 4.0);
-            scene
-                .append_view(
-                    &pages::transform_page(
-                        &page.scene,
-                        scale,
-                        Point::new(bounds.x + 8.0, bounds.y + 8.0),
-                        bounds,
-                    )
-                    .map_err(error)?,
-                    Point::ZERO,
-                    bounds,
-                )
-                .map_err(error)?;
+        self.bands.clear();
+        let d = self.session.definition();
+        let width = d.page_size.width - d.margins[1] - d.margins[3];
+        // Text may extend a band beyond its configured minimum, including a zero-height band.
+        let extent = |band: &ReportBand| {
+            band.items.iter().fold(band.height, |h, item| match item {
+                ReportItem::Text { y, font_size, .. } => h.max(y + 1.5 * font_size),
+                _ => h,
+            })
+        };
+        let height: f32 = ReportBandKind::ALL.iter().map(|b| extent(b.band(d))).sum();
+        let header = ((bounds.height - 20.) / 17.).clamp(16., 28.);
+        let ruler = if self.grid_visible && bounds.height > 400. {
+            24.
         } else {
-            let d = self.session.definition();
-            let width = d.page_size.width - d.margins[1] - d.margins[3];
-            let height: f32 = ReportBandKind::ALL
-                .iter()
-                .map(|b| b.band(d).height.max(32.0) + 26.0)
-                .sum();
-            self.scale = ((bounds.width - 20.0) / width)
-                .min((bounds.height - 16.0) / height)
-                .clamp(0.01, 2.0);
-            let x = bounds.x + 10.0;
-            let mut y = bounds.y + 8.0;
-            for band in ReportBandKind::ALL {
-                let b = band.band(d);
-                let h = b.height.max(32.0) * self.scale;
-                let header = 26.0 * self.scale;
-                scene.fill(
-                    Rect::new(x, y, width * self.scale, header),
-                    if band == self.band {
-                        tokens.selected
-                    } else {
-                        tokens.hover
-                    },
-                );
-                text(
-                    &mut scene,
-                    format!("{} · {} px", band.title(), b.height),
-                    Rect::new(x + 4.0, y, width * self.scale - 8.0, header),
-                    tokens.text,
-                    (13.0 * self.scale).max(8.0),
-                );
-                y += header;
-                scene.fill(
-                    Rect::new(x, y, width * self.scale, h),
-                    Color::rgb(255, 255, 255),
-                );
-                for n in 1..(width / 40.0) as usize {
-                    scene.fill(
-                        Rect::new(x + n as f32 * 40.0 * self.scale, y, 0.5, h),
-                        Color::rgb(230, 234, 240),
+            0.
+        };
+        self.scale = ((bounds.width - 28.) / width)
+            .min((bounds.height - 20. - 7. * header - ruler) / height.max(1.))
+            .clamp(0.01, 1.6);
+        let w = width * self.scale;
+        let x = bounds.x + (bounds.width - w) * 0.5;
+        let mut y = bounds.y + 9.;
+        let paper = Rect::new(x, y, w, ruler + 7. * header + height * self.scale);
+        scene.rounded_surface(
+            paper,
+            bounds,
+            0.,
+            Color::rgb(255, 255, 255),
+            (!theme.is_high_contrast()).then_some(SurfaceShadow {
+                offset: Point::new(0., 2.),
+                blur: 6.,
+                opacity: 0.16,
+            }),
+        );
+        if ruler > 0. {
+            scene.fill(Rect::new(x, y, w, ruler), theme.chrome().card_surface);
+            let step = if self.scale < 0.7 { 40. } else { 20. };
+            for n in 0..((w / (step * self.scale)).ceil() as usize).min(256) {
+                let left = x + n as f32 * step * self.scale;
+                let tick = if n % 5 == 0 { 10. } else { 5. };
+                scene.fill(Rect::new(left, y + ruler - tick, 1., tick), tokens.border);
+                if n % 5 == 0 && left + 36. < x + w {
+                    text(
+                        &mut scene,
+                        format!("{}", n * step as usize),
+                        Rect::new(left + 4., y, 34., ruler),
+                        tokens.text,
+                        11.,
                     );
                 }
-                for (index, item) in b.items.iter().enumerate() {
-                    let r = match item {
-                        ReportItem::Text {
-                            x: ix,
-                            y: iy,
-                            width,
-                            font_size,
-                            color,
-                            value,
-                            bold,
-                        } => {
-                            let r = Rect::new(
-                                x + ix * self.scale,
-                                y + iy * self.scale,
-                                width * self.scale,
-                                font_size * 1.5 * self.scale,
-                            );
-                            let label = match value {
-                                ReportValue::Literal(s) => s.clone(),
-                                ReportValue::Expression(e) => {
-                                    format_expression_text(e).map_err(error)?
-                                }
-                                v => format!("{v:?}"),
-                            };
-                            let mut run = TextRun::new(label, r, *color, *font_size * self.scale);
-                            run.weight = if *bold { 700 } else { 400 };
-                            scene.text(run);
-                            r
-                        }
-                        ReportItem::Rectangle { bounds: r, color } => {
-                            let r = Rect::new(
-                                x + r.x * self.scale,
-                                y + r.y * self.scale,
-                                r.width * self.scale,
-                                r.height * self.scale,
-                            );
-                            scene.fill(r, *color);
-                            r
-                        }
-                        ReportItem::Image { bounds: r, bitmap } => {
-                            let r = Rect::new(
-                                x + r.x * self.scale,
-                                y + r.y * self.scale,
-                                r.width * self.scale,
-                                r.height * self.scale,
-                            );
-                            scene.image(ImagePrimitive::new(bitmap.clone(), r));
-                            r
-                        }
-                    };
-                    let selection = ReportSelection { band, item: index };
-                    self.geometry.push((selection, r));
-                    scene.rounded_stroke(
-                        r,
-                        bounds,
-                        0.0,
-                        if self.session.selection() == Some(selection) {
-                            2.0
-                        } else {
-                            0.5
-                        },
-                        if self.session.selection() == Some(selection) {
-                            tokens.focus
-                        } else {
-                            tokens.border
-                        },
-                    );
-                }
-                y += h;
             }
+            y += ruler;
+        }
+        for band in ReportBandKind::ALL {
+            let b = band.band(d);
+            let h = extent(b) * self.scale;
+            let row = Rect::new(x, y, w, header);
+            self.bands.push((band, Rect::new(x, y, w, h + header)));
+            let active = band == self.band;
+            scene.fill(
+                row,
+                if active {
+                    theme.selection_fill(false, false)
+                } else {
+                    theme.chrome().card_surface
+                },
+            );
+            scene.fill(Rect::new(x, y, w, 1.), tokens.border);
+            if active {
+                scene.fill(Rect::new(x, y, 3., header), tokens.focus);
+            }
+            let mut title = TextRun::new(
+                band.title(),
+                Rect::new(x + 10., y, (w - 20.).max(1.), header),
+                tokens.text,
+                13.,
+            );
+            title.weight = if active { 700 } else { 600 };
+            title.wrap = false;
+            scene.text(title);
+            if w > 300. {
+                let mut size = TextRun::new(
+                    format!("{} px", b.height),
+                    Rect::new(x + w - 92., y, 82., header),
+                    tokens.text,
+                    12.,
+                );
+                size.align = TextAlign::End;
+                size.wrap = false;
+                scene.text(size);
+            }
+            y += header;
+            if self.grid_visible && h > 0. {
+                for n in 1..((width / 40.).ceil() as usize).min(256) {
+                    scene.fill(
+                        Rect::new(x + n as f32 * 40. * self.scale, y, 0.65, h),
+                        Color::rgb(225, 232, 240),
+                    );
+                }
+            }
+            for (index, item) in b.items.iter().enumerate() {
+                let r = match item {
+                    ReportItem::Text {
+                        x: ix,
+                        y: iy,
+                        width,
+                        font_size,
+                        color,
+                        value,
+                        bold,
+                    } => {
+                        let r = Rect::new(
+                            x + ix * self.scale,
+                            y + iy * self.scale,
+                            width * self.scale,
+                            font_size * 1.5 * self.scale,
+                        );
+                        let label = match value {
+                            ReportValue::Literal(s) => s.clone(),
+                            ReportValue::Expression(QueryExpression::Field(key)) => {
+                                let title = self
+                                    .session
+                                    .table()
+                                    .schema()
+                                    .fields()
+                                    .iter()
+                                    .find(|f| &f.name == key)
+                                    .map_or(key, |f| &f.title);
+                                format!("{{{title}}}")
+                            }
+                            ReportValue::Expression(e) => {
+                                format!("={}", format_expression_text(e).map_err(error)?)
+                            }
+                            ReportValue::Parameter(p) => format!("@{p}"),
+                            ReportValue::GroupKey(n) => format!("Группа {}", n + 1),
+                            ReportValue::GroupTotal(n) => format!("Итог группы {}", n + 1),
+                            ReportValue::Total(n) => format!("Итог {}", n + 1),
+                            ReportValue::PageNumber => "Страница".into(),
+                            ReportValue::PageCount => "Всего страниц".into(),
+                        };
+                        let mut run = TextRun::new(label, r, *color, *font_size * self.scale);
+                        run.weight = if *bold { 700 } else { 400 };
+                        scene.text(run);
+                        r
+                    }
+                    ReportItem::Rectangle { bounds: r, color } => {
+                        let r = Rect::new(
+                            x + r.x * self.scale,
+                            y + r.y * self.scale,
+                            r.width * self.scale,
+                            r.height * self.scale,
+                        );
+                        scene.fill(r, *color);
+                        r
+                    }
+                    ReportItem::Image { bounds: r, bitmap } => {
+                        let r = Rect::new(
+                            x + r.x * self.scale,
+                            y + r.y * self.scale,
+                            r.width * self.scale,
+                            r.height * self.scale,
+                        );
+                        scene.image(ImagePrimitive::new(bitmap.clone(), r));
+                        r
+                    }
+                };
+                let selection = ReportSelection { band, item: index };
+                self.geometry.push((selection, r));
+                if self.grid_visible && matches!(item, ReportItem::Text { .. }) {
+                    scene.rounded_stroke(r, bounds, 0., 0.6, Color::rgb(187, 202, 219));
+                }
+            }
+            y += h;
+        }
+        scene.rounded_stroke(paper, bounds, 0., 1., tokens.border);
+        if let Some((_, r)) = self
+            .geometry
+            .iter()
+            .find(|(s, _)| Some(*s) == self.session.selection())
+        {
+            scene.rounded_stroke(*r, bounds, 0., 2., tokens.focus);
+            scene.fill(
+                Rect::new(r.x + r.width - 8., r.y + r.height - 8., 8., 8.),
+                tokens.focus,
+            );
         }
         if let (Some((revision, start, rect, resize)), Some(p)) = (self.drag, self.drag_position)
             && revision == self.session.revision()
@@ -793,15 +1050,11 @@ impl ReportDesigner {
         ui.set_label(
             self.status,
             format!(
-                "{} · секция {} · страниц {} · {}",
+                "{}   ·   {}   ·   Масштаб {:.0}%   ·   Страниц {}",
                 self.session.definition().title,
                 self.band.title(),
-                self.session.preview().document.pages().len(),
-                if self.preview {
-                    "Предпросмотр принятой версии"
-                } else {
-                    "Стрелки — сдвиг; Shift — размер; Ctrl — шаг 1"
-                }
+                self.scale * 100.,
+                self.session.preview().document.pages().len()
             ),
         )?;
         for (id, action) in &self.actions {
@@ -922,16 +1175,4 @@ impl ReportDesigner {
         }
         Ok(())
     }
-}
-fn visible(ui: &mut Controls, id: WidgetId, value: bool) -> Result<(), ControlError> {
-    let mut props = ui
-        .runtime
-        .tree()
-        .node(id)
-        .ok_or_else(|| error("Designer was removed"))?
-        .props
-        .clone();
-    props.collapsed = !value;
-    ui.runtime.apply(Mutation::SetProps { node: id, props })?;
-    Ok(())
 }
