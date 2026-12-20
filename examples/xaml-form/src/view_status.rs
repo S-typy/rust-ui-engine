@@ -41,6 +41,19 @@ impl MountedView {
                     },
                 )
                 .map_err(err)?;
+                for (id, label) in [
+                    (ui.status_bar_overflow_button(parts), "Другие разделы"),
+                    (
+                        ui.status_bar_customize_button(parts),
+                        "Настроить строку состояния",
+                    ),
+                    (ui.status_bar_resize_grip(parts), "Изменить размер окна"),
+                ] {
+                    if let Some(id) = id {
+                        ui.set_automation_name(id, label).map_err(err)?;
+                        ui.set_tooltip(id, label).map_err(err)?;
+                    }
+                }
                 let managed = bar.is_customizable || bar.show_resize_grip || bar.items.iter().any(|item| {
                     matches!(&item.kind, ElementKind::StatusBarItem(settings) if settings.key.is_some() || settings.label.is_some() || !settings.can_hide)
                 });

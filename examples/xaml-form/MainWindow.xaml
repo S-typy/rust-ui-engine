@@ -76,15 +76,14 @@
                        Text="Alt или F10 — команды ленты · Enter — подтвердить · Escape — отменить" />
           </StackPanel>
         </GroupBox>
-        <RibbonStatusBar x:Name="DocumentStatusBar" Grid.Row="2" AutomationName="Состояние документа">
-            <StatusBarItem>
-                <TextBlock x:Name="Status" FontSize="12" TextTone="Secondary" Text="Изменений нет." />
+        <RibbonStatusBar x:Name="DocumentStatusBar" Grid.Row="2" IsCustomizable="True" AutomationName="Состояние документа">
+            <StatusBarItem Key="message" Label="Сообщение" MinWidth="108" CanHide="False">
+                <TextBlock x:Name="Status" FontSize="13" TextTone="Secondary" Text="Изменений нет." TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1" />
             </StatusBarItem>
-            <StatusBarItem Placement="Right">
-                <ToggleButton x:Name="StatusPin" Content="Закрепить" Command="Pin" Icon="Pin" Height="26" Background="#00000000" BorderThickness="0" FontSize="12" Padding="6,2" />
+            <StatusBarItem Key="pin" Label="Закрепление" Width="112">
+                <ToggleButton x:Name="StatusPin" Content="Закрепить" Command="Pin" Icon="Pin" Height="28" Background="#00000000" BorderThickness="0" FontSize="13" Padding="6,2" ToolTip="Закрепить документ"/>
             </StatusBarItem>
-            <StatusBarItem Placement="Right" Width="1"><Separator Orientation="Vertical" Height="20" /></StatusBarItem>
-            <StatusBarItem Placement="Right" Width="224">
+            <StatusBarItem Key="zoom" Label="Масштаб текста" Placement="Right" Width="208">
                 <ZoomControl x:Name="DocumentZoom" Minimum="50" Maximum="200" Value="100" Step="10" AutomationName="Масштаб текста" />
             </StatusBarItem>
         </RibbonStatusBar>

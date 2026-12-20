@@ -2,6 +2,8 @@
 use super::*;
 use rust_desktop_ui_core::{Align, Justify};
 
+const STATUS_GAP: f32 = 12.;
+
 /// Both hosts clip their children. The left region yields space to the right.
 /// Remove the container or an ancestor, never either required host alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +158,13 @@ struct StatusState {
     grip: WidgetId,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusAction {
+    Overflow,
+    Customize,
+    Grip,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ZoomPart {
     Track,
@@ -167,6 +176,7 @@ enum ZoomPart {
 struct ZoomGesture {
     id: WidgetId,
     part: ZoomPart,
+    grab_offset: f32,
 }
 
 #[derive(Default)]
@@ -191,7 +201,7 @@ impl ZoomGeometry {
         let caption_width = if bounds.width >= 140.0 { 44.0 } else { 0.0 };
         let content_width = (bounds.width - caption_width).max(0.0);
         let button_width = 24.0_f32.min(content_width / 3.0);
-        let gap = 7.0_f32.min((content_width - button_width * 2.0).max(0.0) / 3.0);
+        let gap = 8.0_f32.min((content_width - button_width * 2.0).max(0.0) / 3.0);
         let plus = Rect::new(
             bounds.x + content_width - button_width,
             bounds.y,
@@ -214,6 +224,20 @@ impl ZoomGeometry {
                 bounds.height,
             ),
         }
+    }
+
+    fn thumb(self, settings: ZoomControlSettings, fluent: bool) -> Rect {
+        let fraction =
+            ((settings.value - settings.minimum) / (settings.maximum - settings.minimum)) as f32;
+        let size = (if fluent { 16.0_f32 } else { 14.0_f32 })
+            .min(self.minus.height)
+            .min((self.track.x - self.minus.x - self.minus.width) * 2.);
+        Rect::new(
+            self.track.x + fraction * self.track.width - size * 0.5,
+            self.minus.y + (self.minus.height - size) * 0.5,
+            size,
+            size,
+        )
     }
 
     fn part(self, point: Point) -> ZoomPart {
@@ -295,12 +319,15 @@ impl Controls {
             left,
             right,
         };
-        let (overflow, overflow_flyout, overflow_viewer) =
-            self.status_disclosure(container, "More status sections", IconSymbol::ChevronDown)?;
+        let (overflow, overflow_flyout, overflow_viewer) = self.status_disclosure(
+            container,
+            "More status sections",
+            IconSymbol::MoreHorizontal,
+        )?;
         let (customize, customize_flyout, customize_viewer) = self.status_disclosure(
             container,
             "Customize status sections",
-            IconSymbol::ChevronDown,
+            IconSymbol::GroupedList,
         )?;
         let grip = self.button(
             container,
@@ -509,8 +536,9 @@ impl Controls {
         if geometry.track.width <= 0.0 {
             return;
         }
-        let fraction =
-            ((position.x - geometry.track.x) / geometry.track.width).clamp(0.0, 1.0) as f64;
+        let offset = self.status.gesture.map_or(0., |g| g.grab_offset);
+        let fraction = ((position.x - offset - geometry.track.x) / geometry.track.width)
+            .clamp(0.0, 1.0) as f64;
         let s = self.status.zoom[&id];
         let value = (s.minimum + fraction * (s.maximum - s.minimum)).clamp(s.minimum, s.maximum);
         self.change_zoom_value(id, value);
@@ -518,6 +546,19 @@ impl Controls {
 
     pub(super) fn status_before_input(&mut self, event: &InputEvent) -> Result<bool, ControlError> {
         self.sync_zoom_gesture()?;
+        // A single slider widget owns both buttons, the rail and the caption.
+        // Moving between them doesn't necessarily change the runtime hover ID.
+        if !self.status.zoom.is_empty() && self.theme.uses_fluent_shades() {
+            let zoom = |id| self.status.zoom.contains_key(&id);
+            self.scene_dirty |= match event {
+                InputEvent::PointerMoved { position } => {
+                    self.runtime.hovered().is_some_and(zoom)
+                        || self.runtime.hit_test(*position).is_some_and(zoom)
+                }
+                InputEvent::PointerLeft => self.runtime.hovered().is_some_and(zoom),
+                _ => false,
+            };
+        }
         if let InputEvent::PointerDown {
             position,
             button: PointerButton::Primary,
@@ -600,11 +641,30 @@ impl Controls {
                     return Ok(true);
                 }
                 let part = geometry.part(*position);
-                // The percentage is display-only; clicking it focuses the slider.
-                if !geometry.caption.contains(position.x, position.y) {
-                    self.status.gesture = Some(ZoomGesture { id, part });
+                let settings = self.status.zoom[&id];
+                let available = match part {
+                    ZoomPart::Increase => settings.value < settings.maximum,
+                    ZoomPart::Decrease => settings.value > settings.minimum,
+                    ZoomPart::Track => !geometry.caption.contains(position.x, position.y),
+                };
+                if self.theme.uses_fluent_shades() {
+                    self.pointer_focus = Some(id);
+                }
+                if available {
+                    let thumb = geometry.thumb(settings, self.theme.uses_fluent_shades());
+                    let grabbed = part == ZoomPart::Track && thumb.contains(position.x, position.y);
+                    let grab_offset = if grabbed {
+                        position.x - (thumb.x + thumb.width * 0.5)
+                    } else {
+                        0.
+                    };
+                    self.status.gesture = Some(ZoomGesture {
+                        id,
+                        part,
+                        grab_offset,
+                    });
                     self.runtime.apply(Mutation::CapturePointer(Some(id)))?;
-                    if part == ZoomPart::Track {
+                    if part == ZoomPart::Track && !grabbed {
                         self.zoom_drag_to(id, *position);
                     }
                 }
@@ -665,6 +725,104 @@ impl Controls {
         Ok(!report.default_prevented)
     }
 
+    fn paint_status_action(
+        &mut self,
+        id: WidgetId,
+        bounds: Rect,
+        clip: Rect,
+        action: StatusAction,
+    ) {
+        let grip = action == StatusAction::Grip;
+        let open = self.popup_expanded(id) == Some(true);
+        let Some(clip) = bounds.intersection(clip) else {
+            return;
+        };
+        let chrome = self.theme.chrome();
+        let tokens = self.theme.tokens();
+        let state = self.button_paint_state(id).expect("retained status button");
+        let h = bounds.height.min(bounds.width);
+        let b = Rect::new(
+            bounds.x,
+            bounds.y + (bounds.height - h) * 0.5,
+            bounds.width,
+            h,
+        );
+        let fg = if !state.enabled {
+            chrome.disabled_text
+        } else if open || state.hovered {
+            tokens.focus
+        } else {
+            tokens.muted
+        };
+        if !grip && (open || state.hovered || state.pressed) {
+            let fill = if open {
+                self.theme.selection_fill(state.hovered, state.pressed)
+            } else if state.pressed {
+                chrome.subtle_pressed
+            } else {
+                self.theme.surface_hover()
+            };
+            editor_fill(&mut self.scene, b, clip, 4., fill);
+        }
+        let x = b.x + b.width * 0.5;
+        let y = b.y + b.height * 0.5;
+        if grip {
+            let x = bounds.x + bounds.width - 2.;
+            let y = bounds.y + bounds.height - 5.;
+            let lines = [4., 8., 12.].map(|d| rust_desktop_ui_core::StrokeSegment {
+                start: Point::new(x - d, y),
+                end: Point::new(x, y - d),
+            });
+            self.scene.stroke_path(&lines, clip, 1.25, fg);
+        } else if action == StatusAction::Overflow {
+            crate::primitives::paint_icon(
+                &mut self.scene,
+                IconSymbol::MoreHorizontal,
+                Rect::new(x - 8., y - 8., 16., 16.),
+                clip,
+                fg,
+            );
+        } else {
+            // Two adjustment sliders distinguish customization from overflow.
+            for (offset, center) in [(-3.5, -2.5), (3.5, 2.5)] {
+                let cy = y + offset;
+                let cx = x + center;
+                editor_fill(
+                    &mut self.scene,
+                    Rect::new(x - 7., cy - 0.65, 7. + center - 2., 1.3),
+                    clip,
+                    0.65,
+                    fg,
+                );
+                editor_fill(
+                    &mut self.scene,
+                    Rect::new(cx + 2., cy - 0.65, 5. - center, 1.3),
+                    clip,
+                    0.65,
+                    fg,
+                );
+                shape_border(
+                    &mut self.scene,
+                    Rect::new(cx - 2.6, cy - 2.6, 5.2, 5.2),
+                    clip,
+                    2.6,
+                    1.25,
+                    fg,
+                );
+            }
+        }
+        if state.focused {
+            shape_border(
+                &mut self.scene,
+                if grip { bounds } else { b },
+                clip,
+                4.,
+                1.5,
+                tokens.focus,
+            );
+        }
+    }
+
     pub(super) fn paint_status_control(
         &mut self,
         id: WidgetId,
@@ -672,6 +830,23 @@ impl Controls {
         clip: Rect,
     ) -> Result<bool, ControlError> {
         if self.paint_busy_progress(id, bounds, clip) {
+            return Ok(true);
+        }
+        if self.theme.uses_fluent_shades()
+            && let Some(bar) = self
+                .status
+                .bars
+                .values()
+                .find(|bar| bar.customize == id || bar.grip == id || bar.overflow == id)
+        {
+            let action = if bar.grip == id {
+                StatusAction::Grip
+            } else if bar.customize == id {
+                StatusAction::Customize
+            } else {
+                StatusAction::Overflow
+            };
+            self.paint_status_action(id, bounds, clip, action);
             return Ok(true);
         }
         if self.status.bars.values().any(|bar| bar.grip == id) {
@@ -732,6 +907,35 @@ impl Controls {
                     tokens.canvas
                 },
             );
+            if self.theme.uses_fluent_shades() && !bar.items.is_empty() {
+                let mut previous = false;
+                for item in &bar.items {
+                    if !item.settings.visible
+                        || item.settings.placement != StatusPlacement::Right
+                        || self.runtime.tree().parent(item.host) != Some(bar.parts.right)
+                    {
+                        continue;
+                    }
+                    let Some(b) = self.runtime.bounds(item.host) else {
+                        continue;
+                    };
+                    // Explicit one-unit separators already supply their own rule.
+                    if previous && b.width > 2. {
+                        let h = (bounds.height - 12.).clamp(0., 18.);
+                        if let Some(line) =
+                            Rect::new(b.x - STATUS_GAP * 0.5, b.y + (b.height - h) * 0.5, 1., h)
+                                .intersection(clip)
+                        {
+                            self.scene.fill_rect(
+                                line,
+                                chrome.divider,
+                                Some(rust_desktop_ui_core::RuleEdge::Left),
+                            );
+                        }
+                    }
+                    previous = b.width > 2.;
+                }
+            }
             if let Some(strip) = Rect::new(bounds.x, bounds.y, bounds.width, 1.).intersection(clip)
             {
                 self.scene.fill_rect(
@@ -742,29 +946,56 @@ impl Controls {
             }
             return Ok(true);
         }
-        let accent = if self.is_enabled(id) {
+        let fluent = self.theme.uses_fluent_shades();
+        let enabled = self.is_enabled(id);
+        let accent = if enabled {
             tokens.focus
         } else {
             chrome.disabled_text
         };
+        let color = if enabled {
+            tokens.text
+        } else {
+            chrome.disabled_text
+        };
         if let Some(s) = self.status.progress.get(&id) {
+            // Only a direct child of a registered section gets a label. Its
+            // host remains the same when the section moves to the flyout.
+            let caption = fluent
+                && bounds.width >= 112.
+                && bounds.height >= 16.
+                && self.runtime.tree().parent(id).is_some_and(|parent| {
+                    self.status
+                        .bars
+                        .values()
+                        .any(|bar| bar.items.iter().any(|item| item.host == parent))
+                });
             let height = 4.0_f32.min(bounds.height);
             let track = Rect::new(
                 bounds.x,
                 bounds.y + (bounds.height - height) / 2.0,
-                bounds.width,
+                bounds.width - if caption { 44. } else { 0. },
                 height,
             );
             editor_fill(&mut self.scene, track, clip, height / 2.0, chrome.divider);
-            let fraction = ((s.value - s.minimum) / (s.maximum - s.minimum)) as f32;
+            let fraction = (s.value - s.minimum) / (s.maximum - s.minimum);
             if fraction > 0.0 {
                 editor_fill(
                     &mut self.scene,
-                    Rect::new(track.x, track.y, track.width * fraction, track.height),
+                    Rect::new(
+                        track.x,
+                        track.y,
+                        track.width * fraction as f32,
+                        track.height,
+                    ),
                     clip,
                     height / 2.0,
                     accent,
                 );
+            }
+            if caption {
+                let b = Rect::new(track.x + track.width + 4., bounds.y, 40., bounds.height);
+                self.paint_status_number(b, clip, color, fraction * 100.)?;
             }
             return Ok(true);
         }
@@ -772,23 +1003,51 @@ impl Controls {
             return Ok(false);
         };
         let geometry = ZoomGeometry::new(bounds);
-        let color = if self.is_enabled(id) {
-            tokens.text
-        } else {
-            chrome.disabled_text
-        };
-        for (area, part, icon) in [
-            (geometry.minus, ZoomPart::Decrease, IconSymbol::Remove),
-            (geometry.plus, ZoomPart::Increase, IconSymbol::Add),
+        let gesture = self.status.gesture.filter(|g| g.id == id).map(|g| g.part);
+        let hot = self
+            .scroll_pointer
+            .filter(|p| {
+                fluent
+                    && enabled
+                    && self.runtime.hovered() == Some(id)
+                    && bounds.contains(p.x, p.y)
+                    && !geometry.caption.contains(p.x, p.y)
+            })
+            .map(|p| geometry.part(p));
+        for (area, part, icon, can_step) in [
+            (
+                geometry.minus,
+                ZoomPart::Decrease,
+                IconSymbol::Remove,
+                s.value > s.minimum,
+            ),
+            (
+                geometry.plus,
+                ZoomPart::Increase,
+                IconSymbol::Add,
+                s.value < s.maximum,
+            ),
         ] {
-            if self
-                .status
-                .gesture
-                .is_some_and(|g| g.id == id && g.part == part)
-            {
-                editor_fill(&mut self.scene, area, clip, 4.0, chrome.subtle_pressed);
+            let pressed = gesture == Some(part);
+            let hovered = hot == Some(part);
+            if can_step && ((pressed && !fluent) || (hovered && (gesture.is_none() || pressed))) {
+                let h = area.width.min(area.height);
+                let background = Rect::new(area.x, area.y + (area.height - h) * 0.5, area.width, h);
+                editor_fill(
+                    &mut self.scene,
+                    background,
+                    clip,
+                    4.,
+                    if pressed {
+                        chrome.subtle_pressed
+                    } else {
+                        self.theme.surface_hover()
+                    },
+                );
             }
-            let size = 12.0_f32.min(area.width).min(area.height);
+            let size = (if fluent { 14.0_f32 } else { 12. })
+                .min(area.width)
+                .min(area.height);
             crate::primitives::paint_icon(
                 &mut self.scene,
                 icon,
@@ -799,80 +1058,112 @@ impl Controls {
                     size,
                 ),
                 clip,
-                color,
+                if !can_step && fluent {
+                    chrome.disabled_text
+                } else {
+                    color
+                },
             );
+        }
+        let thumb = geometry.thumb(s, fluent);
+        let center = thumb.x + thumb.width * 0.5;
+        let mut track = geometry.track;
+        if fluent {
+            track.y += 0.5;
+            track.height = 3.;
         }
         editor_fill(
             &mut self.scene,
-            geometry.track,
+            track,
             clip,
-            2.0,
-            chrome.control_bottom_border,
+            2.,
+            if fluent && !enabled {
+                chrome.divider
+            } else {
+                chrome.control_bottom_border
+            },
         );
-        let fraction = ((s.value - s.minimum) / (s.maximum - s.minimum)) as f32;
-        let active = Rect::new(
-            geometry.track.x,
-            geometry.track.y,
-            geometry.track.width * fraction,
-            geometry.track.height,
-        );
-        editor_fill(&mut self.scene, active, clip, 2.0, accent);
-        let x = active.x + active.width;
-        let thumb_size = 14.0_f32.min(bounds.height);
-        let thumb = Rect::new(
-            x - thumb_size / 2.0,
-            bounds.y + (bounds.height - thumb_size) / 2.0,
-            thumb_size,
-            thumb_size,
-        );
+        let active = Rect::new(track.x, track.y, (center - track.x).max(0.), track.height);
+        editor_fill(&mut self.scene, active, clip, 2., accent);
+        if fluent && s.minimum < 100. && s.maximum > 100. && track.width >= 64. {
+            let x = track.x + track.width * ((100. - s.minimum) / (s.maximum - s.minimum)) as f32;
+            if (x - center).abs() > thumb.width * 0.5 + 2. {
+                fill_clipped(
+                    &mut self.scene,
+                    Rect::new(x - 0.5, track.y + track.height + 2., 1., 3.),
+                    clip,
+                    if enabled {
+                        tokens.muted
+                    } else {
+                        chrome.disabled_text
+                    },
+                );
+            }
+        }
+        let dragging = gesture == Some(ZoomPart::Track);
+        let hovered = hot == Some(ZoomPart::Track);
         editor_fill(
             &mut self.scene,
             thumb,
             clip,
-            thumb_size / 2.0,
+            thumb.width * 0.5,
             chrome.card_surface,
         );
         shape_border(
             &mut self.scene,
             thumb,
             clip,
-            thumb_size / 2.0,
-            1.0,
-            chrome.control_border,
+            thumb.width * 0.5,
+            1.,
+            if fluent && (dragging || hovered) {
+                accent
+            } else {
+                chrome.control_bottom_border
+            },
         );
-        let inner = Rect::new(
-            thumb.x + 3.0,
-            thumb.y + 3.0,
-            (thumb.width - 6.0).max(0.0),
-            (thumb.height - 6.0).max(0.0),
-        );
-        editor_fill(&mut self.scene, inner, clip, 4.0, accent);
-        if geometry.caption.width > 0.0 {
-            let mut run = TextRun {
-                sensitive: false,
-                bounds: geometry.caption,
-                clip: geometry
-                    .caption
-                    .intersection(clip)
-                    .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
-                text: format!("{:.0}%", s.value),
-                font_size: 12.0,
-                color,
-                weight: 400,
-                align: TextAlign::Center,
-                wrap: false,
-            };
-            let prepared = self
-                .engine
-                .prepare(&run, 1.0)
-                .map_err(|error| ControlError::Text(error.to_string()))?;
-            run.bounds.y += ((bounds.height - prepared.height) / 2.0).max(0.0);
-            self.scene.text(run);
-        }
-        if self.runtime.focused() == Some(id) && self.is_enabled(id) {
-            shape_border(&mut self.scene, bounds, clip, 4.0, 1.0, tokens.focus);
+        let inset = if !fluent {
+            3.
+        } else if dragging {
+            4.5
+        } else if hovered {
+            2.5
+        } else {
+            3.5
+        };
+        let size = (thumb.width - 2. * inset).max(0.);
+        let inner = Rect::new(thumb.x + inset, thumb.y + inset, size, size);
+        editor_fill(&mut self.scene, inner, clip, size * 0.5, accent);
+        self.paint_status_number(geometry.caption, clip, color, s.value)?;
+        if self.runtime.focused() == Some(id)
+            && enabled
+            && (!fluent || self.pointer_focus != Some(id))
+        {
+            shape_border(&mut self.scene, bounds, clip, 4., 1.5, tokens.focus);
         }
         Ok(true)
+    }
+
+    fn paint_status_number(
+        &mut self,
+        bounds: Rect,
+        clip: Rect,
+        color: Color,
+        value: f64,
+    ) -> Result<(), ControlError> {
+        let Some(clip) = bounds.intersection(clip) else {
+            return Ok(());
+        };
+        let mut run = TextRun::new(format!("{value:.0}%"), bounds, color, 12.);
+        run.align = TextAlign::Center;
+        run.wrap = false;
+        run.clip = clip;
+        let prepared = self
+            .engine
+            .prepare(&run, 1.)
+            .map_err(|error| ControlError::Text(error.to_string()))?;
+        run.bounds.y += ((bounds.height - prepared.height) / 2.).max(0.);
+        self.scene.text(run);
+        Ok(())
     }
 }
 
@@ -895,6 +1186,7 @@ impl Controls {
             },
         )?;
         self.set_button_icon(button, Some(ButtonIcon::new(icon)))?;
+        self.set_tooltip(button, label)?;
         self.set_button_content_layout(button, ButtonContentLayout::IconOnly)?;
         self.set_button_chrome(button, ButtonChrome::Flat)?;
         self.edit_props(button, |p| {
@@ -1196,7 +1488,22 @@ impl Controls {
             if !state.options.customizable && self.flyout_is_open(state.customize_flyout) {
                 self.close_flyout(state.customize_flyout)?;
             }
+            let gap = if !state.items.is_empty() && self.theme.uses_fluent_shades() {
+                STATUS_GAP
+            } else {
+                4.
+            };
+            for host in [bar.left, bar.right] {
+                self.edit_props(host, |p| p.style.gap = gap)?;
+            }
             if state.items.is_empty() {
+                self.edit_props(state.overflow, |p| {
+                    p.visible = false;
+                    p.collapsed = true;
+                })?;
+                if self.flyout_is_open(state.overflow_flyout) {
+                    self.close_flyout(state.overflow_flyout)?;
+                }
                 continue;
             }
             let height = self.theme.tokens().control_height;
@@ -1212,9 +1519,10 @@ impl Controls {
                 .iter()
                 .zip(&widths)
                 .filter(|(item, _)| item.settings.visible)
-                .map(|(_, w)| *w + 4.0)
+                .map(|(_, w)| *w + gap)
                 .sum();
-            let available = (bounds.width
+            // Count a gap before each host, then credit the first one back.
+            let available = (bounds.width + gap
                 - 16.0
                 - if state.options.customizable {
                     28.0
@@ -1232,10 +1540,10 @@ impl Controls {
                 for (index, item) in state.items.iter().enumerate() {
                     if item.settings.visible
                         && item.settings.placement == placement
-                        && used + widths[index] + 4.0 <= available
+                        && used + widths[index] + gap <= available
                     {
                         fit[index] = true;
-                        used += widths[index] + 4.0;
+                        used += widths[index] + gap;
                     }
                 }
             }
@@ -1277,6 +1585,14 @@ impl Controls {
                     bar.right
                 };
                 if rearrange {
+                    if self.runtime.tree().parent(item.host) != Some(target)
+                        && self
+                            .status
+                            .gesture
+                            .is_some_and(|g| self.runtime.tree().parent(g.id) == Some(item.host))
+                    {
+                        self.cancel_zoom_gesture()?;
+                    }
                     mutations.push(Mutation::Reparent {
                         node: item.host,
                         parent: target,

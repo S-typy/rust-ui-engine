@@ -453,3 +453,153 @@ fn theme_switch_and_resize_preserve_values_and_widgets() {
     assert_eq!(ui.zoom_value(slider), Some(175.0));
     assert!(ui.runtime.tree().node(bar.left).is_some());
 }
+
+#[test]
+fn zoom_thumb_preserves_grab_offset_and_disabled_step_does_not_capture() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let slider = zoom(&mut ui);
+    frame(&mut ui);
+    let b = ui.runtime.bounds(slider).unwrap();
+    let track = b.width - 44. - 64.;
+    let start = position(&ui, slider, 32. + track * 0.2 + 5.);
+    pointer(&mut ui, start, true);
+    assert_eq!(ui.zoom_value(slider), Some(100.));
+    assert_eq!(ui.runtime.captured(), Some(slider));
+    let end = Point::new(start.x + track * 0.2, start.y);
+    ui.dispatch(InputEvent::PointerMoved { position: end })
+        .unwrap();
+    assert!((ui.zoom_value(slider).unwrap() - 175.).abs() < 0.001);
+    pointer(&mut ui, end, false);
+    for (value, x) in [(25., 12.), (400., b.width - 56.), (150., b.width - 20.)] {
+        ui.set_zoom_value(slider, value).unwrap();
+        let p = position(&ui, slider, x);
+        pointer(&mut ui, p, true);
+        assert!(ui.runtime.captured().is_none());
+        pointer(&mut ui, p, false);
+        assert_eq!(ui.zoom_value(slider), Some(value));
+    }
+}
+
+#[test]
+fn zoom_hover_updates_within_the_same_widget() {
+    let mut ui = Controls::new(Theme::FluentDark).unwrap();
+    ui.set_visual_transitions(false);
+    let slider = zoom(&mut ui);
+    frame(&mut ui);
+    let mut hover = |x| {
+        let p = position(&ui, slider, x);
+        ui.dispatch(InputEvent::PointerMoved { position: p })
+            .unwrap();
+        frame(&mut ui);
+        assert_eq!(ui.runtime.hovered(), Some(slider));
+        ui.scene().clone()
+    };
+    let minus = hover(12.);
+    let plus = hover(154.);
+    assert_ne!(minus, plus);
+    assert_ne!(plus, hover(90.));
+    assert_eq!(minus, hover(12.));
+}
+
+#[test]
+fn managed_progress_reports_fraction_not_absolute_value_and_hides_unknown_duration() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let bar = ui
+        .ribbon_status_bar(ui.root(), LayoutStyle::default())
+        .unwrap();
+    let host = ui
+        .status_bar_item(
+            bar,
+            StatusBarItemSettings {
+                width: StatusItemWidth::Fixed(152.),
+                ..StatusBarItemSettings::new("work", "Progress")
+            },
+        )
+        .unwrap();
+    let settings = ProgressBarSettings {
+        minimum: 20.,
+        maximum: 60.,
+        value: 30.,
+    };
+    let p = ui
+        .progress_bar(host, settings, LayoutStyle::default())
+        .unwrap();
+    ui.progress_bar(ui.root(), settings, LayoutStyle::default())
+        .unwrap();
+    for (value, label) in [(30., "25%"), (20., "0%"), (60., "100%")] {
+        ui.set_progress_value(p, value).unwrap();
+        frame(&mut ui);
+        assert_eq!(
+            ui.scene()
+                .texts
+                .iter()
+                .filter(|run| run.text.ends_with('%'))
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            [label]
+        );
+        assert_eq!(ui.progress_value(p), Some(value));
+    }
+    ui.set_progress_indeterminate(p, true).unwrap();
+    frame(&mut ui);
+    assert!(!ui.scene().texts.iter().any(|r| r.text.ends_with('%')));
+}
+
+#[test]
+fn exact_fit_excludes_trailing_gap_and_reflow_cancels_zoom_capture() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    // Constrain the flex root to the viewport, including when both hosts
+    // are on the right and their combined intrinsic width is larger.
+    ui.edit_props(ui.root(), |p| p.style.width = Length::Percent(1.0))
+        .unwrap();
+    let bar = ui.status_bar(ui.root(), LayoutStyle::default()).unwrap();
+    let mut hosts = Vec::new();
+    for key in ["First", "Second"] {
+        hosts.push(
+            ui.status_bar_item(
+                bar,
+                StatusBarItemSettings {
+                    width: StatusItemWidth::Fixed(180.),
+                    placement: StatusPlacement::Right,
+                    ..StatusBarItemSettings::new(key, key)
+                },
+            )
+            .unwrap(),
+        );
+    }
+    let slider = ui
+        .zoom_control(
+            hosts[1],
+            ZoomControlSettings::default(),
+            LayoutStyle {
+                width: Length::Percent(1.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Both the default root and the bar have eight-unit side insets.
+    let w = 32. + 2. * 180. + 12.;
+    ui.update(Size::new(w, 180.)).unwrap();
+    assert_eq!(ui.runtime.tree().children(bar.right).unwrap(), hosts);
+    let b = ui.runtime.bounds(slider).unwrap();
+    assert!((b.x + b.width - (w - 16.)).abs() < 0.2);
+    let p = position(&ui, slider, 124.);
+    pointer(&mut ui, p, true);
+    assert_eq!(ui.runtime.captured(), Some(slider));
+    ui.update(Size::new(w - 1., 180.)).unwrap();
+    assert_ne!(
+        ui.runtime.tree().parent(hosts[1]),
+        Some(bar.right),
+        "bounds {:?}, right {:?}, slider {:?}, clip {:?}, width {}",
+        ui.runtime.bounds(bar.container),
+        ui.runtime.bounds(bar.right),
+        ui.runtime.bounds(slider),
+        ui.runtime.clip(slider),
+        w - 1.
+    );
+    assert!(ui.runtime.captured().is_none());
+    pointer(&mut ui, p, false);
+    assert_eq!(ui.zoom_value(slider), Some(100.));
+    ui.update(Size::new(w, 180.)).unwrap();
+    assert_eq!(ui.runtime.tree().children(bar.right).unwrap(), hosts);
+}
