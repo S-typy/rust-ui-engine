@@ -16,46 +16,6 @@ pub(crate) fn cell(row: u16, col: u16) -> LayoutStyle {
         ..Default::default()
     }
 }
-pub(crate) fn toolbar(
-    ui: &mut Controls,
-    parent: WidgetId,
-    row: u16,
-    items: &[(&'static str, &'static str)],
-) -> Result<Vec<(WidgetId, &'static str)>, ControlError> {
-    let host = ui.transparent_panel(
-        parent,
-        LayoutStyle {
-            kind: LayoutKind::Wrap(Axis::Horizontal),
-            gap: 4.0,
-            ..cell(row, 1)
-        },
-    )?;
-    items
-        .iter()
-        .map(|(label, action)| {
-            let measured = ui.measure_button_content(
-                label,
-                &crate::ButtonStyle::default(),
-                None,
-                crate::ButtonContentLayout::Leading,
-                2048.0,
-            )?;
-            Ok((
-                ui.button(
-                    host,
-                    *label,
-                    None,
-                    LayoutStyle {
-                        width: Length::Px(measured.width.ceil() + 4.0),
-                        height: Length::Px(measured.height.ceil().max(36.0)),
-                        ..Default::default()
-                    },
-                )?,
-                *action,
-            ))
-        })
-        .collect()
-}
 pub(crate) fn frame(
     ui: &mut Controls,
     parent: WidgetId,

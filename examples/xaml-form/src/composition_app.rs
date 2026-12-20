@@ -58,7 +58,7 @@ pub(crate) struct CompositionDemo {
     waker: Option<AppWaker>,
     playlist: Vec<PathBuf>,
     playlist_index: usize,
-    playlist_label: WidgetId,
+    playlist_selector: Option<WidgetId>,
     diagnostics: bool,
     last: String,
     export: Option<pages::PrintDocument>,
@@ -66,6 +66,40 @@ pub(crate) struct CompositionDemo {
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
+}
+fn visible(
+    ui: &mut rust_desktop_ui_controls::Controls,
+    node: WidgetId,
+    show: bool,
+) -> Result<(), String> {
+    let current = &ui
+        .runtime
+        .tree()
+        .node(node)
+        .ok_or("Missing composition control")?
+        .props;
+    if current.visible != show || current.collapsed == show {
+        let mut props = current.clone();
+        props.visible = show;
+        props.collapsed = !show;
+        ui.runtime
+            .apply(Mutation::SetProps { node, props })
+            .map_err(err)?;
+    }
+    Ok(())
+}
+fn header_column(start: u16) -> LayoutStyle {
+    LayoutStyle {
+        grid_column: GridPlacement {
+            start: Some(start),
+            span: 1,
+        },
+        grid_row: GridPlacement {
+            start: Some(1),
+            span: 1,
+        },
+        ..Default::default()
+    }
 }
 impl CompositionDemo {
     pub(crate) fn new(
@@ -114,7 +148,7 @@ impl CompositionDemo {
                         }))
                         .map_err(err)?;
                 } else {
-                    v.session_mut().open(sequence()?).map_err(err)?;
+                    v.session_mut().open(sequence()).map_err(err)?;
                 }
                 if preview {
                     v.session_mut().play(Instant::now()).map_err(err)?;
@@ -129,7 +163,7 @@ impl CompositionDemo {
                 match mode {
                     CompositionMode::ReportDesigner => "Дизайнер отчётов",
                     CompositionMode::Dashboard => "Аналитическая панель",
-                    CompositionMode::Media => "Медиа · воспроизведение и кадры",
+                    CompositionMode::Media => "Медиаплеер",
                 },
             )
             .map_err(err)?;
@@ -140,16 +174,7 @@ impl CompositionDemo {
             View::Media(_) => None,
         };
         let toolbar = if let Some(toolbar) = strip {
-            let mut props = form.ui.runtime.tree().node(parent).unwrap().props.clone();
-            props.visible = false;
-            props.collapsed = true;
-            form.ui
-                .runtime
-                .apply(Mutation::SetProps {
-                    node: parent,
-                    props,
-                })
-                .map_err(err)?;
+            visible(&mut form.ui, parent, false)?;
             let mut style = form
                 .ui
                 .runtime
@@ -169,16 +194,54 @@ impl CompositionDemo {
                 .map_err(err)?;
             toolbar
         } else {
+            // Use the title row for file actions, leaving the full width for the film.
+            visible(&mut form.ui, title, false)?;
+            let heading = form
+                .ui
+                .label(parent, "Медиаплеер", header_column(1))
+                .map_err(err)?;
             form.ui
-                .transparent_panel(
-                    parent,
-                    LayoutStyle {
-                        kind: LayoutKind::Wrap(Axis::Horizontal),
-                        gap: 6.0,
+                .set_text_style(
+                    heading,
+                    rust_desktop_ui_controls::TextStyle {
+                        font_size: Some(24.),
+                        font_weight: Some(600),
+                        wrap: false,
                         ..Default::default()
                     },
                 )
-                .map_err(err)?
+                .map_err(err)?;
+            let mut style = form
+                .ui
+                .runtime
+                .tree()
+                .node(parent)
+                .unwrap()
+                .props
+                .style
+                .clone();
+            style.grid_row = GridPlacement {
+                start: Some(1),
+                span: 2,
+            };
+            style.grid_columns = vec![
+                GridTrack::Px(188.),
+                GridTrack::Fr(1.),
+                GridTrack::Auto,
+                GridTrack::Auto,
+                GridTrack::Auto,
+                GridTrack::Auto,
+            ];
+            style.grid_rows = vec![GridTrack::Auto];
+            style.gap = 6.;
+            form.ui
+                .runtime
+                .apply(Mutation::SetStyle {
+                    node: parent,
+                    style,
+                })
+                .map_err(err)?;
+            parent
         };
         let mut actions = Vec::new();
         for (label, action) in [
@@ -198,7 +261,23 @@ impl CompositionDemo {
                     _ => None,
                 }
             } else {
-                None
+                match action {
+                    "save" | "pdf" => continue,
+                    "open" => Some(ButtonIcon::new(IconSymbol::FolderOpen)),
+                    "previous" => Some(ButtonIcon::new(IconSymbol::ChevronLeft)),
+                    "next" => Some(ButtonIcon::new(IconSymbol::ChevronRight)),
+                    _ => None,
+                }
+            };
+            let (label, placement) = if strip.is_none() {
+                match action {
+                    "previous" => ("Назад", header_column(3)),
+                    "next" => ("Далее", header_column(4)),
+                    "open" => ("Открыть", header_column(5)),
+                    _ => ("Отмена", header_column(6)),
+                }
+            } else {
+                (label, LayoutStyle::default())
             };
             let measured = form
                 .ui
@@ -219,7 +298,7 @@ impl CompositionDemo {
                     LayoutStyle {
                         width: Length::Px(measured.width.ceil() + 4.0),
                         height: Length::Px(measured.height.ceil().max(36.0)),
-                        ..Default::default()
+                        ..placement
                     },
                 )
                 .map_err(err)?;
@@ -228,34 +307,48 @@ impl CompositionDemo {
                     .set_button_chrome(id, rust_desktop_ui_controls::ButtonChrome::Flat)
                     .map_err(err)?;
             }
+            if action == "open" && strip.is_none() {
+                form.ui
+                    .set_button_chrome(id, rust_desktop_ui_controls::ButtonChrome::Primary)
+                    .map_err(err)?;
+            }
             if icon.is_some() {
                 form.ui.set_button_icon(id, icon).map_err(err)?;
             }
-            let media = matches!(mode, CompositionMode::Media);
-            form.ui
-                .set_enabled(
-                    id,
-                    match action {
-                        "save" => !media,
-                        "pdf" => matches!(mode, CompositionMode::ReportDesigner),
-                        "previous" | "next" => media,
-                        _ => true,
+            if matches!(action, "next" | "previous") {
+                form.ui
+                    .set_automation_name(
+                        id,
+                        if action == "next" {
+                            "Следующий файл"
+                        } else {
+                            "Предыдущий файл"
+                        },
+                    )
+                    .map_err(err)?;
+            }
+            actions.push((id, action));
+        }
+        let playlist_selector = if strip.is_none() {
+            let combo = form
+                .ui
+                .combo_box(
+                    toolbar,
+                    "Список воспроизведения",
+                    Vec::new(),
+                    Default::default(),
+                    LayoutStyle {
+                        height: Length::Px(36.),
+                        width: Length::Percent(1.),
+                        ..header_column(2)
                     },
                 )
                 .map_err(err)?;
-            actions.push((id, action));
-        }
-        let playlist_label = form
-            .ui
-            .label(
-                if strip.is_some() { parent } else { toolbar },
-                "",
-                LayoutStyle {
-                    height: Length::Px(30.0),
-                    ..Default::default()
-                },
-            )
-            .map_err(err)?;
+            visible(&mut form.ui, combo.container, false)?;
+            Some(combo.container)
+        } else {
+            None
+        };
         let (tx, rx) = mpsc::sync_channel(1);
         let mut result = Self {
             form,
@@ -271,7 +364,7 @@ impl CompositionDemo {
             waker: None,
             playlist: video.into_iter().collect(),
             playlist_index: 0,
-            playlist_label,
+            playlist_selector,
             diagnostics,
             last: String::new(),
             export: None,
@@ -282,7 +375,7 @@ impl CompositionDemo {
         } else if matches!(mode, CompositionMode::ReportDesigner) {
             "В PDF попадают только применённые изменения."
         } else {
-            "Изменения принимаются после проверки. Файлы сохраняются только по команде."
+            "Пробел — пуск или пауза   ·   ← и → — 5 секунд   ·   Esc — стоп"
         })?;
         Ok(result)
     }
@@ -448,13 +541,49 @@ impl CompositionDemo {
         }
         self.playlist = playlist;
         self.playlist_index = index;
-        self.form
+        if let Some(id) = self.playlist_selector {
+            let items = self
+                .playlist
+                .iter()
+                .enumerate()
+                .map(|(n, path)| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    rust_desktop_ui_controls::SelectionItem::new(
+                        n.to_string(),
+                        format!("{} / {}   {}", n + 1, self.playlist.len(), name),
+                    )
+                })
+                .collect();
+            self.form.ui.set_selection_items(id, items).map_err(err)?;
+            self.form
+                .ui
+                .set_selected_keys(id, &[index.to_string()])
+                .map_err(err)?;
+        }
+        Ok(())
+    }
+    fn select_playlist_item(&mut self) -> Result<(), String> {
+        let Some(id) = self.playlist_selector else {
+            return Ok(());
+        };
+        let Some(index) = self
+            .form
             .ui
-            .set_label(
-                self.playlist_label,
-                format!("Файл {} / {}", self.playlist_index + 1, self.playlist.len()),
-            )
-            .map_err(err)?;
+            .selected_keys(id)
+            .and_then(|keys| keys.first())
+            .and_then(|key| key.parse::<usize>().ok())
+        else {
+            return Ok(());
+        };
+        if index != self.playlist_index
+            && let Err(e) = self.open_playlist(self.playlist.clone(), index)
+        {
+            self.form
+                .ui
+                .set_selected_keys(id, &[self.playlist_index.to_string()])
+                .map_err(err)?;
+            return Err(e);
+        }
         Ok(())
     }
     fn completed(&mut self) -> Result<(), String> {
@@ -501,38 +630,48 @@ impl DesktopApp for CompositionDemo {
         if let View::Report(v) = &mut self.view {
             v.prepare_layout(&mut self.form.ui).map_err(err)?;
         }
-        if !matches!(self.view, View::Media(_)) {
-            for &(id, action) in &self.actions {
-                let enabled = if action == "cancel" {
-                    let props = &self.form.ui.runtime.tree().node(id).unwrap().props;
-                    if props.visible != self.busy {
-                        let mut props = props.clone();
-                        props.visible = self.busy;
-                        props.collapsed = !self.busy;
-                        self.form
-                            .ui
-                            .runtime
-                            .apply(Mutation::SetProps { node: id, props })
-                            .map_err(err)?;
-                    }
-                    self.busy
-                } else {
-                    !self.busy
-                        && !matches!(&self.view,View::Report(v) if v.property_grid().is_some())
-                        && !matches!(&self.view,View::Dashboard(v) if v.pending_title(&self.form.ui))
-                };
-                if self.form.ui.is_enabled(id) != enabled {
-                    self.form.ui.set_enabled(id, enabled).map_err(err)?;
-                }
+        if let Some(id) = self.playlist_selector {
+            visible(&mut self.form.ui, id, self.playlist.len() > 1)?;
+            if self.form.ui.is_enabled(id) == self.busy {
+                self.form.ui.set_enabled(id, !self.busy).map_err(err)?;
+            }
+        }
+        for &(id, action) in &self.actions {
+            let enabled = if action == "cancel" {
+                visible(&mut self.form.ui, id, self.busy)?;
+                self.busy
+            } else if matches!(action, "previous" | "next") {
+                let multiple = self.playlist.len() > 1;
+                visible(&mut self.form.ui, id, multiple)?;
+                multiple && !self.busy
+            } else {
+                !self.busy
+                    && !matches!(&self.view,View::Report(v) if v.property_grid().is_some())
+                    && !matches!(&self.view,View::Dashboard(v) if v.pending_title(&self.form.ui))
+            };
+            if self.form.ui.is_enabled(id) != enabled {
+                self.form.ui.set_enabled(id, enabled).map_err(err)?;
             }
         }
         self.form.update(size, scale)?;
+        let mut media_bounds = None;
+        let now = Instant::now();
         match &mut self.view {
             View::Report(v) => v.refresh(&mut self.form.ui).map_err(err)?,
             View::Dashboard(v) => v.refresh(&mut self.form.ui).map_err(err)?,
-            View::Media(v) => v.refresh(&mut self.form.ui, Instant::now()).map_err(err)?,
+            View::Media(v) => {
+                media_bounds = self.form.ui.runtime.bounds(v.canvas);
+                v.refresh(&mut self.form.ui, now).map_err(err)?;
+            }
         }
         self.form.update(size, scale)?;
+        if let View::Media(v) = &mut self.view
+            && media_bounds != self.form.ui.runtime.bounds(v.canvas)
+        {
+            // A change of source or window width moved the custom scenes.
+            v.refresh(&mut self.form.ui, now).map_err(err)?;
+            self.form.update(size, scale)?;
+        }
         if self.diagnostics {
             if let View::Report(v) = &self.view {
                 self.form
@@ -684,6 +823,7 @@ impl DesktopApp for CompositionDemo {
             if let View::Dashboard(v) = &mut self.view {
                 v.selection_changed(&self.form.ui).map_err(err)?;
             }
+            self.select_playlist_item()?;
             self.actions()
         })();
         if let Err(e) = operation {
@@ -784,8 +924,14 @@ impl DesktopApp for CompositionDemo {
         Ok(EventResponse::redraw())
     }
     fn wake_after(&self) -> Option<Duration> {
-        if self.busy || matches!(self.view, View::Media(_)) {
-            Some(Duration::from_millis(33))
+        if self.busy || matches!(&self.view,View::Media(v) if v.session().needs_poll()) {
+            Some(
+                self.form
+                    .wake_after()
+                    .map_or(Duration::from_millis(33), |t| {
+                        t.min(Duration::from_millis(33))
+                    }),
+            )
         } else {
             self.form.wake_after()
         }
@@ -966,33 +1112,186 @@ fn dashboard_sample() -> Result<DashboardSession, String> {
     )
     .map_err(err)
 }
-fn sequence() -> Result<MediaFactory, String> {
-    let mut frames = Vec::new();
-    for n in 0..60 {
-        let (w, h) = (480, 270);
-        let mut pixels = vec![0; w * h * 4];
-        for y in 0..h {
-            for x in 0..w {
-                let p = (y * w + x) * 4;
-                let moving = (x as i32 - n * 7).rem_euclid(w as i32) < 65;
-                pixels[p..p + 4].copy_from_slice(if moving {
-                    &[30, 150, 245, 255]
-                } else if y < h / 2 {
-                    &[25, 40, 62, 255]
-                } else {
-                    &[42, 65, 90, 255]
-                });
+// The sample is generated on the provider thread. One backdrop and one recent
+// frame suffice for playback, capture and arbitrary seeking.
+fn sequence() -> MediaFactory {
+    Arc::new(|cancel| Ok(Box::new(lake::Lake::new(cancel)?)))
+}
+mod lake {
+    use super::*;
+    const W: usize = 960;
+    const H: usize = 540;
+    const WATER: usize = 327;
+    const SUN: f32 = 613.;
+    const SKY: [u8; 3] = [38, 56, 125];
+    const PEACH: [u8; 3] = [255, 157, 118];
+    const INK: [u8; 3] = [18, 34, 65];
+
+    fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+        let t = t.clamp(0., 1.);
+        std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
+    }
+    fn put(pixels: &mut [u8], x: usize, y: usize, color: [u8; 3]) {
+        let i = 4 * (y * W + x);
+        pixels[i..i + 3].copy_from_slice(&color);
+    }
+    fn ridge(x: f32, offset: f32) -> f32 {
+        let t = x + offset;
+        52. * (t * 0.011).sin()
+            + 22. * (t * 0.028).sin()
+            + 8. * (t * 0.059).cos()
+            + 3. * (t * 0.179).sin()
+            + 1.4 * (t * 0.81).cos()
+    }
+    pub(super) struct Lake {
+        backdrop: Vec<u8>,
+        previous: Option<MediaFrame>,
+    }
+    impl Lake {
+        pub(super) fn new(cancel: &AtomicBool) -> Result<Self, MediaError> {
+            let mut backdrop = vec![255; 4 * W * H];
+            for x in 0..W {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(MediaError("Cancelled".into()));
+                }
+                let u = x as f32;
+                let dx = u - SUN;
+                let far = 267. - dx.abs() * 0.16 + ridge(u, 135.) * 0.61;
+                let middle = 319. - dx.abs() * 0.24 + ridge(u, 380.) * 0.58;
+                let near = 366. - dx.abs() * 0.23 + ridge(u, 760.) * 0.47;
+                for y in 0..H {
+                    let v = y as f32;
+                    let c = if y >= WATER {
+                        let depth = (v - WATER as f32) / (H - WATER) as f32;
+                        let base = mix([137, 113, 159], [19, 49, 94], depth.sqrt());
+                        let glow = (1. - dx.abs() / (185. + depth * 190.)).max(0.);
+                        mix(base, PEACH, glow * glow * (1. - depth) * 0.84)
+                    } else if v > near {
+                        INK
+                    } else if v > middle {
+                        mix([51, 58, 114], [130, 85, 134], 1. - dx.abs() / 380.)
+                    } else if v > far {
+                        mix([100, 87, 147], [214, 123, 136], 1. - dx.abs() / 400.)
+                    } else {
+                        let distance = dx.hypot(v - 198.);
+                        let sky = mix(SKY, PEACH, v / 270.);
+                        let glow =
+                            mix(sky, [255, 191, 119], (1. - distance / 340.).max(0.).powi(2));
+                        mix(glow, [255, 241, 192], (50. - distance).clamp(0., 1.))
+                    };
+                    put(&mut backdrop, x, y, c);
+                }
+            }
+            Ok(Self {
+                backdrop,
+                previous: None,
+            })
+        }
+        fn render(&self, seconds: f32) -> Result<Bitmap, MediaError> {
+            let mut pixels = self.backdrop.clone();
+            for y in WATER..H {
+                let d = (y - WATER) as f32;
+                let phase = d * 1.76 - seconds * 2.7;
+                let center = SUN + (phase * 0.27).sin() * d * 0.11;
+                let width = (0.5 + 0.5 * phase.sin()) * (58. + d * 0.21);
+                if phase.sin() > 0.05 {
+                    let color = mix([255, 226, 161], [213, 110, 121], d / 213.);
+                    for x in (center - width) as usize..(center + width) as usize {
+                        put(&mut pixels, x, y, color);
+                    }
+                }
+                for n in 0..7 {
+                    let k = (y * 7919 + n * 151) as f32;
+                    let x = (k + seconds * 7. + phase.sin() * 4.).rem_euclid(W as f32) as usize;
+                    let length = (3. + (k * 0.1).cos().abs() * (d * 0.15 + 11.)) as usize;
+                    let color = mix([177, 139, 170], [52, 82, 132], d / 210.);
+                    for u in x..(x + length).min(W) {
+                        put(&mut pixels, u, y, color);
+                    }
+                }
+            }
+            // Small sloop with a bobbing hull, two sails and a broken reflection.
+            let cx = (226. + seconds * 57.) as usize;
+            let base = (408. + 2. * (seconds * 3.).sin()) as usize;
+            for dy in 0..108 {
+                let y = base - dy;
+                let height = (108 - dy) as f32;
+                let wing = (height * 0.46) as usize;
+                for x in cx - wing..cx {
+                    if dy > 8 {
+                        let color = if x + 4 >= cx {
+                            [255, 217, 161]
+                        } else {
+                            [255, 243, 210]
+                        };
+                        put(&mut pixels, x, y, color);
+                    }
+                }
+                if (6..86).contains(&dy) {
+                    for x in cx + 5..cx + 5 + (86 - dy) * 2 / 5 {
+                        put(&mut pixels, x, y, [246, 155, 100]);
+                    }
+                }
+                put(&mut pixels, cx, y, INK);
+                put(&mut pixels, cx + 1, y, INK);
+            }
+            for dy in 0..10 {
+                for x in cx - 54 + dy..cx + 50 - 2 * dy {
+                    put(&mut pixels, x, base + dy, INK);
+                }
+            }
+            for dy in (12..72).step_by(3) {
+                let shift = (4. * (dy as f32 * 2. + seconds * 4.).sin()) as isize;
+                let left = cx.wrapping_add_signed(shift);
+                for x in left - 40 + dy / 2..left + 40 - dy / 2 {
+                    put(
+                        &mut pixels,
+                        x,
+                        base + dy,
+                        if dy < 22 { INK } else { [150, 138, 169] },
+                    );
+                }
+            }
+            Bitmap::new_rgba8(W as u32, H as u32, pixels).map_err(|e| MediaError(e.to_string()))
+        }
+    }
+    impl MediaProvider for Lake {
+        fn info(&self) -> MediaInfo {
+            MediaInfo {
+                title: "Парус на закате".into(),
+                duration: Some(Duration::from_secs(6)),
+                capabilities: MediaCapabilities {
+                    seek: true,
+                    capture: true,
+                    ..Default::default()
+                },
             }
         }
-        frames.push(Bitmap::new_rgba8(w as u32, h as u32, pixels).map_err(err)?);
+        fn frame_at(
+            &mut self,
+            position: Duration,
+            cancel: &AtomicBool,
+        ) -> Result<Option<MediaFrame>, MediaError> {
+            if cancel.load(Ordering::Acquire) {
+                return Err(MediaError("Cancelled".into()));
+            }
+            if position >= Duration::from_secs(6) {
+                return Ok(None);
+            }
+            let position = Duration::from_millis(position.as_millis() as u64 / 40 * 40);
+            if self
+                .previous
+                .as_ref()
+                .is_none_or(|f| f.position != position)
+            {
+                self.previous = Some(MediaFrame {
+                    position,
+                    bitmap: self.render(position.as_secs_f32())?,
+                });
+            }
+            Ok(self.previous.clone())
+        }
     }
-    Ok(Arc::new(move |_| {
-        Ok(Box::new(ImageSequenceProvider::new(
-            "Демонстрационная последовательность · 6 секунд",
-            frames.clone(),
-            Duration::from_millis(100),
-        )?))
-    }))
 }
 
 #[cfg(test)]
@@ -1048,6 +1347,211 @@ mod tests {
                 app.form.ui.chart_model(chart).unwrap().selected(),
                 Some(point.key)
             );
+        }
+    }
+
+    struct SampleSource {
+        source: Box<dyn MediaProvider>,
+        live: bool,
+    }
+    impl MediaProvider for SampleSource {
+        fn info(&self) -> MediaInfo {
+            let mut info = self.source.info();
+            info.capabilities.volume = true;
+            if self.live {
+                info.capabilities.live = true;
+                info.capabilities.seek = false;
+                info.title = "Поток · тестовый источник".into();
+                info.duration = None;
+            }
+            info
+        }
+        fn frame_at(
+            &mut self,
+            position: Duration,
+            cancelled: &AtomicBool,
+        ) -> Result<Option<MediaFrame>, MediaError> {
+            self.source.frame_at(position, cancelled)
+        }
+        fn set_volume(&mut self, _: f32) -> Result<(), MediaError> {
+            Ok(())
+        }
+    }
+
+    fn media_wait(session: &mut MediaSession, condition: impl Fn(&MediaSession) -> bool) {
+        let start = Instant::now();
+        while !condition(session) {
+            session.poll(Instant::now()).unwrap();
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "media timeout {:?} {:?}",
+                session.state(),
+                session.error()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn media_frame(theme: rust_desktop_ui_xaml::Theme, state: &str, size: Size) -> CompositionDemo {
+        let mut window = crate::generated_output::window_definition();
+        window.theme = theme;
+        let mut app =
+            CompositionDemo::new(window, false, CompositionMode::Media, false, None).unwrap();
+        app.form.ui.set_visual_transitions(false);
+        let View::Media(view) = &mut app.view else {
+            unreachable!()
+        };
+        let session = view.session_mut();
+        if matches!(state, "live" | "volume" | "error" | "empty") {
+            *session = MediaSession::default();
+            if state == "error" {
+                session
+                    .open(Arc::new(|_| {
+                        Err(MediaError("Не удалось прочитать видеодорожку".into()))
+                    }))
+                    .unwrap();
+                media_wait(session, |s| s.state() == MediaState::Error);
+            } else if state != "empty" {
+                let live = state == "live";
+                let original = sequence();
+                session
+                    .open(Arc::new(move |cancel| {
+                        Ok(Box::new(SampleSource {
+                            source: original(cancel)?,
+                            live,
+                        }))
+                    }))
+                    .unwrap();
+            }
+        }
+        if !matches!(state, "empty" | "error") {
+            media_wait(session, |s| s.frame().is_some());
+            if matches!(state, "volume" | "live") {
+                session.set_volume(0.65).unwrap();
+                media_wait(session, |s| s.volume() == 0.65);
+            }
+            if matches!(
+                state,
+                "seek" | "playing" | "compact" | "small" | "ended" | "volume"
+            ) {
+                let position = Duration::from_millis(if state == "ended" { 5900 } else { 2400 });
+                session.seek(position, Instant::now()).unwrap();
+                media_wait(session, |s| {
+                    s.frame().is_some_and(|f| {
+                        f.position <= position && position - f.position < Duration::from_millis(100)
+                    })
+                });
+            }
+            match state {
+                "playing" | "small" => session
+                    .play(Instant::now() + Duration::from_secs(300))
+                    .unwrap(),
+                "ended" => {
+                    let now = Instant::now();
+                    session.play(now).unwrap();
+                    session.poll(now + Duration::from_secs(7)).unwrap();
+                }
+                "stopped" => session.stop(),
+                _ => {}
+            }
+        }
+        app.update(size, 1.).unwrap();
+        if state == "draft" {
+            let View::Media(v) = &app.view else {
+                unreachable!()
+            };
+            app.form.ui.set_text(v.seek_editor, "3,75").unwrap();
+        }
+        app.update(size, 1.).unwrap();
+        app
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "set UI_MEDIA_FIXTURE to the three-second MP4 from media_fixture"]
+    fn player_playlist_and_end_seek() {
+        let path = PathBuf::from(std::env::var_os("UI_MEDIA_FIXTURE").unwrap());
+        let size = Size::new(885., 596.);
+        let mut app = media_frame(rust_desktop_ui_xaml::Theme::Light, "empty", size);
+        let id = app.playlist_selector.unwrap();
+        app.open_playlist(vec![path.clone(), path], 0).unwrap();
+        for n in 0..2 {
+            if n == 1 {
+                app.form.ui.set_selected_keys(id, &["1".into()]).unwrap();
+                app.select_playlist_item().unwrap();
+            }
+            assert_eq!(app.playlist_index, n);
+            let View::Media(view) = &mut app.view else {
+                unreachable!()
+            };
+            media_wait(view.session_mut(), |s| s.frame().is_some());
+            assert_eq!(view.session().state(), MediaState::Paused);
+            assert_eq!(view.session().position(), Duration::ZERO);
+            app.update(size, 1.).unwrap();
+            app.update(size, 1.).unwrap();
+            assert!(app.form.ui.runtime.bounds(id).unwrap().width > 100.);
+            let View::Media(view) = &mut app.view else {
+                unreachable!()
+            };
+            assert_eq!(app.form.ui.selected_keys(id).unwrap(), &[n.to_string()]);
+            view.activate(&app.form.ui, view.action_widget("forward").unwrap())
+                .unwrap();
+            media_wait(view.session_mut(), |s| !s.needs_poll());
+            assert_eq!(view.session().state(), MediaState::Paused);
+            let last = view.session().frame().unwrap().position;
+            assert_eq!(last, Duration::from_millis(2900));
+            view.activate(&app.form.ui, view.action_widget("back").unwrap())
+                .unwrap();
+            media_wait(view.session_mut(), |s| !s.needs_poll());
+            assert_eq!(view.session().frame().unwrap().position, Duration::ZERO);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a hardware GPU adapter"]
+    fn render_player_visual_states() {
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("player"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for state in [
+                "form", "seek", "playing", "draft", "ended", "stopped", "empty", "error", "volume",
+                "live", "compact", "small",
+            ] {
+                let size = match state {
+                    "compact" => Size::new(885., 596.),
+                    "small" => Size::new(640., 480.),
+                    _ => Size::new(1280., 900.),
+                };
+                let mut app = media_frame(theme, state, size);
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
         }
     }
 
@@ -1335,7 +1839,7 @@ mod tests {
             app.update(Size::new(1280.0, 900.0), 1.5).unwrap();
             app.update(Size::new(885.0, 596.0), 1.5).unwrap();
             for (id, action) in &app.actions {
-                if !matches!(mode, CompositionMode::Media) && *action == "cancel" {
+                if matches!(*action, "cancel" | "previous" | "next") {
                     assert!(
                         app.form
                             .ui

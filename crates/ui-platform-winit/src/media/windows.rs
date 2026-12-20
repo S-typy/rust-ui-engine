@@ -44,6 +44,7 @@ impl Drop for Runtime {
 }
 struct CachedFrame {
     requested: Duration,
+    last_sample: bool,
     frame: MediaFrame,
 }
 struct Video {
@@ -163,7 +164,7 @@ impl MediaProvider for Video {
         }
         if let Some(cached) = &self.last
             && position >= cached.requested
-            && position <= cached.frame.position
+            && (cached.last_sample || position <= cached.frame.position)
         {
             // A sample at/after the request remains valid for every intervening
             // clock tick. Repeated paused requests must not advance ReadSample.
@@ -171,17 +172,26 @@ impl MediaProvider for Video {
             return Ok(Some(cached.frame.clone()));
         }
         // Seek only discontinuities. Sequential playback preserves decoder state.
-        if self.last.as_ref().map_or(!position.is_zero(), |cached| {
+        let seek = self.last.as_ref().map_or(!position.is_zero(), |cached| {
             let p = cached.frame.position;
-            position < p || position.saturating_sub(p) > Duration::from_millis(500)
-        }) {
-            let ticks = i64::try_from(position.as_nanos() / 100).map_err(error)?;
+            cached.last_sample
+                || position < p
+                || position.saturating_sub(p) > Duration::from_millis(500)
+        });
+        if seek {
+            // A seek into the final frame can land directly on EOF. Allow
+            // modest preroll so the last video sample can still be displayed.
+            let start = self.info.duration.map_or(position, |d| {
+                position.min(d.saturating_sub(Duration::from_millis(500)))
+            });
+            let ticks = i64::try_from(start.as_nanos() / 100).map_err(error)?;
             unsafe {
                 self.reader
                     .SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(ticks))
             }
             .map_err(error)?;
         }
+        let mut previous = None;
         for _ in 0..600 {
             if cancelled.load(Ordering::Acquire) {
                 return Err(error("Cancelled"));
@@ -203,18 +213,31 @@ impl MediaProvider for Video {
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
                 return Err(error("Video source error"));
             }
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                return Ok(None);
-            }
-            let Some(sample) = sample else { continue };
-            let time = Duration::from_nanos(
-                (timestamp.max(0) as u64)
-                    .checked_mul(100)
-                    .ok_or_else(|| error("Video timestamp overflow"))?,
-            );
-            if time < position {
-                continue;
-            }
+            let last_sample = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+            let (sample, time) = if last_sample {
+                // A request between the last timestamp and the end of the video
+                // still belongs to that frame. Do not terminate a paused session.
+                let Some(pair) = previous else {
+                    if !seek && let Some(cached) = &mut self.last {
+                        cached.last_sample = true;
+                        return Ok(Some(cached.frame.clone()));
+                    }
+                    return Ok(None);
+                };
+                pair
+            } else {
+                let Some(sample) = sample else { continue };
+                let time = Duration::from_nanos(
+                    (timestamp.max(0) as u64)
+                        .checked_mul(100)
+                        .ok_or_else(|| error("Video timestamp overflow"))?,
+                );
+                if time < position {
+                    previous = Some((sample, time));
+                    continue;
+                }
+                (sample, time)
+            };
             let media = unsafe { self.reader.GetCurrentMediaType(VIDEO) }.map_err(error)?;
             if unsafe { media.GetGUID(&MF_MT_SUBTYPE) }.map_err(error)? != MFVideoFormat_RGB32 {
                 return Err(error("Video changed to unsupported pixel format"));
@@ -232,7 +255,8 @@ impl MediaProvider for Video {
                 bitmap,
             };
             self.last = Some(CachedFrame {
-                requested: position,
+                requested: position.min(time),
+                last_sample,
                 frame: frame.clone(),
             });
             return Ok(Some(frame));

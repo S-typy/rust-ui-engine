@@ -1118,3 +1118,233 @@ fn report_section_button_and_resize_grip_share_canvas_geometry() {
         .unwrap();
     assert_eq!(v.session().save().unwrap(), original);
 }
+
+fn player() -> (Controls, MediaView) {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let root = ui.root();
+    let mut view = MediaView::mount(
+        &mut ui,
+        root,
+        LayoutStyle {
+            width: Length::Percent(1.),
+            height: Length::Percent(1.),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    view.session_mut()
+        .open(Arc::new(|_| {
+            Ok(Box::new(ImageSequenceProvider::new(
+                "Film",
+                (1..=6).map(bitmap).collect(),
+                Duration::from_secs(1),
+            )?))
+        }))
+        .unwrap();
+    settle_player(&mut ui, &mut view);
+    for _ in 0..3 {
+        ui.update(Size::new(900., 600.)).unwrap();
+        view.refresh(&mut ui, Instant::now()).unwrap();
+    }
+    (ui, view)
+}
+
+fn settle_player(ui: &mut Controls, view: &mut MediaView) {
+    wait_until(|| {
+        view.refresh(ui, Instant::now()).unwrap();
+        !view.session().needs_poll()
+    });
+    assert_eq!(view.session().state(), MediaState::Paused);
+    assert!(view.session().frame().is_some());
+}
+
+#[test]
+fn media_draft_accepts_clock_and_decimal_comma_and_survives_relayout_and_ime() {
+    use rust_desktop_ui_controls::SemanticAction;
+    let (mut ui, mut view) = player();
+    let id = view.seek_editor;
+    ui.perform_action(id, SemanticAction::Focus, None).unwrap();
+    ui.set_text(id, "00:00:03,75").unwrap();
+    for width in [640., 885., 1280.] {
+        ui.update(Size::new(width, 480.)).unwrap();
+        view.refresh(&mut ui, Instant::now()).unwrap();
+        ui.update(Size::new(width, 480.)).unwrap();
+        assert_eq!(ui.runtime.focused(), Some(id));
+        assert_eq!(ui.document(id).unwrap().text(), "00:00:03,75");
+        let status = ui.runtime.bounds(view.status).unwrap();
+        let editor = ui.runtime.bounds(id).unwrap();
+        assert!(status.height >= 18. && status.width > 130.);
+        assert!(status.intersection(editor).is_none());
+    }
+    assert!(view.input(&ui, &key_down(Key::Enter)).unwrap());
+    settle_player(&mut ui, &mut view);
+    assert_eq!(view.session().position(), Duration::from_millis(3750));
+    assert_eq!(ui.slider_value(view.timeline), Some(3.75));
+    for bad in ["-1", "NaN", "inf", "0:60", "0:00:01:00", "6"] {
+        ui.set_text(id, bad).unwrap();
+        assert!(view.input(&ui, &key_down(Key::Enter)).is_err());
+        assert_eq!(view.session().position(), Duration::from_millis(3750));
+        view.refresh(&mut ui, Instant::now()).unwrap();
+        assert_eq!(ui.document(id).unwrap().text(), bad);
+    }
+    view.input(&ui, &key_down(Key::Escape)).unwrap();
+    view.refresh(&mut ui, Instant::now()).unwrap();
+    assert_eq!(ui.document(id).unwrap().text(), "3,75");
+    ui.ime_preedit("に", Some((0, 3))).unwrap();
+    assert!(!view.input(&ui, &key_down(Key::Enter)).unwrap());
+    assert!(
+        view.activate(&ui, view.action_widget("seek").unwrap())
+            .is_err()
+    );
+    view.refresh(&mut ui, Instant::now()).unwrap();
+    assert!(ui.document(id).unwrap().composition().is_some());
+}
+
+#[test]
+fn media_short_clip_timeline_clamps_seeks_and_capture_uses_displayed_frame() {
+    use rust_desktop_ui_controls::SemanticAction;
+    let (mut ui, mut view) = player();
+    assert!(!ui.is_enabled(view.volume_slider));
+    let play = view.action_widget("play").unwrap();
+    ui.perform_action(view.canvas, SemanticAction::Focus, None)
+        .unwrap();
+    for (key, ms) in [
+        (Key::ArrowRight, 5000),
+        (Key::ArrowRight, 5999),
+        (Key::ArrowLeft, 999),
+        (Key::Home, 0),
+        (Key::End, 5999),
+    ] {
+        assert!(view.input(&ui, &key_down(key)).unwrap());
+        assert_eq!(view.session().position(), Duration::from_millis(ms));
+    }
+    settle_player(&mut ui, &mut view);
+    let snap = view.action_widget("capture").unwrap();
+    view.activate(&ui, snap).unwrap();
+    assert_eq!(view.take_capture().unwrap().pixels()[0], 6);
+    assert!(view.take_capture().is_none());
+    view.activate(&ui, view.action_widget("back").unwrap())
+        .unwrap();
+    settle_player(&mut ui, &mut view);
+    assert_eq!(view.session().frame().unwrap().bitmap.pixels()[0], 1);
+    ui.set_slider_value(view.timeline, 6.).unwrap();
+    settle_player(&mut ui, &mut view);
+    assert_eq!(view.session().position(), Duration::from_millis(5999));
+    assert!(view.input(&ui, &key_down(Key::Home)).unwrap());
+    assert!(view.input(&ui, &key_down(Key::Space)).unwrap());
+    assert!(view.session().needs_poll());
+    view.refresh(&mut ui, Instant::now()).unwrap();
+    assert_eq!(view.action_widget("play"), Some(play));
+    view.activate(&ui, play).unwrap();
+    settle_player(&mut ui, &mut view);
+    view.activate(&ui, view.action_widget("stop").unwrap())
+        .unwrap();
+    view.refresh(&mut ui, Instant::now()).unwrap();
+    assert!(!view.session().needs_poll());
+    assert!(!ui.is_enabled(snap));
+    assert!(!ui.is_enabled(view.timeline));
+    assert!(ui.is_enabled(play));
+}
+
+#[test]
+fn media_slider_pointer_ownership_survives_frame_updates() {
+    let (mut ui, mut view) = player();
+    let slider = view.timeline;
+    let b = ui.runtime.bounds(slider).unwrap();
+    let point = |fraction: f32| Point::new(b.x + b.width * fraction, b.y + b.height * 0.5);
+    ui.dispatch(InputEvent::PointerDown {
+        position: point(0.25),
+        button: PointerButton::Primary,
+        modifiers: Default::default(),
+    })
+    .unwrap();
+    for fraction in [0.35, 0.7, 1.] {
+        ui.dispatch(InputEvent::PointerMoved {
+            position: point(fraction),
+        })
+        .unwrap();
+        settle_player(&mut ui, &mut view);
+        assert_eq!(ui.runtime.captured(), Some(slider));
+        assert!((view.session().position().as_secs_f64() - 6. * fraction as f64).abs() < 0.2);
+    }
+    ui.dispatch(InputEvent::PointerUp {
+        position: point(1.),
+        button: PointerButton::Primary,
+        modifiers: Default::default(),
+    })
+    .unwrap();
+    settle_player(&mut ui, &mut view);
+    assert_eq!(ui.runtime.captured(), None);
+    assert_eq!(view.session().position(), Duration::from_millis(5999));
+}
+
+#[test]
+fn media_live_volume_waits_for_last_ack_mutes_and_forgets_the_old_source() {
+    struct Live;
+    impl MediaProvider for Live {
+        fn info(&self) -> MediaInfo {
+            MediaInfo {
+                title: "Broadcast".into(),
+                duration: None,
+                capabilities: MediaCapabilities {
+                    live: true,
+                    volume: true,
+                    ..Default::default()
+                },
+            }
+        }
+        fn frame_at(
+            &mut self,
+            position: Duration,
+            _: &AtomicBool,
+        ) -> Result<Option<MediaFrame>, MediaError> {
+            Ok(Some(MediaFrame {
+                position,
+                bitmap: bitmap(8),
+            }))
+        }
+        fn set_volume(&mut self, _: f32) -> Result<(), MediaError> {
+            Ok(())
+        }
+    }
+    let (mut ui, mut view) = player();
+    ui.set_text(view.seek_editor, "2,35").unwrap();
+    view.session_mut()
+        .open(Arc::new(|_| Ok(Box::new(Live))))
+        .unwrap();
+    settle_player(&mut ui, &mut view);
+    assert!(!ui.is_enabled(view.timeline));
+    assert!(!ui.is_enabled(view.seek_editor));
+    assert!(
+        ui.runtime
+            .tree()
+            .node(view.seek_editor)
+            .unwrap()
+            .props
+            .collapsed
+    );
+    assert_eq!(ui.document(view.seek_editor).unwrap().text(), "0");
+    assert!(ui.is_enabled(view.volume_slider));
+    let mute = view.action_widget("mute").unwrap();
+    ui.set_slider_value(view.volume_slider, 60.).unwrap();
+    view.refresh(&mut ui, Instant::now()).unwrap();
+    assert!(view.session().needs_poll());
+    assert_eq!(view.session().volume(), 1.);
+    view.activate(&ui, mute).unwrap();
+    settle_player(&mut ui, &mut view);
+    assert_eq!(view.session().volume(), 0.);
+    view.activate(&ui, mute).unwrap();
+    settle_player(&mut ui, &mut view);
+    assert_eq!(view.session().volume(), 0.6);
+    ui.set_text(view.volume_editor, "0,25").unwrap();
+    view.activate(&ui, view.action_widget("volume").unwrap())
+        .unwrap();
+    settle_player(&mut ui, &mut view);
+    assert_eq!(view.session().volume(), 0.25);
+    assert_eq!(ui.slider_value(view.volume_slider), Some(25.));
+    view.session_mut().close();
+    view.refresh(&mut ui, Instant::now()).unwrap();
+    assert!(!view.session().needs_poll());
+    assert!(!ui.is_enabled(mute));
+    assert!(!ui.is_enabled(view.volume_editor));
+}

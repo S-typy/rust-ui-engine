@@ -36,8 +36,8 @@ struct Mailbox {
     request: Option<Request>,
     reply: Option<Reply>,
     info: Option<Result<MediaInfo, MediaError>>,
-    volume: Option<f32>,
-    volume_reply: Option<f32>,
+    volume: Option<(u64, f32)>,
+    volume_reply: Option<(u64, f32)>,
 }
 struct Worker {
     cancel: Arc<AtomicBool>,
@@ -78,8 +78,8 @@ impl Worker {
                             if c.load(Ordering::Acquire) {
                                 break;
                             }
-                            if let Some(v) = mailbox.volume.take() {
-                                Request::Volume(0, v)
+                            if let Some((token, v)) = mailbox.volume.take() {
+                                Request::Volume(token, v)
                             } else {
                                 mailbox.request.take().unwrap()
                             }
@@ -102,8 +102,8 @@ impl Worker {
                                 s.0.lock().unwrap().info = Some(Err(e.clone()));
                                 break;
                             }
-                            Reply::Volume(_, v, Ok(())) => {
-                                s.0.lock().unwrap().volume_reply = Some(*v)
+                            Reply::Volume(token, v, Ok(())) => {
+                                s.0.lock().unwrap().volume_reply = Some((*token, *v))
                             }
                             _ => s.0.lock().unwrap().reply = Some(reply),
                         }
@@ -128,9 +128,9 @@ impl Worker {
         m.reply = None;
         self.shared.1.notify_one();
     }
-    fn volume(&self, v: f32) {
+    fn volume(&self, token: u64, v: f32) {
         let mut m = self.shared.0.lock().unwrap();
-        m.volume = Some(v);
+        m.volume = Some((token, v));
         self.shared.1.notify_one();
     }
 }
@@ -152,6 +152,8 @@ pub struct MediaSession {
     anchor: Instant,
     anchor_position: Duration,
     token: u64,
+    source: u64,
+    pending_volume: Option<(u64, f32)>,
     pending: Option<u64>,
     error: Option<MediaError>,
     volume: f32,
@@ -170,6 +172,8 @@ impl Default for MediaSession {
             anchor: Instant::now(),
             anchor_position: Duration::ZERO,
             token: 0,
+            source: 0,
+            pending_volume: None,
             pending: None,
             error: None,
             volume: 1.0,
@@ -179,6 +183,7 @@ impl Default for MediaSession {
 }
 impl MediaSession {
     fn retire(&mut self) {
+        self.pending_volume = None;
         self.retiring.retain(|w| !w.thread.is_finished());
         if let Some(worker) = self.worker.take() {
             worker.cancel.store(true, Ordering::Release);
@@ -204,6 +209,13 @@ impl MediaSession {
     pub fn volume(&self) -> f32 {
         self.volume
     }
+    /// A host can stop its playback timer while a paused source is idle.
+    pub fn needs_poll(&self) -> bool {
+        self.worker.is_some()
+            && (matches!(self.state, MediaState::Opening | MediaState::Playing)
+                || self.pending.is_some()
+                || self.pending_volume.is_some())
+    }
     fn advance(&mut self) -> Result<u64, MediaError> {
         self.token = self
             .token
@@ -217,8 +229,9 @@ impl MediaSession {
             return Err(MediaError("Previous provider is still closing".into()));
         }
         let worker = Worker::new(factory.clone())?;
-        self.advance()?;
+        self.source = self.advance()?;
         self.retire();
+        self.volume = 1.;
         self.worker = Some(worker);
         self.factory = Some(factory);
         self.pending = None;
@@ -275,6 +288,7 @@ impl MediaSession {
     pub fn close(&mut self) {
         self.stop();
         self.factory = None;
+        self.source = 0;
         self.info = None;
         self.error = None;
         self.state = MediaState::Empty;
@@ -304,7 +318,9 @@ impl MediaSession {
         {
             return Err(MediaError("Volume unavailable or invalid".into()));
         }
-        self.worker.as_ref().unwrap().volume(volume);
+        let token = self.advance()?;
+        self.pending_volume = Some((token, volume));
+        self.worker.as_ref().unwrap().volume(token, volume);
 
         Ok(())
     }
@@ -355,7 +371,10 @@ impl MediaSession {
             (m.info.take(), m.reply.take(), m.volume_reply.take())
         };
         let mut changed = false;
-        if let Some(v) = volume {
+        if let Some((token, v)) = volume
+            && self.pending_volume.is_some_and(|(t, _)| t == token)
+        {
+            self.pending_volume = None;
             self.volume = v;
             changed = true;
         }
