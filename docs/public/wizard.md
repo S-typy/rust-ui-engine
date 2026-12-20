@@ -15,7 +15,9 @@ leave the current page and pending request intact; stale completions return
 
 Requests carry owner identity, generation and application context version.
 `set_wizard_context_version` invalidates old work when external validation data
-changes. Edits, input in the active page, window blur, disabling the owner and
+changes. A new context version or an accepted retry request clears both the
+previous validation message and its error marker. Edits, input in the active
+page, window blur, disabling the owner and
 removal also cancel pending work. Cancel may replace another pending request;
 Next, Back and Finish do not overlap. Active IME composition blocks transitions,
 including an editor in an owned flyout. Escape first cancels composition.
@@ -33,6 +35,26 @@ indicators atomically and preserves item IDs by key. It cannot change an indicat
 owned by a Wizard. The current item is revealed in a horizontal viewport; items
 do not expose activation actions. Current step, ordinal, state and validation
 message are available through accessibility semantics.
+
+The indicator gives each step an equal share of the available width. When the
+steps would be narrower than 188 logical pixels each, the viewport shows as
+many whole steps as fit, with at least one visible. A new current step, a
+change in key order or a resize reveals the current step. Manual scrolling
+remains possible between these updates. At heights below 64 logical pixels
+only the markers are drawn. A long caption uses an ellipsis and keeps its
+full accessible name.
+
+A ring marks the current step. A check, dash and cross identify completed,
+skipped and rejected steps. In a wizard, a step outside the accepted history
+is skipped once it becomes unreachable from the active page. A shared
+destination stays upcoming while it is still reachable. Back recomputes
+these states. The ordinal follows declaration order, including skipped
+steps. A cancelled wizard keeps the last page selected.
+
+The primary action switches from Next to Finish on a final page. The status
+area shows up to three lines of feedback with the complete message available
+to accessibility clients and through `wizard_status`. Read-only mode blocks
+navigation. Each page still owns the editability of its fields.
 
 Keyboard: Alt+Right requests Next, Alt+Left requests Back, Ctrl+Enter requests
 Finish, and Escape requests Cancel when available. Ordinary Tab navigation
@@ -55,6 +77,9 @@ validation or I/O are outside this contract.
 
 The `xaml-form --wizard` example contains local and remote branches, delayed
 validation, explicit reset, read-only mode and a cancelled late response.
+The remote branch expects `server:` followed by a nonblank name. Review
+shows only the chosen folder or endpoint. The collapsible log lists the
+transition, rejection and completion counts.
 No network connection or filesystem change is made by the example. Its request
 deadline participates in the application's wake and redraw schedule, so a guard
 completion does not require another mouse or keyboard event.

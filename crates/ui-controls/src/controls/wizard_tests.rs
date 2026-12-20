@@ -514,3 +514,116 @@ fn wizard_reparented_required_page_rejects_before_transition_and_moved_editor_do
     ui.complete_wizard(&request, WizardDecision::Step("local".into()))
         .unwrap();
 }
+
+#[test]
+fn wizard_branch_marks_only_unreachable_steps_skipped_and_restores_choices_on_back() {
+    use StepState::*;
+    let (mut ui, p, _) = fixture();
+    let progress = p.progress.container;
+    let states = |ui: &Controls| {
+        ui.step_progress_value(progress)
+            .unwrap()
+            .steps
+            .iter()
+            .map(|s| s.state)
+            .collect::<Vec<_>>()
+    };
+    let remote = ui.step_progress_item(progress, "remote").unwrap();
+    assert_eq!(states(&ui), [Current, Upcoming, Upcoming, Upcoming]);
+    advance(&mut ui, p, "remote");
+    assert_eq!(states(&ui), [Completed, Current, Skipped, Upcoming]);
+    let back = request(&mut ui, p, WizardIntent::Back);
+    ui.complete_wizard(&back, WizardDecision::Step("start".into()))
+        .unwrap();
+    assert_eq!(states(&ui), [Current, Upcoming, Upcoming, Upcoming]);
+    advance(&mut ui, p, "local");
+    assert_eq!(states(&ui), [Completed, Skipped, Current, Upcoming]);
+    advance(&mut ui, p, "finish");
+    assert_eq!(states(&ui), [Completed, Skipped, Completed, Current]);
+    let finish = request(&mut ui, p, WizardIntent::Finish);
+    ui.complete_wizard(&finish, WizardDecision::Finish).unwrap();
+    assert_eq!(states(&ui), [Completed, Skipped, Completed, Completed]);
+    ui.reset_wizard(p.container).unwrap();
+    assert_eq!(states(&ui), [Current, Upcoming, Upcoming, Upcoming]);
+    assert_eq!(ui.step_progress_item(progress, "remote"), Some(remote));
+    assert_eq!(ui.button_chrome(p.next), Some(ButtonChrome::Primary));
+    assert_eq!(ui.button_chrome(p.finish), Some(ButtonChrome::Primary));
+}
+
+#[test]
+fn wizard_error_mark_and_message_expire_together_on_retry_or_new_context() {
+    let (mut ui, p, editor) = fixture();
+    let current =
+        |ui: &Controls| ui.step_progress_value(p.progress.container).unwrap().steps[0].state;
+    ui.set_text(editor, "draft").unwrap();
+    let first = request(&mut ui, p, WizardIntent::Next);
+    let error = "Исправьте значение в поле названия проекта. ".repeat(9);
+    ui.complete_wizard(&first, WizardDecision::Reject(error.clone()))
+        .unwrap();
+    frame(&mut ui);
+    assert_eq!(current(&ui), StepState::Error);
+    assert_eq!(ui.label_text(p.status), Some(error.as_str()));
+    assert!(
+        ui.semantics()
+            .iter()
+            .any(|n| n.id == p.container && n.label.contains(&error))
+    );
+    let banner = ui.runtime.bounds(p.status).unwrap();
+    let next = ui.runtime.bounds(p.next).unwrap();
+    assert!(
+        banner.height > 24. && banner.y + banner.height <= next.y,
+        "{banner:?} {next:?}"
+    );
+    let retry = request(&mut ui, p, WizardIntent::Next);
+    assert_eq!(current(&ui), StepState::Current);
+    assert!(!ui.label_text(p.status).unwrap().contains(&error));
+    ui.complete_wizard(&retry, WizardDecision::Reject(error))
+        .unwrap();
+    ui.set_wizard_context_version(p.container, 1).unwrap();
+    assert_eq!(current(&ui), StepState::Current);
+    assert_eq!(ui.wizard_status(p.container), Some(&WizardStatus::Ready));
+    assert_eq!(ui.runtime.focused(), Some(editor));
+    assert_eq!(ui.document(editor).unwrap().text(), "draft");
+}
+
+#[test]
+fn step_progress_distributes_width_and_retains_keys_when_the_count_changes() {
+    let mut ui = Controls::new(Theme::HighContrastDark).unwrap();
+    let mut value = StepProgressValue {
+        current: "b".into(),
+        steps: ["a", "b", "c"]
+            .map(|id| StepProgressItem {
+                id: id.into(),
+                title: format!("Шаг {id}"),
+                state: if id == "b" {
+                    StepState::Current
+                } else {
+                    StepState::Upcoming
+                },
+            })
+            .to_vec(),
+    };
+    let p = ui
+        .step_progress(
+            ui.root(),
+            "Этапы",
+            value.clone(),
+            LayoutStyle {
+                width: Length::Px(775.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    frame(&mut ui);
+    let current = ui.step_progress_item(p.container, "b").unwrap();
+    let first = ui.runtime.bounds(current).unwrap();
+    assert!((first.width - 775. / 3.).abs() < 1.1, "{first:?}");
+    value.steps.remove(0);
+    ui.set_step_progress_value(p.container, value).unwrap();
+    frame(&mut ui);
+    assert_eq!(ui.step_progress_item(p.container, "b"), Some(current));
+    let second = ui.runtime.bounds(current).unwrap();
+    assert!((second.width - 775. / 2.).abs() < 1.1, "{second:?}");
+    assert!(second.x < first.x);
+    assert_eq!(ui.scroll_offset(p.viewer.viewport).unwrap().x, 0.);
+}

@@ -4,45 +4,47 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <StackPanel Spacing="6">
       <TextBlock Text="Мастер настройки проекта" FontSize="28" FontWeight="SemiBold"/>
-      <TextBlock Text="Проверка данных перед переходом, два маршрута и сохранение черновиков при возврате." TextTone="Secondary"/>
+      <TextBlock Text="Выберите, где хранить проект. При возврате на предыдущий шаг введённые данные сохранятся." TextTone="Secondary"/>
     </StackPanel>
-    <WrapPanel Grid.Row="1" Spacing="12">
+    <WrapPanel Grid.Row="1" Spacing="8">
       <Button x:Name="WizardReset" Content="Начать заново" Command="WizardReset"/>
-      <Button x:Name="WizardLate" Content="Поздний ответ" Command="WizardLate"/>
-      <CheckBox x:Name="WizardReadOnly" Content="Только чтение" IsChecked="{Binding ReadOnly}"/>
-      <Button Content="Светлая" Command="Light"/><Button Content="Тёмная" Command="Dark"/>
+      <Button x:Name="WizardLate" Content="Поздний ответ" Command="WizardLate" Icon="Clock" ToolTip="Проверить, что отменённый запрос не изменит текущий шаг"/>
+      <CheckBox x:Name="WizardReadOnly" Content="Запретить переходы" IsChecked="{Binding ReadOnly}"/>
+      <Button Content="Светлая" Command="Light" Icon="Sun"/><Button Content="Тёмная" Command="Dark" Icon="Moon"/>
     </WrapPanel>
     <Wizard Grid.Row="2" x:Name="ProjectWizard" AutomationName="Настройка проекта" IsReadOnly="{Binding ReadOnly}" StartStep="project">
       <WizardStep Id="project" Header="Название и маршрут" Next="remote,local">
-        <StackPanel Spacing="16" Padding="16">
+        <StackPanel Spacing="12" Padding="16">
           <TextBlock Text="Название проекта" FontSize="22" FontWeight="SemiBold"/>
-          <TextBox x:Name="WizardProjectName" AutomationName="Название проекта" PlaceholderText="Введите название" Text=""/>
+          <TextBox x:Name="WizardProjectName" AutomationName="Название проекта" PlaceholderText="Например, Библиотека" Text=""/>
           <CheckBox x:Name="WizardRemote" Content="Настроить удалённое подключение"/>
-          <TextBlock Text="Пустое название не позволяет перейти дальше. Кнопки мастера не подтверждают обычный редактор. Черновик остаётся при возврате назад." TextTone="Secondary"/>
+          <TextBlock Text="По умолчанию проект хранится в локальной папке. Для работы на сервере включите удалённое подключение." TextTone="Secondary"/>
         </StackPanel>
       </WizardStep>
       <WizardStep Id="remote" Header="Удалённое подключение" Next="review">
-        <StackPanel Spacing="16" Padding="16">
+        <StackPanel Spacing="12" Padding="16">
           <TextBlock Text="Подключение к серверу" FontSize="22" FontWeight="SemiBold"/>
           <TextBox x:Name="WizardEndpoint" AutomationName="Адрес сервера" Text="server:demo"/>
-          <TextBlock Text="Пример принимает адрес с префиксом server:. Сетевые запросы не выполняются." TextTone="Secondary"/>
+          <TextBlock Text="Введите адрес в формате server:имя. Пример проверяет только формат адреса." TextTone="Secondary"/>
         </StackPanel>
       </WizardStep>
       <WizardStep Id="local" Header="Локальные параметры" Next="review">
-        <StackPanel Spacing="16" Padding="16">
-          <TextBlock Text="Локальные параметры" FontSize="22" FontWeight="SemiBold"/>
+        <StackPanel Spacing="12" Padding="16">
+          <TextBlock Text="Папка проекта" FontSize="22" FontWeight="SemiBold"/>
           <TextBox x:Name="WizardFolder" AutomationName="Имя локальной папки" Text="Projects"/>
-          <TextBlock Text="Назад возвращает к названию, сохраняя ввод в обеих ветвях." TextTone="Secondary"/>
+          <TextBlock Text="Укажите имя папки для файлов проекта. В этом примере папка не создаётся." TextTone="Secondary"/>
         </StackPanel>
       </WizardStep>
       <WizardStep Id="review" Header="Проверка и завершение" IsFinal="True">
-        <StackPanel Spacing="16" Padding="16">
-          <TextBlock Text="Проверьте настройки" FontSize="22" FontWeight="SemiBold"/>
+        <StackPanel Spacing="12" Padding="16">
+          <TextBlock Text="Параметры проекта" FontSize="22" FontWeight="SemiBold"/>
           <TextBlock x:Name="WizardReview" Text=""/>
-          <TextBlock Text="Завершить и Отмена дают разные результаты. После результата можно явно начать заново; введённые данные сохранятся." TextTone="Secondary"/>
+          <TextBlock Text="При повторной настройке можно использовать те же данные." TextTone="Secondary"/>
         </StackPanel>
       </WizardStep>
     </Wizard>
-    <TextBlock Grid.Row="3" x:Name="WizardSummary" Text="" TextTone="Secondary"/>
+    <Expander Grid.Row="3" Header="Журнал проверки" HeaderStyle="Light" IsExpanded="False">
+      <TextBlock x:Name="WizardSummary" Text="" TextTone="Secondary"/>
+    </Expander>
   </Grid>
 </Window>

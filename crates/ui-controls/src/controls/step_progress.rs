@@ -11,8 +11,6 @@ pub struct StepProgress {
 struct Item {
     id: String,
     host: WidgetId,
-    title: WidgetId,
-    status: WidgetId,
 }
 struct Entry {
     parts: StepProgress,
@@ -66,9 +64,11 @@ impl Controls {
             )?;
             self.edit_props(viewer.content, |p| {
                 p.style.kind = LayoutKind::Flex(Axis::Horizontal);
-                p.style.gap = 8.0;
-                p.style.padding = Edges::all(4.0);
+                p.style.gap = 0.0;
+                p.style.padding = Edges::all(0.0);
             })?;
+            self.set_surface(viewer.viewport, SurfaceKind::Transparent)?;
+            self.set_surface(viewer.content, SurfaceKind::Transparent)?;
             let parts = StepProgress { container, viewer };
             self.step_progresses.entries.insert(
                 container,
@@ -134,7 +134,7 @@ impl Controls {
         self.measure_text(label, 4096.0, false)?;
         self.measure_text(&summary(label, value), 4096.0, false)?;
         for (index, step) in value.steps.iter().enumerate() {
-            self.measure_text(&title(index, step), 4096.0, false)?;
+            self.measure_text(&step.title, 4096.0, false)?;
             self.measure_text(&accessible(index, value.steps.len(), step), 4096.0, false)?;
         }
         Ok(())
@@ -152,22 +152,20 @@ impl Controls {
         ]
         .iter()
         .any(|id| !self.runtime.tree().contains(*id))
-            || entry.items.iter().any(|i| {
-                [i.host, i.title, i.status]
-                    .iter()
-                    .any(|id| !self.runtime.tree().contains(*id))
-            })
+            || entry
+                .items
+                .iter()
+                .any(|i| !self.runtime.tree().contains(i.host))
         {
             return Err(invalid("StepProgress required content was removed"));
         }
         let p = entry.parts;
         if self.runtime.tree().parent(p.viewer.viewport) != Some(p.container)
             || self.runtime.tree().parent(p.viewer.content) != Some(p.viewer.viewport)
-            || entry.items.iter().any(|item| {
-                self.runtime.tree().parent(item.host) != Some(p.viewer.content)
-                    || self.runtime.tree().parent(item.title) != Some(item.host)
-                    || self.runtime.tree().parent(item.status) != Some(item.host)
-            })
+            || entry
+                .items
+                .iter()
+                .any(|item| self.runtime.tree().parent(item.host) != Some(p.viewer.content))
         {
             return Err(invalid(
                 "StepProgress required parts must remain in their owned hosts",
@@ -192,54 +190,24 @@ impl Controls {
             if let Some(item) = old.iter().find(|i| i.id == step.id) {
                 items.push(item.clone());
             } else {
-                let host = self.panel(
-                    parent,
-                    LayoutStyle {
-                        kind: LayoutKind::Flex(Axis::Vertical),
-                        width: Length::Px(180.0),
-                        height: Length::Percent(1.0),
-                        flex_shrink: 0.0,
-                        padding: Edges::all(8.0),
-                        gap: 3.0,
-                        ..Default::default()
-                    },
-                );
-                let result = host.and_then(|host| {
-                    created.push(host);
-                    self.set_role(host, Role::Group);
-                    self.set_surface(host, SurfaceKind::Card)?;
-                    let title = self.label(
-                        host,
-                        "",
+                let result = self
+                    .transparent_panel(
+                        parent,
                         LayoutStyle {
-                            height: Length::Px(24.0),
+                            width: Length::Percent(1.0 / value.steps.len() as f32),
+                            height: Length::Percent(1.0),
                             flex_shrink: 0.0,
                             ..Default::default()
                         },
-                    )?;
-                    self.set_text_display(
-                        title,
-                        TextDisplaySettings {
-                            trimming: TextTrimming::CharacterEllipsis,
-                            max_lines: Some(1),
-                        },
-                    )?;
-                    let status = self.label(
-                        host,
-                        "",
-                        LayoutStyle {
-                            height: Length::Px(20.0),
-                            flex_shrink: 0.0,
-                            ..Default::default()
-                        },
-                    )?;
-                    Ok(Item {
-                        id: step.id.clone(),
-                        host,
-                        title,
-                        status,
-                    })
-                });
+                    )
+                    .map(|host| {
+                        created.push(host);
+                        self.set_role(host, Role::Group);
+                        Item {
+                            id: step.id.clone(),
+                            host,
+                        }
+                    });
                 match result {
                     Ok(item) => {
                         items.push(item);
@@ -254,28 +222,11 @@ impl Controls {
             }
         }
         for (index, (step, item)) in value.steps.iter().zip(&items).enumerate() {
-            self.set_label(item.title, title(index, step))?;
-            self.set_label(item.status, state_label(step.state))?;
-            self.set_text_style(
-                item.title,
-                TextStyle {
-                    font_weight: Some(if step.id == value.current { 600 } else { 400 }),
-                    wrap: false,
-                    ..Default::default()
-                },
-            )?;
-            self.set_text_style(
-                item.status,
-                TextStyle {
-                    tone: if step.id == value.current {
-                        TextTone::Primary
-                    } else {
-                        TextTone::Secondary
-                    },
-                    wrap: false,
-                    ..Default::default()
-                },
-            )?;
+            self.edit_props(item.host, |p| {
+                p.style.width = Length::Percent(1.0 / value.steps.len() as f32);
+            })?;
+            self.controls.get_mut(&item.host).unwrap().feedback =
+                Some(appearance::FeedbackPart::Step(id, index));
             self.set_automation_name(item.host, accessible(index, value.steps.len(), step))?;
         }
         if self
@@ -322,9 +273,7 @@ impl Controls {
     pub(super) fn preflight_step_progress_removal(&self, id: WidgetId) -> Result<(), ControlError> {
         if self.step_progresses.entries.values().any(|e| {
             [e.parts.viewer.viewport, e.parts.viewer.content].contains(&id)
-                || e.items
-                    .iter()
-                    .any(|i| [i.host, i.title, i.status].contains(&id))
+                || e.items.iter().any(|i| i.host == id)
                 || (e.wizard.is_some() && e.parts.container == id)
         }) {
             return Err(invalid(
@@ -337,6 +286,128 @@ impl Controls {
         self.step_progresses
             .entries
             .retain(|id, _| self.runtime.tree().contains(*id));
+    }
+    pub(super) fn paint_step_progress(
+        &mut self,
+        owner: WidgetId,
+        index: usize,
+        bounds: Rect,
+        clip: Rect,
+    ) -> Result<(), ControlError> {
+        let Some(clip) = bounds.intersection(clip) else {
+            return Ok(());
+        };
+        let value = &self.step_progresses.entries[&owner].value;
+        let step = &value.steps[index];
+        let current = step.id == value.current;
+        let tokens = self.theme.tokens();
+        let accent = tokens.focus;
+        let outline = if self.theme.is_high_contrast() {
+            tokens.text
+        } else {
+            self.theme.chrome().control_bottom_border
+        };
+        let muted = if self.theme.is_high_contrast() {
+            tokens.text
+        } else {
+            tokens.muted
+        };
+        let cx = bounds.x + bounds.width * 0.5;
+        let compact = bounds.height < 64.;
+        let cy = bounds.y
+            + if compact {
+                bounds.height * 0.5
+            } else {
+                (bounds.height - 22.) * 0.5 - 2.
+            };
+        let radius = 14.0_f32.min(bounds.width * 0.5).min(bounds.height * 0.5);
+        let disk = Rect::new(cx - radius, cy - radius, radius * 2., radius * 2.);
+        let segment = (bounds.width * 0.5 - radius - 8.).max(0.);
+        // Only join consecutive, visited steps with accent. A skipped branch
+        // is not a completed transition, even if it precedes the current step.
+        let joined = |a: usize, b: usize| {
+            let a = &value.steps[a];
+            let b = &value.steps[b];
+            if a.state == StepState::Completed
+                && (b.state == StepState::Completed || b.id == value.current)
+            {
+                accent
+            } else {
+                outline
+            }
+        };
+        if index > 0 {
+            fill_clipped(
+                &mut self.scene,
+                Rect::new(bounds.x, cy - 1., segment, 2.),
+                clip,
+                joined(index - 1, index),
+            );
+        }
+        if index + 1 < value.steps.len() {
+            fill_clipped(
+                &mut self.scene,
+                Rect::new(cx + radius + 8., cy - 1., segment, 2.),
+                clip,
+                joined(index, index + 1),
+            );
+        }
+        let danger = if self.theme.is_high_contrast() {
+            tokens.text
+        } else {
+            self.theme.indicator_colors().danger
+        };
+        let fill = match step.state {
+            StepState::Error => Some(danger),
+            StepState::Current | StepState::Completed => Some(accent),
+            _ => None,
+        };
+        if current {
+            self.scene.ellipse(
+                Rect::new(disk.x - 4., disk.y - 4., disk.width + 8., disk.height + 8.),
+                clip,
+                Some(1.5),
+                fill.unwrap_or(accent),
+            );
+        }
+        let ink = if let Some(fill) = fill {
+            self.scene.ellipse(disk, clip, None, fill);
+            Theme::on_fill(fill)
+        } else {
+            self.scene.ellipse(disk, clip, Some(1.5), outline);
+            muted
+        };
+        let mark = match step.state {
+            StepState::Completed => Some(appearance::StatusMark::Good),
+            StepState::Error => Some(appearance::StatusMark::Danger),
+            StepState::Skipped => Some(appearance::StatusMark::Neutral),
+            _ => None,
+        };
+        if let Some(mark) = mark {
+            appearance::state_symbol(
+                &mut self.scene,
+                mark,
+                Rect::new(cx - 10., cy - 10., 20., 20.),
+                clip,
+                ink,
+            );
+        } else {
+            let mut run = TextRun::new((index + 1).to_string(), disk, ink, 13.);
+            run.weight = 600;
+            centered_text(&mut self.engine, &mut self.scene, run, clip)?;
+        }
+        if !compact {
+            let area = Rect::new(bounds.x + 5., cy + 18., (bounds.width - 10.).max(0.), 22.);
+            let color = if current || step.state == StepState::Completed {
+                tokens.text
+            } else {
+                muted
+            };
+            let mut run = TextRun::new(&step.title, area, color, 14.);
+            run.weight = if current { 600 } else { 400 };
+            centered_text(&mut self.engine, &mut self.scene, run, clip)?;
+        }
+        Ok(())
     }
     pub(super) fn sync_step_progress_layout(&mut self) -> Result<(), ControlError> {
         let owners: Vec<_> = self.step_progresses.entries.keys().copied().collect();
@@ -355,15 +426,18 @@ impl Controls {
                 .iter()
                 .position(|s| s.id == e.value.current)
                 .unwrap();
-            self.set_scroll_extent_size(
-                viewer.viewport,
-                Size::new((count * 188) as f32, viewport.height),
-            )?;
+            // Use whole slots so an automatic reveal never cuts a neighbouring marker in half.
+            let slots = ((viewport.width / 188.).floor() as usize).clamp(1, count);
+            let pitch = viewport.width / slots as f32;
+            let width = if slots == count {
+                viewport.width
+            } else {
+                pitch * count as f32
+            };
+            self.set_scroll_extent_size(viewer.viewport, Size::new(width, viewport.height))?;
             if reveal && viewport.width > 0.0 {
-                self.scroll_rect_into_view(
-                    viewer.viewport,
-                    Rect::new(4.0 + current as f32 * 188.0, 0.0, 180.0, viewport.height),
-                )?;
+                let first = current.saturating_sub(slots / 2).min(count - slots);
+                self.scroll_to_point(viewer.viewport, Point::new(first as f32 * pitch, 0.))?;
                 self.step_progresses.entries.get_mut(&owner).unwrap().reveal = false;
             }
             self.step_progresses
@@ -375,8 +449,24 @@ impl Controls {
         Ok(())
     }
 }
-fn title(index: usize, step: &StepProgressItem) -> String {
-    format!("{}. {}", index + 1, step.title)
+fn centered_text(
+    engine: &mut TextEngine,
+    scene: &mut Scene,
+    mut run: TextRun,
+    clip: Rect,
+) -> Result<(), ControlError> {
+    let Some(clip) = run.bounds.intersection(clip) else {
+        return Ok(());
+    };
+    run.wrap = false;
+    run.align = TextAlign::Center;
+    run.clip = clip;
+    let mut fitted = engine
+        .fit_text(&run, &[], TextTrimming::CharacterEllipsis, Some(1))
+        .map_err(|e| ControlError::Text(e.to_string()))?;
+    fitted.run.bounds.y += (run.bounds.height - fitted.measured.height).max(0.) * 0.5;
+    scene.text(fitted.run);
+    Ok(())
 }
 fn accessible(index: usize, count: usize, step: &StepProgressItem) -> String {
     format!(

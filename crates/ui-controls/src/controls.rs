@@ -3613,6 +3613,17 @@ impl Controls {
                 continue;
             };
             let paint = node.props.paint;
+            match self.controls.get(&id).and_then(|c| c.feedback) {
+                Some(appearance::FeedbackPart::Step(owner, index)) => {
+                    self.paint_step_progress(owner, index, bounds, clip)?;
+                    continue;
+                }
+                Some(appearance::FeedbackPart::WizardMessage(owner)) => {
+                    self.paint_wizard_message(owner, bounds, clip);
+                    continue;
+                }
+                _ => {}
+            }
             if self.paint_password(id, bounds, clip)? {
                 continue;
             }

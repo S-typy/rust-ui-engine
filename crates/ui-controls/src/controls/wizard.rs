@@ -32,6 +32,7 @@ struct Entry {
     parts: Wizard,
     label: String,
     tabs: TabbedGroup,
+    banner: WidgetId,
     session: WizardSession,
     settings: WizardSettings,
     context_version: u64,
@@ -67,7 +68,11 @@ impl Controls {
         );
         self.prepare_step_progress(&label, &progress)?;
         self.measure_text(
-            &status(&session.model, &session.history, &session.status),
+            &status(
+                &session.model,
+                &session.history,
+                feedback(&session.status, settings.read_only),
+            ),
             4096.0,
             false,
         )?;
@@ -114,7 +119,38 @@ impl Controls {
                     p.tab_stop = false;
                 })?;
             }
-            let message = self.label(container, "", row(3, Length::Auto))?;
+            let banner = self.transparent_panel(
+                container,
+                LayoutStyle {
+                    kind: LayoutKind::Stack(Axis::Vertical),
+                    padding: Edges {
+                        left: 42.,
+                        right: 12.,
+                        top: 10.,
+                        bottom: 10.,
+                    },
+                    ..row(3, Length::Auto)
+                },
+            )?;
+            self.controls.get_mut(&banner).unwrap().feedback =
+                Some(appearance::FeedbackPart::WizardMessage(container));
+            let message = self.label(
+                banner,
+                "",
+                LayoutStyle {
+                    width: Length::Percent(1.),
+                    ..Default::default()
+                },
+            )?;
+            self.set_label_inset(message, 0.)?;
+            self.set_text_auto_height(message, true)?;
+            self.set_text_display(
+                message,
+                TextDisplaySettings {
+                    trimming: TextTrimming::CharacterEllipsis,
+                    max_lines: Some(3),
+                },
+            )?;
             self.set_role(message, Role::StatusBar);
             self.edit_props(message, |p| {
                 p.focusable = true;
@@ -124,6 +160,7 @@ impl Controls {
                 container,
                 LayoutStyle {
                     kind: LayoutKind::Wrap(Axis::Horizontal),
+                    justify: rust_desktop_ui_core::Justify::End,
                     gap: 8.0,
                     ..row(4, Length::Auto)
                 },
@@ -132,6 +169,8 @@ impl Controls {
             let next = self.button(actions, "Далее", None, button())?;
             let finish = self.button(actions, "Завершить", None, button())?;
             let cancel = self.button(actions, "Отмена", None, button())?;
+            self.set_button_chrome(next, ButtonChrome::Primary)?;
+            self.set_button_chrome(finish, ButtonChrome::Primary)?;
             let parts = Wizard {
                 container,
                 progress,
@@ -158,6 +197,7 @@ impl Controls {
                 container,
                 Entry {
                     parts,
+                    banner,
                     label,
                     tabs,
                     session,
@@ -234,6 +274,10 @@ impl Controls {
         if entry.context_version != version {
             entry.context_version = version;
             entry.session.cancel_pending();
+            if matches!(entry.session.status, WizardStatus::Error(_)) {
+                entry.session.status = WizardStatus::Ready;
+                self.clear_wizard_error_mark(id)?;
+            }
         }
         self.refresh_wizard(id)
     }
@@ -250,7 +294,11 @@ impl Controls {
         }
         self.check_wizard_composition(id)?;
         let e = self.wizards.entries.get_mut(&id).unwrap();
+        let retry = matches!(e.session.status, WizardStatus::Error(_));
         e.session.request(id, intent, e.context_version)?;
+        if retry {
+            self.clear_wizard_error_mark(id)?;
+        }
         self.refresh_wizard(id)
     }
     pub fn drain_wizard_requests(&mut self) -> Vec<WizardRequest> {
@@ -319,7 +367,11 @@ impl Controls {
         };
         let presentation = progress(&entry.session.model, &history, &next_status, result);
         let label = entry.label.clone();
-        let message = status(&entry.session.model, &history, &next_status);
+        let message = status(
+            &entry.session.model,
+            &history,
+            feedback(&next_status, entry.settings.read_only),
+        );
         self.prepare_step_progress(&label, &presentation)?;
         self.measure_text(&message, 4096.0, false)?;
         if let WizardDecision::Step(target) = &decision {
@@ -522,12 +574,67 @@ impl Controls {
         self.runtime.apply(Mutation::Focus(Some(focus)))?;
         Ok(())
     }
+    fn clear_wizard_error_mark(&mut self, id: WidgetId) -> Result<(), ControlError> {
+        let entry = &self.wizards.entries[&id];
+        let progress_id = entry.parts.progress.container;
+        let mut value = self.step_progress_value(progress_id).unwrap().clone();
+        if let Some(step) = value
+            .steps
+            .iter_mut()
+            .find(|step| step.state == StepState::Error)
+        {
+            step.state = StepState::Current;
+            self.apply_step_progress_value(progress_id, value)?;
+        }
+        Ok(())
+    }
+    pub(super) fn paint_wizard_message(&mut self, id: WidgetId, b: Rect, clip: Rect) {
+        let e = &self.wizards.entries[&id];
+        let t = self.theme.tokens();
+        let colors = self.theme.indicator_colors();
+        let (symbol, color) = match e.session.status {
+            WizardStatus::Ready if e.settings.read_only => (IconSymbol::Lock, t.muted),
+            WizardStatus::Ready => return,
+            WizardStatus::Pending(_) => (IconSymbol::Clock, t.focus),
+            WizardStatus::Finished => (IconSymbol::Check, colors.success),
+            WizardStatus::Cancelled => (IconSymbol::Remove, t.muted),
+            WizardStatus::Error(_) => (IconSymbol::Close, colors.danger),
+        };
+        let color = if self.theme.is_high_contrast() {
+            t.text
+        } else {
+            color
+        };
+        if self.theme.is_high_contrast() {
+            self.scene.rounded_stroke(b, clip, 6., 1., color);
+        } else {
+            self.scene.rounded_fill(
+                b,
+                clip,
+                6.,
+                Color {
+                    a: if self.theme.is_dark() { 0.085 } else { 0.11 },
+                    ..color
+                },
+            );
+        }
+        let disk = Rect::new(b.x + 12., b.y + (b.height - 20.) * 0.5, 20., 20.);
+        let ink = if symbol == IconSymbol::Clock || symbol == IconSymbol::Lock {
+            color
+        } else {
+            self.scene.ellipse(disk, clip, None, color);
+            Theme::on_fill(color)
+        };
+        crate::primitives::paint_icon(&mut self.scene, symbol, disk, clip, ink);
+    }
     fn refresh_wizard(&mut self, id: WidgetId) -> Result<(), ControlError> {
         let e = &self.wizards.entries[&id];
         let p = e.parts;
         let settings = e.settings;
         let final_step = e.session.model.step(e.session.current()).unwrap().is_final;
-        let message = status(&e.session.model, &e.session.history, &e.session.status);
+        let banner = e.banner;
+        let note = feedback(&e.session.status, settings.read_only);
+        let ready = note.is_none();
         let enabled = [
             WizardIntent::Back,
             WizardIntent::Next,
@@ -539,10 +646,27 @@ impl Controls {
                 && e.session.can_request(intent)
                 && (intent != WizardIntent::Cancel || settings.allow_cancel)
         });
-        self.set_label(p.status, &message)?;
+        let full = status(&e.session.model, &e.session.history, note);
+        let message = note.unwrap_or(&full).to_owned();
+        self.edit_props(banner, |p| {
+            p.style.padding.left = if ready { 8. } else { 42. }
+        })?;
+        self.set_text_style(
+            p.status,
+            TextStyle {
+                tone: if ready {
+                    TextTone::Secondary
+                } else {
+                    TextTone::Primary
+                },
+                wrap: true,
+                ..Default::default()
+            },
+        )?;
+        self.set_label(p.status, message)?;
         self.set_automation_name(
             p.container,
-            format!("{}. {message}", self.wizards.entries[&id].label),
+            format!("{}. {full}", self.wizards.entries[&id].label),
         )?;
         for (button, enabled) in [p.back, p.next, p.finish, p.cancel]
             .into_iter()
@@ -610,6 +734,7 @@ impl Controls {
         if self.wizards.entries.values().any(|e| {
             [
                 e.parts.status,
+                e.banner,
                 e.parts.back,
                 e.parts.next,
                 e.parts.finish,
@@ -813,6 +938,15 @@ fn progress(
     result: Option<WizardResult>,
 ) -> StepProgressValue {
     let current = history.last().unwrap();
+    // A branch is skipped as soon as the accepted route cannot reach it.
+    // Back recomputes reachability from the previous page, including joins.
+    let mut reachable = HashSet::new();
+    let mut pending = vec![current.as_str()];
+    while let Some(id) = pending.pop() {
+        if reachable.insert(id) {
+            pending.extend(model.step(id).unwrap().next.iter().map(String::as_str));
+        }
+    }
     StepProgressValue {
         current: current.clone(),
         steps: model
@@ -831,7 +965,7 @@ fn progress(
                     }
                 } else if history.contains(&s.id) {
                     StepState::Completed
-                } else if result.is_some() {
+                } else if result.is_some() || !reachable.contains(s.id.as_str()) {
                     StepState::Skipped
                 } else {
                     StepState::Upcoming
@@ -840,18 +974,23 @@ fn progress(
             .collect(),
     }
 }
-fn status(model: &WizardModel, history: &[String], state: &WizardStatus) -> String {
+fn feedback(state: &WizardStatus, read_only: bool) -> Option<&str> {
+    Some(match state {
+        WizardStatus::Ready if read_only => "Переходы между шагами заблокированы",
+        WizardStatus::Ready => return None,
+        WizardStatus::Pending(WizardIntent::Cancel) => "Отменяем действие…",
+        WizardStatus::Pending(_) => "Проверяем данные…",
+        WizardStatus::Error(message) => message,
+        WizardStatus::Finished => "Мастер завершил работу",
+        WizardStatus::Cancelled => "Действие отменено",
+    })
+}
+fn status(model: &WizardModel, history: &[String], note: Option<&str>) -> String {
     let current = history.last().unwrap();
     let index = model.steps().iter().position(|s| &s.id == current).unwrap();
-    let suffix = match state {
-        WizardStatus::Ready => "Готов к переходу",
-        WizardStatus::Pending(_) => "Ожидание проверки",
-        WizardStatus::Error(message) => message,
-        WizardStatus::Finished => "Процесс завершён",
-        WizardStatus::Cancelled => "Процесс отменён",
-    };
+    let suffix = note.map(|s| format!(". {s}")).unwrap_or_default();
     format!(
-        "Шаг {} из {}: {}. {suffix}",
+        "Шаг {} из {} · {}{suffix}",
         index + 1,
         model.steps().len(),
         model.steps()[index].title

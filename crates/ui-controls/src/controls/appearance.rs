@@ -764,6 +764,8 @@ pub(super) enum FeedbackPart {
     LoadingMask,
     LoadingCard,
     LoadingProgress,
+    Step(WidgetId, usize),
+    WizardMessage(WidgetId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
