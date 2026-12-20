@@ -396,3 +396,96 @@ fn required_score_rejects_empty_and_invalid_settings_preserve_active_preview() {
     assert!(ui.rating_error(id).is_some());
     assert!(ui.drain_rating_changed().is_empty());
 }
+
+#[test]
+fn narrow_rating_retains_pointer_geometry_and_only_shows_caption_when_it_fits() {
+    let (mut ui, id) = fixture(RatingSettings {
+        value: Some(2.5),
+        step: 0.5,
+        ..Default::default()
+    });
+    let mut previous = 0.;
+    for width in [
+        60., 80., 104., 136., 143., 144., 152., 191., 192., 200., 240.,
+    ] {
+        ui.edit_props(id, |p| p.style.width = Length::Px(width))
+            .unwrap();
+        frame(&mut ui);
+        let b = ui.runtime.bounds(id).unwrap();
+        let paths = &ui.scene().fill_paths;
+        assert_eq!(paths.len(), 3);
+        let star = paths[0].bounds().unwrap();
+        assert!(star.width >= previous && star.x >= b.x && star.x + star.width < b.x + b.width);
+        previous = star.width;
+        assert_eq!(
+            ui.scene().texts.iter().any(|r| r.text == "2.5"),
+            width >= 192.
+        );
+    }
+    ui.edit_props(id, |p| p.style.width = Length::Px(60.))
+        .unwrap();
+    frame(&mut ui);
+    let b = ui.runtime.bounds(id).unwrap();
+    let position = Point::new(b.x + 54., b.y + b.height * 0.5);
+    down(&mut ui, position);
+    assert_eq!(ui.rating_preview(id), Some(RatingPreview::Value(Some(5.))));
+    up(&mut ui, position);
+    assert_eq!(ui.rating_value(id), Some(Some(5.)));
+}
+
+#[test]
+fn score_readout_cancels_pointer_preview_without_accepting_maximum() {
+    let (mut ui, id) = fixture(RatingSettings {
+        value: Some(2.5),
+        ..Default::default()
+    });
+    let p = point(&ui, id);
+    ui.dispatch(InputEvent::PointerMoved { position: p })
+        .unwrap();
+    frame(&mut ui);
+    assert_eq!(ui.rating_preview(id), Some(RatingPreview::Value(Some(2.))));
+    let b = ui.runtime.bounds(id).unwrap();
+    let label = Point::new(b.x + 170., p.y);
+    ui.dispatch(InputEvent::PointerMoved { position: label })
+        .unwrap();
+    assert_eq!(ui.rating_preview(id), Some(RatingPreview::None));
+    down(&mut ui, label);
+    assert_ne!(ui.runtime.captured(), Some(id));
+    up(&mut ui, label);
+    assert_eq!(ui.rating_value(id), Some(Some(2.5)));
+    assert!(ui.drain_rating_changed().is_empty());
+}
+
+#[test]
+fn rating_uses_preview_ink_until_cancel_and_preserves_partial_fill_after_escape() {
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+        Theme::HighContrastDark,
+    ] {
+        let (mut ui, id) = fixture(RatingSettings {
+            value: Some(2.5),
+            step: 0.5,
+            ..Default::default()
+        });
+        ui.set_theme(theme).unwrap();
+        frame(&mut ui);
+        let initial = ui.scene().fill_paths.clone();
+        assert_eq!(initial.len(), 3);
+        assert!(initial[2].clip.width < initial[1].clip.width);
+        let position = point(&ui, id);
+        down(&mut ui, position);
+        frame(&mut ui);
+        assert_eq!(ui.scene().fill_paths[0].color, theme.tokens().focus);
+        if theme.is_high_contrast() {
+            assert_eq!(initial[0].color, theme.tokens().focus);
+        } else {
+            assert_ne!(initial[0].color, theme.tokens().focus);
+        }
+        key(&mut ui, Key::Escape);
+        frame(&mut ui);
+        assert_eq!(ui.scene().fill_paths, initial);
+        assert_eq!(ui.rating_value(id), Some(Some(2.5)));
+    }
+}

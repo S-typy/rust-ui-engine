@@ -5,6 +5,7 @@ use rust_desktop_ui_core::{Length, Mutation, WidgetId};
 pub(crate) fn register(ui: &mut Controls) {
     for (id, label) in [
         ("GaugeLow", "Норма 35"),
+        ("GaugeWarning", "Внимание 70"),
         ("GaugeHigh", "Высокое 85"),
         ("GaugeInvalid", "Вне шкалы"),
         ("GaugeCompact", "Компактно"),
@@ -40,8 +41,12 @@ impl State {
     }
     pub(crate) fn command(&mut self, ui: &mut Controls, command: &str) -> Result<bool, String> {
         match command {
-            "GaugeLow" | "GaugeHigh" => {
-                let value = if command == "GaugeLow" { 35.0 } else { 85.0 };
+            "GaugeLow" | "GaugeWarning" | "GaugeHigh" => {
+                let value = match command {
+                    "GaugeLow" => 35.0,
+                    "GaugeWarning" => 70.0,
+                    _ => 85.0,
+                };
                 for id in &self.ids {
                     ui.set_gauge_value(*id, value).map_err(|e| e.to_string())?;
                 }

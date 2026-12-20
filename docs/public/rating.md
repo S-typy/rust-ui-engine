@@ -61,8 +61,8 @@ user change is rejected without changing the score.
 
 | Input | Effect |
 | --- | --- |
-| Pointer hover or drag | Preview only |
-| Primary pointer release inside the owner | Accept the pointed score |
+| Hover over the stars or drag from the stars | Preview only |
+| Release a captured drag inside the owner | Accept the pointed score |
 | Release outside, capture loss, window blur | Cancel preview |
 | Right/Up or Left/Down | Increase or decrease keyboard preview by `step` |
 | Home / End | Preview zero / maximum |
@@ -91,9 +91,21 @@ score; invalid numeric input is ignored or reported as a validation error withou
 terminating the event loop. Keyboard previews appear in the accessibility
 description and do not replace the accepted numeric value.
 
-The stars shrink within a smaller viewport while retaining a separate score
-caption. Their order is left to right. The control currently uses the built-in
-star shape; custom symbols and per-star templates are outside this contract.
+## Presentation
+
+Stars fill from left to right. Each filled star uses one closed vector path
+clipped to the score fraction. In the default Fluent themes the accepted
+score is amber. A preview uses the accent color and highlights the current
+star. Keyboard focus and validation errors have distinct outlines.
+
+Stars and spacing shrink together when space is limited. The caption appears
+when at least 40 logical pixels remain after the stars, insets and gap, and
+the control is at least 20 logical pixels high. Hiding the caption preserves
+the accessible score. Hovering over the caption or pressing it does not start
+a preview. A drag started on the stars can still reach the maximum there.
+
+Run `xaml-form --rating` to try fractional input, validation, read-only mode
+and the difference between an empty and a zero score.
 
 Compiler, retained runtime, bindings and accessibility projection have separate
 regression tests. Projection tests exercise the adapter's action routing; they

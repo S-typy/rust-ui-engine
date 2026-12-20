@@ -111,6 +111,33 @@ mod tests {
         }
     }
     #[test]
+    fn gauge_demo_switches_all_four_views_through_warning_and_error() {
+        let mut form = crate::form::Form::new_with_model(
+            crate::generated_gauge::window_definition(),
+            false,
+            None,
+        )
+        .unwrap();
+        let mut state = crate::gauge_model::State::install(&mut form.ui, &form.view)
+            .unwrap()
+            .unwrap();
+        for (command, value, label) in [
+            ("GaugeWarning", 70., "Внимание"),
+            ("GaugeHigh", 85., "Опасно"),
+            ("GaugeLow", 35., "Норма"),
+        ] {
+            assert!(state.command(&mut form.ui, command).unwrap());
+            form.ui.update(Size::new(1000., 820.)).unwrap();
+            for name in ["GaugeCircular", "GaugeLinear", "GaugeDigital", "GaugeState"] {
+                let id = form.view.find_name(name).unwrap();
+                let settings = form.ui.gauge_settings(id).unwrap();
+                assert_eq!(settings.value, value);
+                assert_eq!(settings.state_label(), label);
+            }
+        }
+    }
+
+    #[test]
     fn gauge_demo_commands_have_visible_scene_captions_after_wrapping() {
         let definition = rust_desktop_ui_xaml::parse(include_str!("../GaugeWindow.xaml")).unwrap();
         for theme in [Theme::FluentLight, Theme::FluentDark] {
@@ -121,6 +148,7 @@ mod tests {
                 form.ui.update(Size::new(width, 820.0)).unwrap();
                 for (name, caption) in [
                     ("GaugeLow", "Норма 35"),
+                    ("GaugeWarning", "Внимание 70"),
                     ("GaugeHigh", "Высокое 85"),
                     ("GaugeInvalid", "Вне шкалы"),
                     ("GaugeCompact", "Компактно"),

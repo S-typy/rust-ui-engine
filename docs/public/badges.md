@@ -31,8 +31,11 @@ owner as a group while its supplementary description is visible, so native
 container filtering does not discard the information. Its identity, children
 and lack of focus actions remain unchanged.
 
-High-contrast themes use the theme's foreground and
-surface colors. A disabled owner keeps a muted badge and its description.
+The default Fluent themes draw a 1.5 logical pixel rim inside the badge to
+separate it from the owner. The text or icon color follows the fill brightness.
+The rim shares the attachment's bounds and clip. High-contrast themes use the
+theme's foreground and surface colors. A disabled owner keeps a muted badge
+and its description.
 
 ## Position and lifetime
 
@@ -106,7 +109,7 @@ Invalid settings leave the previous settings, clipping mode and description
 unchanged. No arbitrary visual child, animation, tooltip lifecycle or interactive
 action is introduced by an attachment.
 
-`BadgeWindow.xaml` demonstrates bound counts, text and icons on buttons, an
+Run `xaml-form --badges` for bound counts, text and icons on buttons, an
 editor and a grid, wrapping layout, visibility and clipping. Regression tests
 cover exact count bindings, owner state retention, scene layers, clipping,
 removal, capacity, malformed text and accessibility description composition.

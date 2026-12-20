@@ -268,10 +268,26 @@ impl Controls {
         };
         let state = &self.badges[&owner];
         let tokens = self.theme.tokens();
-        let (fill, foreground) = if !self.effective_enabled(owner) {
-            (tokens.border, self.theme.chrome().disabled_text)
-        } else if self.theme.is_high_contrast() {
+        let fluent = self.theme.uses_fluent_shades();
+        let chrome = self.theme.chrome();
+        let (fill, foreground) = if self.theme.is_high_contrast() {
             (tokens.text, tokens.surface)
+        } else if !self.effective_enabled(owner) {
+            if fluent {
+                (chrome.divider, tokens.muted)
+            } else {
+                (tokens.border, chrome.disabled_text)
+            }
+        } else if fluent {
+            let colors = self.theme.indicator_colors();
+            let fill = match state.settings.severity {
+                BadgeSeverity::Neutral => tokens.muted,
+                BadgeSeverity::Info => tokens.focus,
+                BadgeSeverity::Success => colors.success,
+                BadgeSeverity::Warning => colors.warning,
+                BadgeSeverity::Error => colors.danger,
+            };
+            (fill, Theme::on_fill(fill))
         } else {
             match state.settings.severity {
                 BadgeSeverity::Neutral => (tokens.text, tokens.surface),
@@ -281,7 +297,21 @@ impl Controls {
                 BadgeSeverity::Error => (Color::rgb(178, 26, 38), Color::rgb(255, 255, 255)),
             }
         };
-        self.scene.rounded_fill(bounds, clip, HEIGHT * 0.5, fill);
+        // Keep the separator inside the attachment. No expansion of owner
+        // clipping, physical bounds or pointer hit targets.
+        let face = if fluent {
+            self.scene
+                .rounded_fill(bounds, clip, HEIGHT * 0.5, chrome.card_surface);
+            Rect::new(
+                bounds.x + 1.5,
+                bounds.y + 1.5,
+                bounds.width - 3.,
+                bounds.height - 3.,
+            )
+        } else {
+            bounds
+        };
+        self.scene.rounded_fill(face, clip, face.height * 0.5, fill);
         if let BadgeContent::Icon(icon) = state.settings.content {
             crate::primitives::paint_icon(
                 &mut self.scene,

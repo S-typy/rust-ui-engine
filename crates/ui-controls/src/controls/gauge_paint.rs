@@ -84,36 +84,63 @@ fn arc(
         scene.stroke_path(chunk, clip, width, color);
     }
 }
+fn state_caption(
+    engine: &mut TextEngine,
+    content: &str,
+    area: Rect,
+    color: Color,
+    size: f32,
+    weight: u16,
+) -> Result<(TextRun, f32), ControlError> {
+    let mut run = TextRun::new(content, area, color, size);
+    run.weight = weight;
+    run.wrap = false;
+    let fitted = engine
+        .fit_text(
+            &run,
+            &[],
+            rust_desktop_ui_core::TextTrimming::CharacterEllipsis,
+            Some(1),
+        )
+        .map_err(|e| ControlError::Text(e.to_string()))?;
+    let mut run = fitted.run;
+    run.bounds.y += (area.height - fitted.measured.height).max(0.) * 0.5;
+    Ok((run, fitted.measured.width.min(area.width)))
+}
+
+fn state_symbol(scene: &mut Scene, tone: GaugeTone, b: Rect, clip: Rect, ink: Color) {
+    match tone {
+        GaugeTone::Good | GaugeTone::Danger | GaugeTone::Neutral => {
+            let symbol = match tone {
+                GaugeTone::Good => IconSymbol::Check,
+                GaugeTone::Danger => IconSymbol::Close,
+                _ => IconSymbol::Remove,
+            };
+            crate::primitives::paint_icon(scene, symbol, b, clip, ink);
+        }
+        GaugeTone::Accent | GaugeTone::Warning => {
+            let x = b.x + b.width * 0.5;
+            let info = tone == GaugeTone::Accent;
+            let line = Rect::new(x - 1.25, b.y + if info { 8. } else { 3. }, 2.5, 9.);
+            let dot = Rect::new(x - 1.5, b.y + if info { 3. } else { 14. }, 3., 3.);
+            scene.rounded_fill(line, clip, 1.25, ink);
+            scene.rounded_fill(dot, clip, 1.5, ink);
+        }
+    }
+}
+
 impl Controls {
     fn gauge_color(&self, tone: GaugeTone) -> Color {
-        let dark = self.theme.is_dark();
         if self.theme.is_high_contrast() {
             return self.theme.tokens().text;
         }
+        let colors = self.theme.indicator_colors();
         match tone {
             GaugeTone::Neutral => self.theme.tokens().muted,
             GaugeTone::Accent => self.theme.tokens().focus,
-            GaugeTone::Good => {
-                if dark {
-                    Color::rgb(100, 210, 151)
-                } else {
-                    Color::rgb(13, 125, 72)
-                }
-            }
-            GaugeTone::Warning => {
-                if dark {
-                    Color::rgb(255, 201, 92)
-                } else {
-                    Color::rgb(153, 96, 0)
-                }
-            }
-            GaugeTone::Danger => {
-                if dark {
-                    Color::rgb(255, 128, 139)
-                } else {
-                    Color::rgb(190, 36, 58)
-                }
-            }
+            GaugeTone::Good => colors.success,
+            GaugeTone::Warning => colors.warning,
+            GaugeTone::Danger => colors.danger,
         }
     }
     pub(super) fn paint_gauge(
@@ -175,6 +202,61 @@ impl Controls {
                     tone,
                     14.0,
                 )?;
+            }
+            GaugeView::State
+                if self.theme.uses_fluent_shades() || self.theme.is_high_contrast() =>
+            {
+                let enabled = self.is_enabled(id);
+                let chrome = self.theme.chrome();
+                let center = bounds.y + bounds.height * 0.5;
+                let area = Rect::new(0., center - 24., bounds.width - 64., 24.);
+                let (mut label, label_width) = state_caption(
+                    &mut self.engine,
+                    s.state_label(),
+                    area,
+                    if enabled { fg } else { chrome.disabled_text },
+                    16.,
+                    600,
+                )?;
+                let (mut value, value_width) = state_caption(
+                    &mut self.engine,
+                    &state.value_text,
+                    Rect::new(0., center, area.width, 24.),
+                    if enabled { muted } else { chrome.disabled_text },
+                    14.,
+                    400,
+                )?;
+                // Center the glyph and both baselines as a single unit.
+                let width = label_width.max(value_width).ceil().min(area.width);
+                let x = bounds.x + (bounds.width - 48. - width) * 0.5;
+                let mark = Rect::new(x, center - 18., 36., 36.);
+                let fill = if enabled || self.theme.is_high_contrast() {
+                    tone
+                } else {
+                    chrome.divider
+                };
+                let ink = if self.theme.is_high_contrast() {
+                    self.theme.tokens().surface
+                } else if enabled {
+                    Theme::on_fill(fill)
+                } else {
+                    muted
+                };
+                self.scene.rounded_fill(mark, clip, 18., fill);
+                state_symbol(
+                    &mut self.scene,
+                    s.active_range().map_or(GaugeTone::Neutral, |r| r.tone),
+                    Rect::new(x + 8., center - 10., 20., 20.),
+                    clip,
+                    ink,
+                );
+                for run in [&mut label, &mut value] {
+                    run.bounds.x = x + 48.;
+                    run.bounds.width = width;
+                    run.clip = clip;
+                }
+                self.scene.text(label);
+                self.scene.text(value);
             }
             GaugeView::State => {
                 self.scene.rounded_fill(

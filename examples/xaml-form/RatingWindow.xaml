@@ -4,13 +4,13 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <StackPanel Spacing="8">
       <TextBlock Text="Оценка" FontSize="28" FontWeight="SemiBold"/>
-      <TextBlock Text="Наведение и стрелки показывают предпросмотр. Enter или отпускание кнопки мыши внутри оценки подтверждает выбор. Escape отменяет предпросмотр." TextTone="Secondary"/>
+      <TextBlock Text="Выберите звёзды мышью или стрелками. Enter подтверждает оценку, Escape отменяет выбор, Delete очищает поле." TextTone="Secondary"/>
     </StackPanel>
     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Spacing="18">
         <GroupBox Header="Оценка качества">
-          <StackPanel Spacing="12">
-            <TextBlock Text="Шаг — половина звезды. Правило формы: оценка не выше 4 из 5."/>
+          <StackPanel Spacing="8">
+            <TextBlock Text="Шаг в половину звезды. Можно поставить до 4 из 5."/>
             <Rating x:Name="QualityScore" AutomationName="Оценка качества" Value="{Binding Score}" IsReadOnly="{Binding Locked}" Maximum="5" Step="0.5" GlyphSize="36" Spacing="6" Width="290"/>
             <CheckBox x:Name="RatingLocked" Content="Только чтение" IsChecked="{Binding Locked}"/>
             <TextBlock x:Name="RatingAccepted" Text="Принято: 2,5 из 5" FontWeight="SemiBold"/>
@@ -23,17 +23,26 @@
               <Button x:Name="RatingTryFive" Content="Проверить 5" Command="RatingDemoReject"/>
               <Button x:Name="RatingFocus" Content="Клавиатура" Command="RatingDemoFocus"/>
             </WrapPanel>
-            <TextBlock Text="Delete очищает оценку. Кнопки «Без оценки», «Ноль» и «2,5» обновляют модель; «Проверить 5» проходит проверку пользовательского значения." TextTone="Secondary"/>
+            <TextBlock Text="Кнопка «Проверить 5» показывает, как форма отклоняет недопустимое значение." TextWrapping="Wrap" TextTone="Secondary"/>
           </StackPanel>
         </GroupBox>
-        <GroupBox Header="Разные принятые значения">
+        <GroupBox Header="Сохранённые оценки">
           <StackPanel Spacing="10">
-            <TextBlock Text="Пустое значение — оценка ещё не дана"/>
-            <Rating x:Name="EmptyRating" AutomationName="Пустая оценка" IsReadOnly="True" Width="240"/>
-            <TextBlock Text="Ноль — явная оценка 0 из 5"/>
-            <Rating x:Name="ZeroRating" AutomationName="Нулевая оценка" Value="0" IsReadOnly="True" Width="240"/>
-            <TextBlock Text="Дробное значение 3,75 сохраняет точность независимо от шага ввода"/>
-            <Rating x:Name="FractionalRating" AutomationName="Дробная оценка" Value="3.75" AllowEmpty="False" IsReadOnly="True" Width="240"/>
+            <Grid Height="36">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Text="Без оценки" VerticalAlignment="Center"/>
+              <Rating Grid.Column="1" x:Name="EmptyRating" AutomationName="Пустая оценка" IsReadOnly="True" Width="214"/>
+            </Grid>
+            <Grid Height="36">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Text="Нулевая оценка" VerticalAlignment="Center"/>
+              <Rating Grid.Column="1" x:Name="ZeroRating" AutomationName="Нулевая оценка" Value="0" IsReadOnly="True" Width="214"/>
+            </Grid>
+            <Grid Height="36">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Text="Дробная оценка" VerticalAlignment="Center"/>
+              <Rating Grid.Column="1" x:Name="FractionalRating" AutomationName="Дробная оценка" Value="3.75" AllowEmpty="False" IsReadOnly="True" Width="214"/>
+            </Grid>
           </StackPanel>
         </GroupBox>
       </StackPanel>

@@ -257,3 +257,77 @@ fn gauge_fractional_placement_and_ancestor_clip_choose_full_or_compact() {
         GaugeDisplayStatus::Compact
     );
 }
+
+#[test]
+fn state_indicator_groups_labels_with_marker_and_preserves_measurement_on_disable() {
+    let (mut ui, id) = fixture(GaugeView::State);
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastDark,
+    ] {
+        ui.set_theme(theme).unwrap();
+        for (start, tone) in [
+            (0., GaugeTone::Good),
+            (60., GaugeTone::Warning),
+            (100., GaugeTone::Danger),
+        ] {
+            ui.set_gauge_value(id, start).unwrap();
+            ui.update(Size::new(800., 500.)).unwrap();
+            let b = ui.runtime.bounds(id).unwrap();
+            let marker = ui
+                .scene()
+                .rounded_rectangles
+                .iter()
+                .find(|r| r.bounds.width == 36.)
+                .unwrap();
+            let s = ui.gauge_settings(id).unwrap();
+            assert_eq!(s.active_range().unwrap().tone, tone);
+            let name = ui
+                .scene()
+                .texts
+                .iter()
+                .find(|r| r.text == s.state_label())
+                .unwrap();
+            let value = ui
+                .scene()
+                .texts
+                .iter()
+                .find(|r| r.text == s.value_text())
+                .unwrap();
+            assert_eq!(name.bounds.x, value.bounds.x);
+            assert!(value.bounds.y > name.bounds.y);
+            assert_eq!(marker.bounds.x + 48., value.bounds.x);
+            let left = marker.bounds.x - b.x;
+            let right = b.x + b.width - (name.bounds.x + name.bounds.width);
+            assert!((left - right).abs() < 0.01);
+            if tone == GaugeTone::Warning {
+                assert!(
+                    ui.scene()
+                        .rounded_rectangles
+                        .iter()
+                        .any(|r| r.bounds.width == 3.)
+                );
+            } else {
+                assert!(!ui.scene().stroke_paths.is_empty());
+            }
+        }
+        let semantic = ui
+            .semantics()
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap()
+            .value;
+        ui.set_enabled(id, false).unwrap();
+        ui.update(Size::new(800., 500.)).unwrap();
+        assert_eq!(
+            ui.semantics()
+                .into_iter()
+                .find(|n| n.id == id)
+                .unwrap()
+                .value,
+            semantic
+        );
+        ui.set_enabled(id, true).unwrap();
+    }
+}

@@ -4,16 +4,17 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <StackPanel Grid.Row="0" Spacing="4">
       <TextBlock Text="Шкалы измерений" FontSize="26" FontWeight="SemiBold"/>
-      <TextBlock Text="Общий диапазон, живое значение и текстовое состояние"/>
+      <TextBlock Text="Температура по одной шкале в четырёх представлениях" TextTone="Secondary"/>
     </StackPanel>
     <WrapPanel Grid.Row="1" Spacing="8">
-      <Button x:Name="GaugeLow" Command="GaugeLow" Content="Норма 35" Width="120"/>
-      <Button x:Name="GaugeHigh" Command="GaugeHigh" Content="Высокое 85" Width="120"/>
-      <Button x:Name="GaugeInvalid" Command="GaugeInvalid" Content="Вне шкалы" Width="120"/>
-      <Button x:Name="GaugeCompact" Command="GaugeCompact" Content="Компактно" Width="120"/>
-      <Button x:Name="GaugeRestore" Command="GaugeRestore" Content="Развернуть" Width="120"/>
-      <Button x:Name="GaugeLight" Command="Light" Content="Светлая" Width="120"/>
-      <Button x:Name="GaugeDark" Command="Dark" Content="Тёмная" Width="120"/>
+      <Button x:Name="GaugeLow" Command="GaugeLow" Content="Норма 35" Width="96"/>
+      <Button x:Name="GaugeWarning" Command="GaugeWarning" Content="Внимание 70" Width="120"/>
+      <Button x:Name="GaugeHigh" Command="GaugeHigh" Content="Высокое 85" Width="114"/>
+      <Button x:Name="GaugeInvalid" Command="GaugeInvalid" Content="Вне шкалы" Width="108"/>
+      <Button x:Name="GaugeCompact" Command="GaugeCompact" Content="Компактно" Width="104"/>
+      <Button x:Name="GaugeRestore" Command="GaugeRestore" Content="Развернуть" Width="110"/>
+      <Button x:Name="GaugeLight" Command="Light" Content="Светлая" Width="90"/>
+      <Button x:Name="GaugeDark" Command="Dark" Content="Тёмная" Width="90"/>
     </WrapPanel>
     <Grid Grid.Row="2" Spacing="14">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

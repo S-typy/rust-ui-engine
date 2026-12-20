@@ -30,13 +30,16 @@
                       Badge.Icon="Close" Badge.Label="Есть замечания" Badge.Severity="Error" Badge.Visibility="{Binding Visible}"/>
             </WrapPanel>
           </GroupBox>
-          <GroupBox Header="Документ" Padding="28">
-            <StackPanel Spacing="24" Padding="16">
+          <GroupBox Header="Документ" Padding="22">
+            <StackPanel Spacing="22" Padding="12">
               <TextBox x:Name="BadgeDraft" Text="Текст документа остаётся при изменении счётчика" AutomationName="Текст документа"
                        Badge.Text="Черновик" Badge.Severity="Neutral" Badge.Offset="-32,0" Badge.Visibility="{Binding Visible}"/>
               <Grid x:Name="BadgeCard" Surface="Card" Padding="18" Height="110" Badge.Icon="Check" Badge.Label="Документ сохранён"
                     Badge.Severity="Success" Badge.Offset="-12,12" Badge.Visibility="{Binding Visible}">
-                <TextBlock Text="Сводка документа" FontWeight="SemiBold"/>
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Сводка документа" FontWeight="SemiBold"/>
+                  <TextBlock Text="Изменения сохранены" TextTone="Secondary"/>
+                </StackPanel>
               </Grid>
             </StackPanel>
           </GroupBox>
@@ -52,7 +55,7 @@
           <TextBlock x:Name="BadgeFullCount" Text="{Binding Count}" TextWrapping="Wrap"/>
           <TextBlock Text="На кнопке показано 99+, когда сообщений больше 99. Полное число доступно в описании кнопки." TextWrapping="Wrap" TextTone="Secondary"/>
           <TextBlock x:Name="BadgeClipStatus" Text="Индикатор может выступать за край кнопки." TextWrapping="Wrap"/>
-          <TextBlock Text="Измените ширину области или окна: индикаторы останутся рядом со своими элементами." TextWrapping="Wrap" TextTone="Secondary"/>
+          <TextBlock Text="Измените ширину области, чтобы увидеть перенос команд вместе с индикаторами." TextWrapping="Wrap" TextTone="Secondary"/>
         </StackPanel>
       </GroupBox>
     </Grid>

@@ -16,6 +16,34 @@ pub enum Theme {
     Configured(ThemeConfig),
 }
 
+/// Colors shared by status markers, attached badges and rating stars.
+pub(crate) struct IndicatorColors {
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    pub rating: Color,
+}
+
+impl Theme {
+    pub(crate) fn indicator_colors(self) -> IndicatorColors {
+        if self.is_dark() {
+            IndicatorColors {
+                success: Color::rgb(100, 210, 151),
+                warning: Color::rgb(255, 201, 92),
+                danger: Color::rgb(255, 128, 139),
+                rating: Color::rgb(255, 194, 81),
+            }
+        } else {
+            IndicatorColors {
+                success: Color::rgb(13, 125, 72),
+                warning: Color::rgb(153, 96, 0),
+                danger: Color::rgb(190, 36, 58),
+                rating: Color::rgb(191, 104, 0),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ThemeTokens {
     pub canvas: Color,

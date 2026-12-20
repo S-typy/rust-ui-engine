@@ -393,7 +393,9 @@ impl Controls {
         let settings = self.rating_settings(id)?;
         let bounds = self.runtime.bounds(id)?;
         let (area, size, gap) = glyph::geometry(bounds, settings);
-        if size <= 0.0 {
+        // The score caption is a readout. A captured drag can still reach
+        // either endpoint outside the star strip.
+        if size <= 0.0 || (self.ratings.drag != Some(id) && point.x > area.x + area.width + 4.) {
             return None;
         }
         let unit = size + gap;
@@ -469,6 +471,7 @@ impl Controls {
                     return Ok(false);
                 };
                 self.runtime.apply(Mutation::Focus(Some(id)))?;
+                self.pointer_focus = Some(id);
                 self.runtime.apply(Mutation::CapturePointer(Some(id)))?;
                 self.ratings.drag = Some(id);
                 self.set_rating_preview(id, Some(value), PreviewOwner::Pointer);
@@ -480,10 +483,10 @@ impl Controls {
                     .hit_test(*position)
                     .filter(|id| self.rating_editable(*id));
                 for id in self.ratings.items.keys().copied().collect::<Vec<_>>() {
-                    if Some(id) == hit {
-                        if let Some(value) = self.rating_point(id, *position) {
-                            self.set_rating_preview(id, Some(value), PreviewOwner::Pointer);
-                        }
+                    if Some(id) == hit
+                        && let Some(value) = self.rating_point(id, *position)
+                    {
+                        self.set_rating_preview(id, Some(value), PreviewOwner::Pointer);
                     } else if self.ratings.items[&id].preview_owner == Some(PreviewOwner::Pointer) {
                         self.cancel_rating_preview(id)?;
                     }
@@ -601,54 +604,124 @@ impl Controls {
             RatingPreview::Value(value) => value,
             RatingPreview::None => settings.value,
         };
+        let Some(clip) = bounds.intersection(clip) else {
+            return Ok(true);
+        };
         let (area, size, gap) = glyph::geometry(bounds, settings);
         let tokens = self.theme.tokens();
+        let chrome = self.theme.chrome();
+        let fluent = self.theme.uses_fluent_shades();
         let enabled = self.is_enabled(id);
+        let previewing = preview != RatingPreview::None;
+        let pressed = self.ratings.drag == Some(id);
+        let active = if !enabled {
+            if fluent {
+                chrome.disabled_text
+            } else {
+                tokens.muted
+            }
+        } else if self.theme.uses_symbol_palette() && !previewing {
+            self.theme.indicator_colors().rating
+        } else {
+            tokens.focus
+        };
+        let outline = if !fluent {
+            tokens.border
+        } else if !enabled {
+            chrome.control_bottom_border
+        } else {
+            tokens.muted
+        };
+        let value = selected.unwrap_or(0.);
         for index in 0..settings.maximum {
             let rect = Rect::new(area.x + f32::from(index) * (size + gap), area.y, size, size);
+            let mut glyph = rect;
+            if fluent && previewing && f64::from(index) == (value.ceil() - 1.).max(0.) {
+                let pad = (gap * 0.5).clamp(0., 3.);
+                let highlight =
+                    Rect::new(rect.x - pad, rect.y - pad, size + pad * 2., size + pad * 2.);
+                editor_fill(
+                    &mut self.scene,
+                    highlight,
+                    clip,
+                    6.,
+                    if pressed {
+                        chrome.checked_pressed
+                    } else {
+                        tokens.selected
+                    },
+                );
+                if pressed {
+                    let inset = size * 0.06;
+                    glyph = Rect::new(
+                        rect.x + inset,
+                        rect.y + inset,
+                        size - 2. * inset,
+                        size - 2. * inset,
+                    );
+                }
+            }
             glyph::paint(
                 &mut self.scene,
-                rect,
+                glyph,
                 clip,
-                (selected.unwrap_or(0.0) - f64::from(index)).clamp(0.0, 1.0) as f32,
-                if enabled { tokens.focus } else { tokens.muted },
-                tokens.border,
+                (value - f64::from(index)).clamp(0., 1.) as f32,
+                active,
+                outline,
             );
         }
-        let label = selected.map_or_else(|| "—".into(), |value| value.to_string());
-        let label = if label.len() > 7 {
-            format!("{}…", &label[..6])
-        } else {
-            label
-        };
-        let mut run = TextRun::new(
-            label,
-            Rect::new(
-                area.x + area.width + 8.0,
-                bounds.y,
-                (bounds.width - area.width - 12.0).max(0.0),
-                bounds.height,
-            ),
-            if enabled { tokens.text } else { tokens.muted },
-            14.0,
-        );
-        run.clip = clip;
-        run.font_size = 14.0;
-        run.wrap = false;
-        let height = self
-            .engine
-            .prepare(&run, 1.0)
-            .map_err(|e| ControlError::Text(e.to_string()))?
-            .height;
-        run.bounds.y = bounds.y + (bounds.height - height).max(0.0) * 0.5;
-        run.bounds.height = height;
-        self.scene.text(run);
+        let available = bounds.width - area.width - 16.;
+        if available >= 40. && bounds.height >= 20. {
+            let label = selected.map_or_else(|| "—".into(), |v| v.to_string());
+            let h = bounds.height.min(26.);
+            let b = Rect::new(
+                area.x + area.width + 8.,
+                bounds.y + (bounds.height - h) * 0.5,
+                available.min(58.),
+                h,
+            );
+            let color = if !enabled {
+                tokens.muted
+            } else if previewing && fluent {
+                tokens.focus
+            } else {
+                tokens.text
+            };
+            if fluent {
+                let fill = if previewing {
+                    tokens.selected
+                } else {
+                    chrome.subtle_hover
+                };
+                editor_fill(&mut self.scene, b, clip, 6., fill);
+            }
+            let mut run =
+                TextRun::new(label, Rect::new(b.x + 3., b.y, b.width - 6., h), color, 14.);
+            run.clip = clip;
+            run.weight = if fluent { 600 } else { 400 };
+            run.wrap = false;
+            run.align = TextAlign::Center;
+            let mut fitted = self
+                .engine
+                .fit_text(
+                    &run,
+                    &[],
+                    rust_desktop_ui_core::TextTrimming::CharacterEllipsis,
+                    Some(1),
+                )
+                .map_err(|e| ControlError::Text(e.to_string()))?;
+            fitted.run.bounds.y += (h - fitted.measured.height).max(0.) * 0.5;
+            self.scene.text(fitted.run);
+        }
         if self.rating_error(id).is_some() {
             self.scene
-                .rounded_stroke(bounds, clip, 4.0, 1.5, tokens.error);
-        } else if self.runtime.focused() == Some(id) {
+                .rounded_stroke(bounds, clip, 5., 1.5, tokens.error);
+        } else if self.runtime.focused() == Some(id)
+            && self.window_focused
+            && (!fluent || self.pointer_focus != Some(id))
+        {
             self.scene
-                .rounded_stroke(bounds, clip, 4.0, 1.5, tokens.focus);
+                .rounded_stroke(bounds, clip, 5., 1.5, tokens.focus);
         }
         Ok(true)
     }

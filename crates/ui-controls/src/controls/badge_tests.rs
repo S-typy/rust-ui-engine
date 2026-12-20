@@ -480,3 +480,50 @@ fn badge_scene_scaling_preserves_owner_anchor_clip_and_logical_input() {
         }
     }
 }
+
+#[test]
+fn badge_separator_is_inside_logical_bounds_and_text_contrasts_in_both_modes() {
+    let (mut ui, _, owner) = fixture();
+    for severity in [
+        BadgeSeverity::Info,
+        BadgeSeverity::Success,
+        BadgeSeverity::Warning,
+        BadgeSeverity::Error,
+        BadgeSeverity::Neutral,
+    ] {
+        ui.set_badge(
+            owner,
+            Some(BadgeSettings {
+                content: BadgeContent::Count(125),
+                severity,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let mut light = None;
+        for theme in [Theme::FluentLight, Theme::FluentDark] {
+            ui.set_theme(theme).unwrap();
+            ui.update(Size::new(400., 300.)).unwrap();
+            let b = ui.badge_bounds(owner).unwrap();
+            let face = ui.scene().rounded_rectangles.last().unwrap();
+            assert_eq!(
+                face.bounds,
+                Rect::new(b.x + 1.5, b.y + 1.5, b.width - 3., b.height - 3.)
+            );
+            let label = ui.scene().texts.iter().find(|r| r.text == "99+").unwrap();
+            assert_eq!(label.color, Theme::on_fill(face.color));
+            assert_ne!(light, Some(face.color));
+            light = Some(face.color);
+            assert!(
+                ui.semantics()
+                    .iter()
+                    .find(|n| n.id == owner)
+                    .unwrap()
+                    .description
+                    .as_ref()
+                    .unwrap()
+                    .contains("125")
+            );
+        }
+    }
+}

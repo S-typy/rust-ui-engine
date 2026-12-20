@@ -24,7 +24,14 @@ overlap. Each interval lies inside the scale and has a nonempty label plus a
 semantic tone: `Neutral`, `Accent`, `Good`, `Warning` or `Danger`. Intervals are
 half-open: a shared boundary belongs to the following interval. The scale
 maximum belongs to a range ending at that maximum. Uncovered values have a
-neutral state. State labels are always available as text; color is supplemental.
+neutral state. State labels are always available as text.
+
+In the full Fluent and high-contrast views, `StateIndicator` centers a symbol
+beside the range label and the formatted measurement. The symbol conveys
+the tone even when the palette is monochrome. `Good` uses a check mark,
+`Warning` an exclamation mark, `Danger` a cross, `Accent` an information
+symbol and `Neutral` a dash. The symbol belongs to the meter and has no
+separate input or accessibility target.
 
 Unit text is limited to 32 graphemes and 128 UTF-8 bytes. Range labels are limited
 to 64 graphemes and 256 bytes. Control characters are rejected. The final joined
@@ -68,7 +75,7 @@ invalid initial binding rejects the mount; a later invalid model value preserves
 the last accepted display and records a binding diagnostic. Layout, visibility
 and enabled bindings retain their ordinary behavior.
 
-Run `xaml-form --gauges` for all four presentations, explicit live updates,
+Run `xaml-form --gauges` for all four presentations, values of 35, 70 and 85,
 out-of-range rejection, compact sizing and Light/Dark commands. Model, Scene,
 binding, compiler, real-form mount and accessibility projection tests cover the
 supported profile. Native input, GPU screenshots and actual screen-reader output
