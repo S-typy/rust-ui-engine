@@ -1,10 +1,11 @@
 use crate::{
-    ButtonAppearance, ButtonStyle, ControlError, Controls, ScrollBarVisibility, ScrollSettings,
-    ScrollViewer,
+    ButtonAppearance, ButtonChrome, ButtonContentLayout, ButtonIcon, ButtonStyle, ControlError,
+    Controls, IconSymbol, ScrollBarVisibility, ScrollSettings, ScrollViewer, SurfaceKind,
+    TextStyle, TextTone,
 };
 use rust_desktop_ui_core::{
-    Axis, Edges, GridPlacement, GridTrack, LayoutKind, LayoutStyle, Length, Mutation, Point, Rect,
-    Scene, Size, TextAlign, TextRun, WidgetId,
+    Axis, Color, Edges, GridPlacement, GridTrack, LayoutKind, LayoutStyle, Length, Mutation, Point,
+    Rect, Scene, TextRun, WidgetId,
 };
 use rust_desktop_ui_data::{DateValue, ScheduleLocal, TimeValue};
 pub(super) fn error(e: impl std::fmt::Display) -> ControlError {
@@ -63,11 +64,7 @@ pub(super) fn set_visible(
         .apply(Mutation::SetProps { node: id, props })
         .map_err(ControlError::from)
 }
-pub(super) fn stack(
-    ui: &mut Controls,
-    parent: WidgetId,
-    _height: f32,
-) -> Result<WidgetId, ControlError> {
+pub(super) fn stack(ui: &mut Controls, parent: WidgetId) -> Result<WidgetId, ControlError> {
     ui.transparent_panel(
         parent,
         LayoutStyle {
@@ -86,6 +83,15 @@ pub(super) fn arrange_planner(
     rows: &[WidgetId],
     viewport_row: usize,
 ) -> Result<(), ControlError> {
+    if let Some(&status) = rows.last() {
+        ui.set_text_style(
+            status,
+            TextStyle {
+                tone: TextTone::Secondary,
+                ..Default::default()
+            },
+        )?;
+    }
     let mut style = ui
         .runtime
         .tree()
@@ -171,31 +177,146 @@ pub(super) fn scroll(
     )?;
     Ok(view)
 }
+pub(super) fn mix(a: Color, b: Color, f: f32) -> Color {
+    let channel = |base: f32, ink: f32| base + (ink - base) * f;
+    Color {
+        r: channel(a.r, b.r),
+        g: channel(a.g, b.g),
+        b: channel(a.b, b.b),
+        a: 1.,
+    }
+}
+
+pub(super) fn planner_group(
+    ui: &mut Controls,
+    parent: WidgetId,
+    vertical: bool,
+) -> Result<WidgetId, ControlError> {
+    let group = ui.transparent_panel(
+        parent,
+        LayoutStyle {
+            kind: if vertical {
+                LayoutKind::Stack(Axis::Vertical)
+            } else {
+                LayoutKind::Wrap(Axis::Horizontal)
+            },
+            width: Length::Percent(1.),
+            height: Length::Auto,
+            padding: Edges::all(if vertical { 10. } else { 6. }),
+            gap: if vertical { 8. } else { 4. },
+            ..Default::default()
+        },
+    )?;
+    ui.set_surface(group, SurfaceKind::Card)?;
+    Ok(group)
+}
+
+pub(super) fn planner_button(
+    ui: &mut Controls,
+    id: WidgetId,
+    label: &str,
+    chrome: ButtonChrome,
+    icon: Option<IconSymbol>,
+) -> Result<(), ControlError> {
+    let icon = icon.map(ButtonIcon::new);
+    let style = ButtonStyle {
+        padding: Some(Edges {
+            left: 7.,
+            right: 7.,
+            top: 4.,
+            bottom: 4.,
+        }),
+        ..Default::default()
+    };
+    let dim =
+        ui.measure_button_content(label, &style, icon, ButtonContentLayout::Leading, 2048.)?;
+    set_style(ui, id, size(dim.width.ceil() + 5., 34.))?;
+    ui.set_button_style(id, style)?;
+    ui.set_button_chrome(id, chrome)?;
+    ui.set_button_icon(id, icon)
+}
+
+pub(super) fn field(
+    ui: &mut Controls,
+    row: WidgetId,
+    caption: &str,
+    description: &str,
+    width: f32,
+) -> Result<WidgetId, ControlError> {
+    let column = ui.transparent_panel(
+        row,
+        LayoutStyle {
+            kind: LayoutKind::Stack(Axis::Vertical),
+            gap: 3.,
+            ..size(width, 55.)
+        },
+    )?;
+    let label = ui.label(column, caption, size(width, 20.))?;
+    ui.set_text_style(
+        label,
+        TextStyle {
+            font_size: Some(12.),
+            tone: TextTone::Secondary,
+            wrap: false,
+            ..Default::default()
+        },
+    )?;
+    ui.edit_box(column, description, "", size(width, 32.))
+}
+
+pub(super) fn line(
+    ui: &mut Controls,
+    scene: &mut Scene,
+    text: &str,
+    b: Rect,
+    ink: Color,
+    size: f32,
+    weight: u16,
+) -> Result<(), ControlError> {
+    if b.width < 4. || b.height < 4. || text.is_empty() {
+        return Ok(());
+    }
+    let mut run = TextRun::new(text, b, ink, size);
+    run.wrap = false;
+    run.weight = weight;
+    run.clip = b;
+    scene.text(ui.fit_scene_line(&run)?);
+    Ok(())
+}
+
 pub(super) fn accent(
     ui: &mut Controls,
     id: WidgetId,
+    ink: Color,
     selected: bool,
-    critical: bool,
 ) -> Result<(), ControlError> {
     let t = ui.theme().tokens();
+    let contrast = ui.theme().is_high_contrast();
+    let appearance = |amount, edge| ButtonAppearance {
+        background: Some(if contrast {
+            t.surface
+        } else {
+            mix(t.surface, ink, amount)
+        }),
+        border: Some(if selected {
+            t.focus
+        } else if contrast {
+            t.text
+        } else {
+            mix(t.surface, ink, edge)
+        }),
+        foreground: Some(t.text),
+        ..Default::default()
+    };
     ui.set_button_style(
         id,
         ButtonStyle {
-            font_size: Some(12.0),
-            padding: Some(Edges::all(4.0)),
-            corner_radius: Some(4.0),
-            normal: ButtonAppearance {
-                background: Some(if selected { t.selected } else { t.surface }),
-                border: Some(if critical {
-                    t.error
-                } else if selected {
-                    t.focus
-                } else {
-                    t.border
-                }),
-                foreground: Some(t.text),
-                ..Default::default()
-            },
+            padding: Some(Edges::all(0.)),
+            corner_radius: Some(5.),
+            border_width: Some(if selected || contrast { 2. } else { 1. }),
+            normal: appearance(if selected { 0.22 } else { 0.10 }, 0.40),
+            hovered: appearance(0.18, 0.84),
+            pressed: appearance(0.26, 1.),
             ..Default::default()
         },
     )
@@ -210,39 +331,14 @@ pub struct PlannerCaption {
 pub struct PlannerRule {
     pub bounds: Rect,
 }
-pub(super) fn scene(
-    ui: &Controls,
-    origin: Point,
-    extent: Size,
-    captions: &[PlannerCaption],
-    rules: &[PlannerRule],
-) -> Scene {
-    let t = ui.theme().tokens();
-    let clip = Rect::new(origin.x, origin.y, extent.width, extent.height);
-    let mut scene = Scene::default();
-    for rule in rules {
-        let mut b = rule.bounds;
-        b.x += origin.x;
-        b.y += origin.y;
-        scene.fill(b, t.border);
-    }
-    for caption in captions {
-        let mut b = caption.bounds;
-        b.x += origin.x;
-        b.y += origin.y;
-        scene.text(TextRun {
-            sensitive: false,
-            bounds: b,
-            clip,
-            text: caption.text.clone(),
-            font_size: if caption.heading { 13.0 } else { 11.0 },
-            color: if caption.heading { t.text } else { t.muted },
-            weight: if caption.heading { 600 } else { 400 },
-            align: TextAlign::Start,
-            wrap: false,
-        });
-    }
-    scene
+pub(super) fn weekday(date: DateValue) -> &'static str {
+    ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][super::scheduler_model::monday_offset(date) as usize]
+}
+pub(super) fn day_text(date: DateValue) -> String {
+    let month = [
+        "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
+    ][usize::from(date.month() - 1)];
+    format!("{}, {} {}", weekday(date), date.day(), month)
 }
 pub(super) fn local_text(value: ScheduleLocal) -> String {
     let d = value.date();

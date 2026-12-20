@@ -476,15 +476,14 @@ fn scheduler_retained_scene_pointer_activation_editor_cancel_and_names() {
             );
         }
         assert!(b.width >= 175.99 && b.height >= 47.99);
-        assert!(
-            ui.scene()
-                .texts
-                .iter()
-                .any(|text| text.text.contains("01:30–03:30")
-                    && text.text.contains("Планирование")
-                    && text.bounds.width > 100.0
-                    && text.clip.width > 100.0)
-        );
+        for value in ["01:30–03:30", "Планирование"] {
+            assert!(
+                ui.scene().texts.iter().any(|text| text.text == value
+                    && text.clip.width > 100.0
+                    && text.clip.intersection(b).is_some()),
+                "missing {value} in {b:?}"
+            );
+        }
         let position = Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5);
         for event in [
             InputEvent::PointerDown {
@@ -805,4 +804,92 @@ fn gantt_time_zoom_preserves_anchor_and_draft_without_changing_plan() {
     ui.cancel_preedit();
     v.cancel(&mut ui).unwrap();
     assert_eq!(ui.runtime.focused(), Some(v.tree));
+}
+
+#[test]
+fn scheduler_uses_hour_ticks_only_for_regular_days_and_distinguishes_resource_inks() {
+    let mut day = state(SchedulerMode::Day);
+    for (month, date, hourly) in [(3, 29, false), (3, 30, true), (10, 25, false)] {
+        let mut settings = day.settings().clone();
+        settings.anchor = DateValue::new(2026, month, date).unwrap();
+        day.set_settings(settings).unwrap();
+        let geometry = day.geometry(820.).unwrap();
+        assert_eq!(geometry.captions.iter().any(|c| c.text == "08:00"), hourly);
+        assert_eq!(geometry.captions.iter().any(|c| c.text == "08/24"), !hourly);
+        assert!(
+            geometry
+                .captions
+                .iter()
+                .any(|c| c.text == day_text(day.settings().anchor))
+        );
+    }
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+        Theme::HighContrastDark,
+    ] {
+        let ui = Controls::new(theme).unwrap();
+        let ink = |id| super::scheduler::resource_ink(&ui, Some(ScheduleResourceId(id)));
+        assert_eq!(ink(1) == ink(2), theme.is_high_contrast());
+        if theme.is_high_contrast() {
+            assert_eq!(ink(2), theme.tokens().focus);
+        }
+    }
+}
+
+#[test]
+fn gantt_arrowheads_match_all_start_and_finish_ports() {
+    use GanttDependencyKind::*;
+    use rust_desktop_ui_core::Rect;
+    let a = Rect::new(35., 12., 76., 24.);
+    for b in [
+        Rect::new(56., 42., 53., 24.),
+        Rect::new(230., 42., 26., 24.),
+    ] {
+        for (kind, source, target) in [
+            (FinishStart, true, false),
+            (FinishFinish, true, true),
+            (StartFinish, false, true),
+            (StartStart, false, false),
+        ] {
+            let path = super::gantt::dependency_path(a, b, kind, Point::ZERO);
+            let first = path.first().unwrap();
+            assert_eq!(first.start.x, if source { a.x + a.width } else { a.x });
+            assert_eq!(first.end.x > first.start.x, source);
+            for s in &path[path.len() - 3..] {
+                assert_eq!(
+                    s.end,
+                    Point::new(
+                        if target { b.x + b.width } else { b.x },
+                        b.y + b.height * 0.5
+                    )
+                );
+                assert_eq!(s.start.x > s.end.x, target);
+            }
+            assert!(
+                path[..path.len() - 2]
+                    .iter()
+                    .all(|s| s.start.x == s.end.x || s.start.y == s.end.y)
+            );
+        }
+    }
+}
+
+#[test]
+fn scheduler_fits_asymmetric_lanes_without_clipping_the_last_resource() {
+    let day = state(SchedulerMode::Day);
+    let g = day.geometry(880.).unwrap();
+    assert_eq!(g.extent.width, 880.);
+    assert!(
+        g.appointments
+            .iter()
+            .all(|p| p.bounds.x + p.bounds.width + 24. <= 880.01)
+    );
+    assert!(
+        g.appointments
+            .iter()
+            .all(|p| p.bounds.height >= 56. && p.bounds.width >= 176.)
+    );
+    assert!(day.geometry(420.).unwrap().extent.width > 420.);
 }

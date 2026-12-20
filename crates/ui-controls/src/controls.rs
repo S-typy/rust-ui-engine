@@ -1902,6 +1902,26 @@ impl Controls {
         self.scene_dirty = true;
         Ok(())
     }
+    /// Fit a retained scene caption with the same shaping and grapheme limits as labels.
+    pub(crate) fn fit_scene_line(&mut self, run: &TextRun) -> Result<TextRun, ControlError> {
+        let mut line = self
+            .engine
+            .fit_text(
+                run,
+                &[],
+                rust_desktop_ui_core::TextTrimming::CharacterEllipsis,
+                Some(1),
+            )
+            .map_err(|e| ControlError::Text(e.to_string()))?
+            .run;
+        let height = self
+            .engine
+            .prepare(&line, 1.)
+            .map_err(|e| ControlError::Text(e.to_string()))?
+            .height;
+        line.bounds.y += (run.bounds.height - height).max(0.) * 0.5;
+        Ok(line)
+    }
     /// Measures themed text content in logical pixels, using the same system-font
     /// shaping and limits as painting. Width excludes any control padding.
     /// Explicit control dimensions are never changed by this operation.

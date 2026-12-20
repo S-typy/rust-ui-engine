@@ -1,9 +1,11 @@
 use super::common::*;
+use super::scheduler_geometry::CalendarLabel;
 use super::*;
-use crate::{ButtonContentLayout, CommandId, ControlError, Controls, ScrollViewer};
+use crate::{ButtonChrome, CommandId, ControlError, Controls, IconSymbol, ScrollViewer};
 use rust_desktop_ui_core::{
     Axis, InputEvent, Key, LayoutKind, LayoutStyle, Length, Point, Rect, Scene, WidgetId,
 };
+use rust_desktop_ui_core::{Color, Size};
 use rust_desktop_ui_data::*;
 use std::{
     cell::RefCell,
@@ -79,7 +81,7 @@ impl SchedulerControl {
         let actions = Rc::new(RefCell::new(VecDeque::new()));
         let mut commands = Vec::new();
         let prefix = format!("planner.scheduler.{container:?}");
-        let toolbar = stack(ui, container, 80.0)?;
+        let toolbar = planner_group(ui, container, false)?;
         for (i, (label, action)) in [
             ("День", Action::Mode(SchedulerMode::Day)),
             ("Неделя", Action::Mode(SchedulerMode::Week)),
@@ -96,51 +98,57 @@ impl SchedulerControl {
         .into_iter()
         .enumerate()
         {
-            let (_, cmd) = command(
+            let (widget, cmd) = command(
                 ui,
                 toolbar,
                 label,
                 action,
                 &actions,
                 format!("{prefix}.{i}"),
-                size(if i == 10 { 140.0 } else { 100.0 }, 34.0),
+                LayoutStyle::default(),
             )?;
+            let chrome = match i {
+                0..=3 => ButtonChrome::Tab,
+                6 => ButtonChrome::Primary,
+                _ => ButtonChrome::Flat,
+            };
+            let icon = match i {
+                4 => Some(IconSymbol::ChevronLeft),
+                5 => Some(IconSymbol::ChevronRight),
+                6 => Some(IconSymbol::Add),
+                7 => Some(IconSymbol::Edit),
+                _ => None,
+            };
+            planner_button(ui, widget, label, chrome, icon)?;
             commands.push(cmd);
         }
         let header = ui.label(container, "", LayoutStyle::default())?;
         let scroll = scroll(ui, container, 420.0)?;
-        let editor = ui.transparent_panel(
-            container,
-            LayoutStyle {
-                kind: LayoutKind::Stack(Axis::Vertical),
-                width: Length::Percent(1.0),
-                height: Length::Px(146.0),
-                gap: 4.0,
-                ..Default::default()
-            },
-        )?;
-        let row = stack(ui, editor, 34.0)?;
-        let title_editor = ui.edit_box(row, "Название встречи", "", size(300.0, 32.0))?;
-        let resources_editor = ui.edit_box(
+        let editor = planner_group(ui, container, true)?;
+        let row = stack(ui, editor)?;
+        let title_editor = field(ui, row, "Встреча", "Название встречи", 280.)?;
+        let resources_editor = field(
+            ui,
             row,
+            "Ресурсы · ID через запятую",
             "Ресурсы: числовые ID через запятую",
-            "",
-            size(250.0, 32.0),
+            240.,
         )?;
-        let row = stack(ui, editor, 34.0)?;
-        let start_editor = ui.edit_box(
+        let start_editor = field(
+            ui,
             row,
+            "Начало · время серии",
             "Начало в часовом поясе серии: ДД.ММ.ГГГГ ЧЧ:ММ:СС",
-            "",
-            size(250.0, 32.0),
+            234.,
         )?;
-        let end_editor = ui.edit_box(
+        let end_editor = field(
+            ui,
             row,
+            "Окончание · время серии",
             "Окончание в часовом поясе серии: ДД.ММ.ГГГГ ЧЧ:ММ:СС",
-            "",
-            size(250.0, 32.0),
+            234.,
         )?;
-        let row = stack(ui, editor, 70.0)?;
+        let row = stack(ui, editor)?;
         for (i, (label, action)) in [
             ("−15 минут", Action::Shift(-900, false)),
             ("+15 минут", Action::Shift(900, false)),
@@ -152,20 +160,31 @@ impl SchedulerControl {
         .into_iter()
         .enumerate()
         {
-            let (_, cmd) = command(
+            let (widget, cmd) = command(
                 ui,
                 row,
                 label,
                 action,
                 &actions,
                 format!("{prefix}.{}", 100 + i),
-                size(106.0, 32.0),
+                LayoutStyle::default(),
+            )?;
+            planner_button(
+                ui,
+                widget,
+                label,
+                if i == 4 {
+                    ButtonChrome::Primary
+                } else {
+                    ButtonChrome::Standard
+                },
+                (i == 4).then_some(IconSymbol::Check),
             )?;
             commands.push(cmd);
         }
         let status = ui.label(
             container,
-            "Выберите встречу; изменения подтверждаются явно.",
+            "Выберите встречу, чтобы увидеть её время и изменить детали.",
             LayoutStyle {
                 width: Length::Percent(1.0),
                 height: Length::Px(48.0),
@@ -285,9 +304,9 @@ impl SchedulerControl {
         ui.set_label(
             self.status,
             if draft.is_series() {
-                "Редактирование серии. Применить — сохранить; Escape — отменить."
+                "Изменения затронут всю серию. Ctrl+Enter сохраняет, Escape отменяет."
             } else {
-                "Редактирование экземпляра. Применить — сохранить; Escape — отменить."
+                "Изменения затронут одну встречу. Ctrl+Enter сохраняет, Escape отменяет."
             },
         )
     }
@@ -490,6 +509,23 @@ impl SchedulerControl {
         }
     }
     pub fn refresh(&mut self, ui: &mut Controls) -> Result<bool, ControlError> {
+        let mode = self.state.settings().mode;
+        for (i, candidate) in [
+            SchedulerMode::Day,
+            SchedulerMode::Week,
+            SchedulerMode::Month,
+            SchedulerMode::Timeline,
+        ]
+        .iter()
+        .enumerate()
+        {
+            ui.commands_mut()
+                .set_checked(&self.commands[i], Some(mode == *candidate));
+        }
+        for id in &self.commands[7..=10] {
+            ui.commands_mut()
+                .set_enabled(id, self.state.selected().is_some());
+        }
         let pinned = matches!(
             self.state.settings().mode,
             SchedulerMode::Day | SchedulerMode::Week
@@ -508,9 +544,9 @@ impl SchedulerControl {
         let Some(bounds) = ui.runtime.bounds(self.viewport) else {
             return Ok(header_changed);
         };
-        let mut geometry = self
+        let (mut geometry, labels) = self
             .state
-            .geometry(bounds.width.max(160.0))
+            .geometry_with_labels(bounds.width.max(160.0))
             .map_err(error)?;
         let mut headings = Vec::new();
         if pinned {
@@ -570,8 +606,7 @@ impl SchedulerControl {
                 widget
             };
             changed |= set_style(ui, widget, position(placement.bounds))?;
-            ui.set_label(widget, &placement.caption)?;
-            ui.set_button_content_layout(widget, ButtonContentLayout::Above)?;
+            ui.set_label(widget, "")?;
             if let Some((_, id)) = self.appointments.get(&placement.key)
                 && ui.commands().label(id) != Some(placement.caption.as_str())
             {
@@ -597,27 +632,60 @@ impl SchedulerControl {
                     }
                 ),
             )?;
+            let ink = resource_ink(ui, placement.key.resource);
             accent(
                 ui,
                 widget,
+                ink,
                 self.state.selected() == Some(placement.key.occurrence),
-                false,
             )?;
             let mut duration = Scene::default();
-            if let Some(mark) = placement.time_span
-                && let Some(bounds) = ui.runtime.bounds(widget)
-            {
-                duration.rounded_fill(
-                    Rect::new(
-                        bounds.x + mark.x,
-                        bounds.y + mark.y,
-                        mark.width,
-                        mark.height,
-                    ),
-                    bounds,
-                    1.0,
-                    ui.theme().tokens().focus,
-                );
+            if let Some(b) = ui.runtime.bounds(widget) {
+                if let Some(mark) = placement.time_span {
+                    duration.rounded_fill(
+                        Rect::new(b.x + mark.x, b.y + mark.y, mark.width, mark.height),
+                        b,
+                        1.,
+                        ink,
+                    );
+                }
+                if !pinned {
+                    duration.rounded_fill(
+                        Rect::new(b.x + 2., b.y + 6., 3., (b.height - 12.).max(0.)),
+                        b,
+                        1.5,
+                        ink,
+                    );
+                }
+                let (time, title) = placement
+                    .caption
+                    .split_once(" · ")
+                    .unwrap_or(("", &placement.caption));
+                let t = ui.theme().tokens();
+                let top = b.y + (b.height - 38.).max(0.) * 0.5;
+                let width = b.width - 20.;
+                line(
+                    ui,
+                    &mut duration,
+                    title,
+                    Rect::new(b.x + 12., top, width, 20.),
+                    t.text,
+                    13.,
+                    600,
+                )?;
+                line(
+                    ui,
+                    &mut duration,
+                    time,
+                    Rect::new(b.x + 12., top + 20., width, 18.),
+                    if ui.theme().is_high_contrast() {
+                        t.text
+                    } else {
+                        mix(t.text, ink, 0.65)
+                    },
+                    12.,
+                    400,
+                )?;
             }
             ui.set_custom_scene(widget, duration)?;
         }
@@ -652,7 +720,15 @@ impl SchedulerControl {
             if self.reveal_pending {
                 // Show useful time context above the initial appointment rather
                 // than aligning its last line with the bottom scrollbar.
-                let y = target.map_or(0.0, |p| (p.bounds.y - 48.0).max(0.0));
+                let y = target.map_or(0.0, |p| {
+                    if mode == SchedulerMode::Month
+                        && p.bounds.y + p.bounds.height + 24. <= bounds.height
+                    {
+                        0.
+                    } else {
+                        (p.bounds.y - 48.0).max(0.0)
+                    }
+                });
                 ui.scroll_to_point(self.viewport, Point::new(0.0, y))?;
             }
             if let Some(target) = target {
@@ -673,23 +749,25 @@ impl SchedulerControl {
         }
         self.last_viewport_size = Some(viewport_size);
         let b = ui.runtime.bounds(self.scroll.content).unwrap_or(bounds);
-        let paint = scene(
+        let paint = self.calendar_scene(
             ui,
             Point::new(b.x, b.y),
             geometry.extent,
             &geometry.captions,
             &geometry.rules,
-        );
+            &labels[headings.len()..],
+        )?;
         ui.set_custom_scene(self.scroll.content, paint)?;
         if pinned && let Some(header) = ui.runtime.bounds(self.header) {
             let offset = ui.scroll_offset(self.viewport).unwrap_or_default();
-            let paint = scene(
+            let paint = self.calendar_scene(
                 ui,
                 Point::new(header.x - offset.x, header.y),
                 rust_desktop_ui_core::Size::new(geometry.extent.width, header.height),
                 &headings,
                 &[],
-            );
+                &labels[..headings.len()],
+            )?;
             let mut clipped = Scene::default();
             clipped.fill(header, ui.theme().tokens().surface);
             clipped
@@ -718,5 +796,173 @@ impl SchedulerControl {
             ui.commands_mut().unregister(&id);
         }
         ui.remove(self.container)
+    }
+}
+
+pub(super) fn resource_ink(ui: &Controls, resource: Option<ScheduleResourceId>) -> Color {
+    let t = ui.theme().tokens();
+    if ui.theme().is_high_contrast() {
+        return t.focus;
+    }
+    match (resource.map(|id| id.0 % 4), ui.theme().is_dark()) {
+        (Some(2), false) => Color::rgb(120, 76, 180),
+        (Some(2), true) => Color::rgb(197, 160, 255),
+        (Some(3), false) => Color::rgb(0, 125, 109),
+        (Some(3), true) => Color::rgb(85, 212, 183),
+        (Some(0), false) => Color::rgb(176, 87, 18),
+        (Some(0), true) => Color::rgb(255, 178, 99),
+        (None, _) => t.muted,
+        (Some(_), _) => t.focus,
+    }
+}
+
+impl SchedulerControl {
+    fn calendar_scene(
+        &self,
+        ui: &mut Controls,
+        origin: Point,
+        extent: Size,
+        captions: &[PlannerCaption],
+        rules: &[PlannerRule],
+        labels: &[CalendarLabel],
+    ) -> Result<Scene, ControlError> {
+        let mut scene = Scene::default();
+        let settings = self.state.settings();
+        let t = ui.theme().tokens();
+        let contrast = ui.theme().is_high_contrast();
+        let border = if contrast {
+            t.text
+        } else {
+            mix(t.surface, t.text, 0.17)
+        };
+        let secondary = if contrast { t.text } else { t.muted };
+        let band = if contrast {
+            t.surface
+        } else {
+            mix(t.surface, t.text, 0.045)
+        };
+        let area = Rect::new(origin.x, origin.y, extent.width, extent.height);
+        let at = |b: Rect| Rect::new(origin.x + b.x, origin.y + b.y, b.width, b.height);
+        scene.fill(area, t.surface);
+        let timed = matches!(settings.mode, SchedulerMode::Day | SchedulerMode::Week);
+        let header = timed && rules.is_empty();
+        if header {
+            scene.fill(area, band);
+            line(
+                ui,
+                &mut scene,
+                "Время",
+                at(Rect::new(9., 26., 54., 27.)),
+                secondary,
+                12.,
+                500,
+            )?;
+            scene.fill(
+                at(Rect::new(0., extent.height - 1., extent.width, 1.)),
+                border,
+            );
+        } else if settings.mode == SchedulerMode::Timeline {
+            scene.fill(at(Rect::new(0., 0., extent.width, 40.)), band);
+            line(
+                ui,
+                &mut scene,
+                "Ресурс",
+                at(Rect::new(14., 4., 136., 32.)),
+                secondary,
+                13.,
+                600,
+            )?;
+        }
+        for (caption, label) in captions.iter().zip(labels) {
+            let mut b = at(caption.bounds);
+            match *label {
+                CalendarLabel::Day(date) => {
+                    let anchor = date == settings.anchor;
+                    let weekend = super::scheduler_model::monday_offset(date) >= 5;
+                    if settings.mode == SchedulerMode::Timeline {
+                        let bottom = rules.last().map_or(40., |r| r.bounds.y + r.bounds.height);
+                        if weekend && !contrast {
+                            scene.fill(
+                                Rect::new(b.x - 4., origin.y + 40., b.width + 8., bottom - 40.),
+                                band,
+                            );
+                        }
+                    }
+                    if header || settings.mode == SchedulerMode::Timeline {
+                        scene.fill(
+                            Rect::new(
+                                b.x - 4.,
+                                origin.y,
+                                1.,
+                                if header { extent.height } else { 40. },
+                            ),
+                            border,
+                        );
+                    }
+                    if anchor {
+                        if !contrast {
+                            scene.rounded_fill(b, area, 4., mix(t.surface, t.focus, 0.13));
+                        }
+                        scene.rounded_fill(
+                            Rect::new(b.x + 1., b.y + 3., 3., b.height - 6.),
+                            area,
+                            1.,
+                            t.focus,
+                        );
+                    }
+                    b.x += 9.;
+                    b.width -= 14.;
+                    let adjacent = settings.mode == SchedulerMode::Month
+                        && date.month() != settings.anchor.month();
+                    line(
+                        ui,
+                        &mut scene,
+                        &caption.text,
+                        b,
+                        if anchor {
+                            t.focus
+                        } else if adjacent || weekend {
+                            secondary
+                        } else {
+                            t.text
+                        },
+                        13.,
+                        if adjacent { 400 } else { 600 },
+                    )?;
+                }
+                CalendarLabel::Resource(resource) => {
+                    let ink = resource_ink(ui, resource);
+                    if settings.mode == SchedulerMode::Month {
+                        scene.fill(Rect::new(origin.x, b.y - 4., extent.width, 34.), band);
+                    }
+                    scene.rounded_fill(
+                        Rect::new(b.x + 9., b.y + b.height * 0.5 - 4., 8., 8.),
+                        area,
+                        4.,
+                        ink,
+                    );
+                    b.x += 24.;
+                    b.width -= 29.;
+                    line(
+                        ui,
+                        &mut scene,
+                        &caption.text,
+                        b,
+                        t.text,
+                        13.,
+                        if timed { 400 } else { 600 },
+                    )?;
+                }
+                CalendarLabel::Note => {
+                    b.x += 6.;
+                    b.width -= 8.;
+                    line(ui, &mut scene, &caption.text, b, secondary, 12., 400)?;
+                }
+            }
+        }
+        for rule in rules {
+            scene.fill(at(rule.bounds), border);
+        }
+        Ok(scene)
     }
 }

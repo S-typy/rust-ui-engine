@@ -1,7 +1,10 @@
 use super::common::*;
-use crate::{CommandId, ControlError, Controls, TreeControlSettings, TreeSourceHandle};
+use crate::{
+    ButtonChrome, CommandId, ControlError, Controls, IconSymbol, TreeControlSettings,
+    TreeSourceHandle,
+};
 use rust_desktop_ui_core::{
-    Axis, InputEvent, Key, LayoutKind, LayoutStyle, Length, Mutation, Point, Rect, Scene, Size,
+    Axis, Color, InputEvent, Key, LayoutKind, LayoutStyle, Length, Mutation, Point, Rect, Scene,
     StrokeSegment, WidgetId,
 };
 use rust_desktop_ui_data::*;
@@ -110,7 +113,7 @@ impl GanttControl {
         let container = ui.transparent_panel(parent, style)?;
         let actions = Rc::new(RefCell::new(VecDeque::new()));
         let mut commands = Vec::new();
-        let toolbar = stack(ui, container, 76.0)?;
+        let toolbar = planner_group(ui, container, false)?;
         for (i, (label, action)) in [
             ("Создать", Action::Create),
             ("Изменить", Action::Edit),
@@ -129,15 +132,30 @@ impl GanttControl {
         .into_iter()
         .enumerate()
         {
-            let (_, cmd) = button(
+            let (widget, cmd) = button(
                 ui,
                 toolbar,
                 label,
                 action,
                 &actions,
                 format!("planner.gantt.{container:?}.{i}"),
-                size(110.0, 32.0),
+                LayoutStyle::default(),
             )?;
+            let icon = match i {
+                0 => Some(IconSymbol::Add),
+                1 => Some(IconSymbol::Edit),
+                2 => Some(IconSymbol::ChevronUp),
+                3 => Some(IconSymbol::ChevronDown),
+                10 => Some(IconSymbol::ChevronLeft),
+                11 => Some(IconSymbol::ChevronRight),
+                _ => None,
+            };
+            let chrome = match i {
+                0 => ButtonChrome::Primary,
+                8 | 9 => ButtonChrome::Standard,
+                _ => ButtonChrome::Flat,
+            };
+            planner_button(ui, widget, label, chrome, icon)?;
             commands.push(cmd);
         }
         let body = ui.transparent_panel(
@@ -185,54 +203,61 @@ impl GanttControl {
             node: timeline,
             props,
         })?;
-        let editor = ui.transparent_panel(
-            container,
-            LayoutStyle {
-                kind: LayoutKind::Stack(Axis::Vertical),
-                width: Length::Percent(1.0),
-                height: Length::Px(112.0),
-                gap: 4.0,
-                ..Default::default()
-            },
-        )?;
-        let row = stack(ui, editor, 34.0)?;
-        let title_editor = ui.edit_box(row, "Название задачи", "", size(240.0, 32.0))?;
-        let start_editor = ui.edit_box(
+        let editor = planner_group(ui, container, true)?;
+        let row = stack(ui, editor)?;
+        let title_editor = field(ui, row, "Задача", "Название задачи", 226.)?;
+        let start_editor = field(
+            ui,
             row,
+            "Начало не ранее · UTC",
             "Не начинать раньше UTC: ДД.ММ.ГГГГ ЧЧ:ММ:СС",
-            "",
-            size(250.0, 32.0),
+            210.,
         )?;
-        let duration_editor = ui.edit_box(
+        let duration_editor = field(
+            ui,
             row,
+            "Длительность, с",
             "Рабочая длительность в секундах",
-            "",
-            size(180.0, 32.0),
+            150.,
         )?;
-        let row = stack(ui, editor, 34.0)?;
-        let progress_editor =
-            ui.edit_box(row, "Прогресс от 0 до 100 процентов", "", size(180.0, 32.0))?;
-        let deadline_editor =
-            ui.edit_box(row, "Крайний срок UTC или пусто", "", size(250.0, 32.0))?;
-        let row = stack(ui, editor, 34.0)?;
+        let progress_editor = field(ui, row, "Готово, %", "Прогресс от 0 до 100 процентов", 114.)?;
+        let deadline_editor = field(
+            ui,
+            row,
+            "Крайний срок · UTC",
+            "Крайний срок UTC или пусто",
+            210.,
+        )?;
+        let row = stack(ui, editor)?;
         for (i, (label, action)) in [("Применить", Action::Apply), ("Отмена", Action::Cancel)]
             .into_iter()
             .enumerate()
         {
-            let (_, cmd) = button(
+            let (widget, cmd) = button(
                 ui,
                 row,
                 label,
                 action,
                 &actions,
                 format!("planner.gantt.{container:?}.edit.{i}"),
-                size(140.0, 32.0),
+                LayoutStyle::default(),
+            )?;
+            planner_button(
+                ui,
+                widget,
+                label,
+                if i == 0 {
+                    ButtonChrome::Primary
+                } else {
+                    ButtonChrome::Standard
+                },
+                (i == 0).then_some(IconSymbol::Check),
             )?;
             commands.push(cmd);
         }
         let status = ui.label(
             container,
-            "Красная рамка — критическая задача; сроки используют рабочий календарь.",
+            "Красным отмечены критические задачи. Заполнение полосы показывает прогресс.",
             LayoutStyle {
                 width: Length::Percent(1.0),
                 height: Length::Px(48.0),
@@ -338,6 +363,31 @@ impl GanttControl {
         }
         ui.set_tree_selected_key(self.tree, id.map(|id| RowKey(id.0)))?;
         self.selected = id;
+        self.selection_status(ui)
+    }
+
+    fn selection_status(&self, ui: &mut Controls) -> Result<(), ControlError> {
+        if let Some(id) = self.selected
+            && let Some(task) = self.plan.task(id)
+            && let Some(p) = self.plan.placement(id)
+        {
+            let mut message = format!(
+                "{} · {} — {} · {}% · {}",
+                task.title,
+                utc_text(p.start),
+                utc_text(p.end),
+                task.progress_percent,
+                if p.critical {
+                    "Критическая задача".into()
+                } else {
+                    format!("Резерв {} с", p.slack_work_seconds)
+                }
+            );
+            if let Some(deadline) = task.finish_not_after {
+                message.push_str(&format!(" · Срок {}", utc_text(deadline)));
+            }
+            ui.set_label(self.status, message)?;
+        }
         Ok(())
     }
     /// A fully validated plan is projected without replacing Tree or stable keys.
@@ -389,7 +439,7 @@ impl GanttControl {
         set_visible(ui, self.editor, true)?;
         ui.set_label(
             self.status,
-            "Изменения задачи ещё не применены. Ctrl+Enter — применить; Escape — отменить.",
+            "Черновик задачи. Ctrl+Enter сохраняет, Escape отменяет.",
         )
     }
     pub fn cancel(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
@@ -481,18 +531,6 @@ impl GanttControl {
             Action::Fit => self.set_time_view(1.0, 0.0)?,
             Action::Select(id) => {
                 self.select(ui, Some(id))?;
-                let t = self.plan.task(id).unwrap();
-                let p = self.plan.placement(id).unwrap();
-                ui.set_label(
-                    self.status,
-                    format!(
-                        "{} · {} — {} · резерв {} с",
-                        t.title,
-                        utc_text(p.start),
-                        utc_text(p.end),
-                        p.slack_work_seconds
-                    ),
-                )?;
             }
             Action::Edit => self.begin_edit(ui)?,
             Action::Apply => self.apply(ui)?,
@@ -560,28 +598,7 @@ impl GanttControl {
             .map(|id| GanttTaskId(id.0));
         if self.selected != selected {
             self.selected = selected;
-            if let Some(id) = selected {
-                let t = self.plan.task(id).unwrap();
-                let p = self.plan.placement(id).unwrap();
-                ui.set_label(
-                    self.status,
-                    format!(
-                        "{}; {} — {}; {}%; {}; срок {}",
-                        t.title,
-                        utc_text(p.start),
-                        utc_text(p.end),
-                        t.progress_percent,
-                        if p.critical {
-                            "Критическая задача"
-                        } else {
-                            "Есть резерв"
-                        },
-                        t.finish_not_after
-                            .map(utc_text)
-                            .unwrap_or_else(|| "не задан".into())
-                    ),
-                )?;
-            }
+            self.selection_status(ui)?;
         }
         let actions = self.actions.borrow_mut().drain(..).collect::<Vec<_>>();
         for action in actions {
@@ -610,7 +627,7 @@ impl GanttControl {
                 let bounds = ui.runtime.bounds(self.timeline).unwrap();
                 self.zoom_at(
                     if delta.y < 0.0 { 2.0 } else { 0.5 },
-                    f64::from((position.x - bounds.x) / bounds.width.max(1.0)),
+                    f64::from((position.x - bounds.x - 14.) / (bounds.width - 28.).max(1.)),
                 )?;
                 return Ok(true);
             }
@@ -664,6 +681,22 @@ impl GanttControl {
         }
     }
     pub fn refresh(&mut self, ui: &mut Controls) -> Result<bool, ControlError> {
+        for i in 1..=7 {
+            ui.commands_mut().set_enabled(
+                &self.commands[i],
+                self.selected.is_some() || (i >= 4 && self.draft.is_some()),
+            );
+        }
+        let (zoom, offset) = self.time_view();
+        for (i, enabled) in [
+            (8, zoom < 64.),
+            (9, zoom > 1.),
+            (10, offset > 0.),
+            (11, offset + 1. / zoom < 1.),
+            (12, zoom > 1.),
+        ] {
+            ui.commands_mut().set_enabled(&self.commands[i], enabled);
+        }
         let Some(body) = ui.runtime.bounds(self.body) else {
             return Ok(false);
         };
@@ -679,9 +712,9 @@ impl GanttControl {
             LayoutStyle {
                 kind: LayoutKind::Overlay,
                 ..position(Rect::new(
-                    tree_width + 6.0,
+                    tree_width,
                     0.0,
-                    (body.width - tree_width - 6.0).max(1.0),
+                    (body.width - tree_width).max(1.0),
                     body.height,
                 ))
             },
@@ -693,12 +726,22 @@ impl GanttControl {
             .runtime
             .bounds(self.timeline)
             .ok_or_else(|| error("missing task timeline"))?;
-        let rows = ui
+        let frame = ui
             .tree_frame(self.tree)
-            .ok_or_else(|| error("missing task frame"))?
-            .semantics
-            .rows
-            .clone();
+            .ok_or_else(|| error("missing task frame"))?;
+        let rows = frame.semantics.rows.clone();
+        let column_width = frame
+            .header_bounds
+            .map_or(tree_width, |b| b.width)
+            .clamp(48., tree_width);
+        if ui
+            .tree_model(self.tree)
+            .and_then(|model| model.columns().iter().find(|c| c.id == ColumnId(0)))
+            .is_some_and(|column| (column.width - column_width).abs() > 0.01)
+        {
+            ui.tree_resize_column(self.tree, ColumnId(0), column_width)?;
+            changed = true;
+        }
         let min = self
             .plan
             .tasks()
@@ -711,29 +754,46 @@ impl GanttControl {
             .filter_map(|t| self.plan.placement(t.id).map(|p| p.end.0))
             .max()
             .unwrap_or(1);
-        let span = (i128::from(max) - i128::from(min)).max(1) as f64;
-        let project_x = |v: i64| {
-            8.0 + (((i128::from(v) - i128::from(min)) as f64 / span - self.time_offset)
-                * self.time_zoom) as f32
-                * (bounds.width - 16.0).max(1.0)
+        let axis = TimeAxis {
+            start: min,
+            span: (i128::from(max) - i128::from(min)).max(1) as f64,
+            zoom: self.time_zoom,
+            offset: self.time_offset,
+            width: bounds.width,
         };
         let mut geometry = Vec::new();
-        let mut captions = Vec::new();
-        let mut rules = Vec::new();
-        for tick in 0..=4 {
-            let x = 8.0 + tick as f32 * (bounds.width - 16.0).max(1.0) / 4.0;
-            let value = (min as f64
-                + span * (self.time_offset + tick as f64 / 4.0 / self.time_zoom))
-                .clamp(i64::MIN as f64, i64::MAX as f64) as i64;
-            captions.push(PlannerCaption {
-                bounds: Rect::new(x, 3.0, 140.0, 28.0),
-                text: utc_text(ScheduleInstant(value)),
-                heading: false,
-            });
-            rules.push(PlannerRule {
-                bounds: Rect::new(x, 30.0, 1.0, (bounds.height - 30.0).max(0.0)),
-            });
+        let mut paint = Scene::default();
+        let theme = ui.theme();
+        let tokens = theme.tokens();
+        let contrast = theme.is_high_contrast();
+        let edge = if contrast {
+            tokens.text
+        } else {
+            mix(tokens.surface, tokens.text, 0.16)
+        };
+        paint.fill(bounds, tokens.surface);
+        for (index, row) in rows.iter().enumerate() {
+            let selected = self.selected == Some(GanttTaskId(row.key.0));
+            if let Some(b) = Rect::new(bounds.x, row.bounds.y, bounds.width, row.bounds.height)
+                .intersection(bounds)
+            {
+                if selected {
+                    paint.fill(
+                        b,
+                        if contrast {
+                            tokens.surface
+                        } else {
+                            mix(tokens.surface, tokens.focus, 0.12)
+                        },
+                    );
+                    paint.fill(Rect::new(b.x, b.y, 3., b.height), tokens.focus);
+                } else if index % 2 != 0 && !contrast {
+                    paint.fill(b, mix(tokens.surface, tokens.text, 0.022));
+                }
+                paint.fill(Rect::new(b.x, b.y + b.height - 1., b.width, 1.), edge);
+            }
         }
+        axis.paint(ui, &mut paint, bounds, edge)?;
         for row in rows {
             let id = GanttTaskId(row.key.0);
             let Some(p) = self.plan.placement(id) else {
@@ -742,9 +802,9 @@ impl GanttControl {
             let t = self.plan.task(id).unwrap();
             let y = row.bounds.y - bounds.y;
             let b = Rect::new(
-                project_x(p.start.0),
+                axis.x(p.start.0),
                 y + 3.0,
-                (project_x(p.end.0) - project_x(p.start.0)).max(4.0),
+                (axis.x(p.end.0) - axis.x(p.start.0)).max(4.0),
                 (row.bounds.height - 6.0).max(4.0),
             );
             geometry.push(GanttBar {
@@ -752,9 +812,6 @@ impl GanttControl {
                 bounds: b,
                 critical: p.critical,
                 progress_percent: t.progress_percent,
-            });
-            rules.push(PlannerRule {
-                bounds: Rect::new(0.0, y, bounds.width, 1.0),
             });
         }
         let obsolete = self
@@ -800,7 +857,13 @@ impl GanttControl {
                     }
                 });
             }
-            accent(ui, widget, self.selected == Some(bar.task), bar.critical)?;
+            let ink = if bar.critical && !contrast {
+                theme.indicator_colors().danger
+            } else {
+                tokens.focus
+            };
+            ui.set_label(widget, "")?;
+            accent(ui, widget, ink, self.selected == Some(bar.task))?;
             let p = self.plan.placement(bar.task).unwrap();
             ui.set_automation_name(
                 widget,
@@ -827,63 +890,68 @@ impl GanttControl {
             )?;
             if let Some(b) = ui.runtime.bounds(widget) {
                 let mut paint = Scene::default();
-                paint.rounded_fill(
-                    Rect::new(
-                        b.x + 2.0,
-                        b.y + b.height - 5.0,
-                        (b.width - 4.0).max(0.0) * f32::from(t.progress_percent) / 100.0,
-                        3.0,
-                    ),
-                    b,
-                    1.0,
-                    ui.theme().tokens().focus,
-                );
+                if b.width > 4. && t.progress_percent > 0 {
+                    paint.rounded_fill(
+                        Rect::new(
+                            b.x + 2.,
+                            b.y + b.height - 5.,
+                            (b.width - 4.) * f32::from(t.progress_percent) / 100.,
+                            3.,
+                        ),
+                        b,
+                        1.5,
+                        ink,
+                    );
+                }
+                if let Some(visible) = b.intersection(bounds) {
+                    let percent = format!("{}%", t.progress_percent);
+                    let size = ui.measure_styled_text(
+                        &percent,
+                        256.,
+                        crate::TextStyle {
+                            font_size: Some(12.),
+                            font_weight: Some(600),
+                            wrap: false,
+                            ..Default::default()
+                        },
+                    )?;
+                    if visible.width >= size.width + 9. && visible.height >= size.height + 4. {
+                        line(
+                            ui,
+                            &mut paint,
+                            &percent,
+                            Rect::new(
+                                visible.x + (visible.width - size.width) * 0.5,
+                                visible.y,
+                                size.width + 2.,
+                                visible.height - 3.,
+                            ),
+                            tokens.text,
+                            12.,
+                            600,
+                        )?;
+                    }
+                }
                 ui.set_custom_scene(widget, paint)?;
             }
         }
-        let mut paint = scene(
-            ui,
-            Point::new(bounds.x, bounds.y),
-            Size::new(bounds.width, bounds.height),
-            &captions,
-            &rules,
-        );
         for dep in self.plan.dependencies() {
             let a = geometry.iter().find(|b| b.task == dep.predecessor);
             let b = geometry.iter().find(|b| b.task == dep.successor);
             if let (Some(a), Some(b)) = (a, b) {
-                let from_end = matches!(
-                    dep.kind,
-                    GanttDependencyKind::FinishStart | GanttDependencyKind::FinishFinish
-                );
-                let to_end = matches!(
-                    dep.kind,
-                    GanttDependencyKind::FinishFinish | GanttDependencyKind::StartFinish
-                );
-                let x1 = bounds.x + a.bounds.x + if from_end { a.bounds.width } else { 0.0 };
-                let x2 = bounds.x + b.bounds.x + if to_end { b.bounds.width } else { 0.0 };
-                let y1 = bounds.y + a.bounds.y + a.bounds.height * 0.5;
-                let y2 = bounds.y + b.bounds.y + b.bounds.height * 0.5;
-                let mid = (x1 + x2) * 0.5;
-                paint.stroke_path(
-                    &[
-                        StrokeSegment {
-                            start: Point::new(x1, y1),
-                            end: Point::new(mid, y1),
-                        },
-                        StrokeSegment {
-                            start: Point::new(mid, y1),
-                            end: Point::new(mid, y2),
-                        },
-                        StrokeSegment {
-                            start: Point::new(mid, y2),
-                            end: Point::new(x2, y2),
-                        },
-                    ],
-                    bounds,
-                    1.0,
-                    ui.theme().tokens().muted,
-                );
+                let connected = self.selected == Some(a.task) || self.selected == Some(b.task);
+                let ink = if connected {
+                    tokens.focus
+                } else if contrast {
+                    tokens.text
+                } else if a.critical && b.critical {
+                    theme.indicator_colors().danger
+                } else {
+                    tokens.muted
+                };
+                let segments =
+                    dependency_path(a.bounds, b.bounds, dep.kind, Point::new(bounds.x, bounds.y));
+                paint.stroke_path(&segments, bounds, if connected { 2. } else { 1.35 }, ink);
             }
         }
         ui.set_custom_scene(self.timeline, paint)?;
@@ -900,5 +968,280 @@ impl GanttControl {
             ui.commands_mut().unregister(&id);
         }
         ui.remove(self.container)
+    }
+}
+
+/// UTC projection shared by bars, labelled ticks and day boundaries.
+struct TimeAxis {
+    start: i64,
+    span: f64,
+    zoom: f64,
+    offset: f64,
+    width: f32,
+}
+impl TimeAxis {
+    fn x(&self, instant: i64) -> f32 {
+        14. + ((((i128::from(instant) - i128::from(self.start)) as f64 / self.span) - self.offset)
+            * self.zoom) as f32
+            * (self.width - 28.).max(1.)
+    }
+    fn ticks(&self) -> Vec<(f32, String)> {
+        let left = i128::from(self.start) + (self.span * self.offset).floor() as i128;
+        let right = left + (self.span / self.zoom).ceil() as i128;
+        let minimum = self.span / self.zoom * 74. / f64::from((self.width - 28.).max(1.));
+        let step = [
+            1, 5, 10, 15, 30, 60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400,
+            172800, 604800, 1209600,
+        ]
+        .into_iter()
+        .find(|&n| n as f64 >= minimum);
+        let mut ticks = Vec::new();
+        let mut push = |v: i128, step: i128| {
+            let Ok(seconds) = i64::try_from(v) else {
+                return;
+            };
+            let Ok(stamp) = ScheduleInstant(seconds).utc() else {
+                return;
+            };
+            let d = stamp.date();
+            let time = stamp.time();
+            let label = if step == 0 {
+                format!("{:02}.{:04}", d.month(), d.year())
+            } else if step < 60 {
+                format!(
+                    "{:02}:{:02}:{:02}",
+                    time.hour(),
+                    time.minute(),
+                    time.second()
+                )
+            } else if step < 86400 && v.rem_euclid(86400) != 0 {
+                format!("{:02}:{:02}", time.hour(), time.minute())
+            } else {
+                format!("{} {:02}.{:02}", weekday(d), d.day(), d.month())
+            };
+            ticks.push((self.x(seconds), label));
+        };
+        if let Some(step) = step {
+            let origin = if step >= 604800 { 4 * 86400 } else { 0 };
+            let mut tick = left + (origin - left).rem_euclid(step);
+            while tick <= right {
+                push(tick, step);
+                tick += step;
+            }
+        } else if let Ok(seconds) = i64::try_from(left)
+            && let Ok(local) = ScheduleInstant(seconds).utc()
+        {
+            let months = [
+                1, 2, 3, 6, 12, 24, 60, 120, 240, 600, 1200, 6000, 12000, 120000,
+            ]
+            .into_iter()
+            .find(|n| f64::from(*n) * 28. * 86400. >= minimum)
+            .unwrap_or(120000);
+            let d = local.date();
+            let month = i32::from(d.year()) * 12 + i32::from(d.month()) - 1;
+            let mut cursor = month + (-month).rem_euclid(months);
+            while cursor < 120000 {
+                let Ok(first) = DateValue::new((cursor / 12) as u16, (cursor % 12 + 1) as u8, 1)
+                else {
+                    break;
+                };
+                let Ok(midnight) = TimeValue::new(0, 0, 0, 0) else {
+                    break;
+                };
+                let Ok(date) = ScheduleInstant::from_utc(first, midnight) else {
+                    break;
+                };
+                let tick = i128::from(date.0);
+                if tick > right {
+                    break;
+                }
+                if tick >= left {
+                    push(tick, 0);
+                }
+                cursor += months;
+            }
+        }
+        ticks
+    }
+
+    fn paint(
+        &self,
+        ui: &mut Controls,
+        scene: &mut Scene,
+        b: Rect,
+        edge: Color,
+    ) -> Result<(), ControlError> {
+        let t = ui.theme().tokens();
+        let contrast = ui.theme().is_high_contrast();
+        let header = Rect::new(b.x, b.y, b.width, b.height.min(32.));
+        scene.fill(
+            header,
+            if contrast {
+                t.surface
+            } else {
+                mix(t.surface, t.text, 0.045)
+            },
+        );
+        let mut previous = b.x;
+        for (x, label) in self.ticks() {
+            let x = x + b.x;
+            if x < b.x || x >= b.x + b.width {
+                continue;
+            }
+            scene.fill(Rect::new(x, b.y, 1., b.height), edge);
+            if b.width < 72. {
+                continue;
+            }
+            let width = ui
+                .measure_styled_text(
+                    &label,
+                    256.,
+                    crate::TextStyle {
+                        font_size: Some(12.),
+                        font_weight: Some(500),
+                        wrap: false,
+                        ..Default::default()
+                    },
+                )?
+                .width
+                .ceil()
+                + 2.;
+            if width + 8. > b.width {
+                continue;
+            }
+            let left = (x - width * 0.5).clamp(b.x + 3., b.x + b.width - width - 3.);
+            if left < previous {
+                continue;
+            }
+            line(
+                ui,
+                scene,
+                &label,
+                Rect::new(left, b.y, width, header.height),
+                t.text,
+                12.,
+                500,
+            )?;
+            previous = left + width + 6.;
+        }
+        if previous == b.x && b.width >= 56. {
+            let first = (i128::from(self.start) + (self.span * self.offset) as i128)
+                .clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+            line(
+                ui,
+                scene,
+                &utc_text(ScheduleInstant(first as i64)),
+                Rect::new(b.x + 8., b.y, b.width - 12., header.height),
+                t.text,
+                12.,
+                500,
+            )?;
+        }
+        scene.fill(Rect::new(b.x, b.y + header.height - 1., b.width, 1.), edge);
+        scene.fill(Rect::new(b.x, b.y, 1., b.height), edge);
+        Ok(())
+    }
+}
+
+pub(super) fn dependency_path(
+    a: Rect,
+    b: Rect,
+    kind: GanttDependencyKind,
+    origin: Point,
+) -> Vec<StrokeSegment> {
+    let from_end = matches!(
+        kind,
+        GanttDependencyKind::FinishStart | GanttDependencyKind::FinishFinish
+    );
+    let to_end = matches!(
+        kind,
+        GanttDependencyKind::FinishFinish | GanttDependencyKind::StartFinish
+    );
+    let port = |r: Rect, end: bool| {
+        Point::new(
+            origin.x + r.x + if end { r.width } else { 0. },
+            origin.y + r.y + r.height * 0.5,
+        )
+    };
+    let from = port(a, from_end);
+    let to = port(b, to_end);
+    let s = if from_end { 1. } else { -1. };
+    let t = if to_end { 1. } else { -1. };
+    let mut points = vec![from];
+    if s == t || (to.x - from.x) * s >= 16. {
+        let mid = if s != t {
+            (from.x + to.x) * 0.5
+        } else if s > 0. {
+            from.x.max(to.x) + 9.
+        } else {
+            from.x.min(to.x) - 9.
+        };
+        points.extend([Point::new(mid, from.y), Point::new(mid, to.y)]);
+    } else {
+        // Use the gap beside the source row to turn around overlapping bars.
+        let y = from.y + (to.y - from.y).signum() * (a.height * 0.5 + 3.);
+        let x1 = from.x + s * 8.;
+        let x2 = to.x + t * 8.;
+        points.extend([
+            Point::new(x1, from.y),
+            Point::new(x1, y),
+            Point::new(x2, y),
+            Point::new(x2, to.y),
+        ]);
+    }
+    points.push(to);
+    let mut segments = points
+        .windows(2)
+        .map(|p| StrokeSegment {
+            start: p[0],
+            end: p[1],
+        })
+        .collect::<Vec<_>>();
+    for dy in [-3.5, 3.5] {
+        segments.push(StrokeSegment {
+            start: Point::new(to.x + t * 5., to.y + dy),
+            end: to,
+        });
+    }
+    segments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn axis_ticks_track_calendar_scale_and_stay_separated() {
+        let mut axis = TimeAxis {
+            start: parse_utc("19.10.2026 06:00:00").unwrap().0,
+            span: 16. * 86400.,
+            zoom: 1.,
+            offset: 0.,
+            width: 500.,
+        };
+        let weekly = axis.ticks();
+        assert_eq!(
+            weekly.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
+            ["Пн 26.10", "Пн 02.11"]
+        );
+        axis.width = 840.;
+        for zoom in [1., 2., 4., 8., 16., 32., 64.] {
+            axis.zoom = zoom;
+            axis.offset = 0.25f64.min(1. - 1. / zoom);
+            let ticks = axis.ticks();
+            assert!(ticks.len() >= 4);
+            assert!(ticks.windows(2).all(|p| p[1].0 - p[0].0 >= 73.9));
+            if zoom >= 8. {
+                assert!(ticks.iter().any(|(_, s)| s.contains(':')));
+            }
+        }
+        axis.span = 365. * 86400.;
+        axis.zoom = 1.;
+        axis.offset = 0.;
+        let monthly = axis.ticks();
+        assert_eq!(monthly[0].1, "11.2026");
+        assert_eq!(monthly[1].1, "01.2027");
+        axis.start = i64::MIN;
+        axis.span = u64::MAX as f64;
+        assert!(axis.ticks().is_empty());
     }
 }

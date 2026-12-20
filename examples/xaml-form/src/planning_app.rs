@@ -34,6 +34,14 @@ fn schedule() -> Result<SchedulingModel, String> {
             id: ScheduleResourceId(2),
             label: "Дизайн".into(),
         }),
+        ScheduleChange::PutResource(ScheduleResource {
+            id: ScheduleResourceId(3),
+            label: "Тестирование".into(),
+        }),
+        ScheduleChange::PutResource(ScheduleResource {
+            id: ScheduleResourceId(4),
+            label: "Поддержка".into(),
+        }),
     ];
     for (id, title, from, to, resources, repeat) in [
         (
@@ -66,6 +74,54 @@ fn schedule() -> Result<SchedulingModel, String> {
             "2026-10-22T14:00:00",
             "2026-10-22T16:00:00",
             vec![ScheduleResourceId(1)],
+            false,
+        ),
+        (
+            5,
+            "Проверка форм",
+            "2026-10-19T13:00:00",
+            "2026-10-19T14:30:00",
+            vec![ScheduleResourceId(3)],
+            false,
+        ),
+        (
+            6,
+            "Сверка результатов",
+            "2026-10-21T11:00:00",
+            "2026-10-21T12:15:00",
+            vec![ScheduleResourceId(1), ScheduleResourceId(3)],
+            false,
+        ),
+        (
+            7,
+            "Приёмка сборки",
+            "2026-10-23T09:00:00",
+            "2026-10-23T11:00:00",
+            vec![ScheduleResourceId(3)],
+            false,
+        ),
+        (
+            8,
+            "Разбор обращений",
+            "2026-10-19T14:00:00",
+            "2026-10-19T15:00:00",
+            vec![ScheduleResourceId(4)],
+            false,
+        ),
+        (
+            9,
+            "База знаний",
+            "2026-10-21T10:00:00",
+            "2026-10-21T12:30:00",
+            vec![ScheduleResourceId(4)],
+            false,
+        ),
+        (
+            10,
+            "Обучение команды",
+            "2026-10-23T13:00:00",
+            "2026-10-23T15:00:00",
+            vec![ScheduleResourceId(4), ScheduleResourceId(2)],
             false,
         ),
     ] {
@@ -117,6 +173,12 @@ fn plan() -> Result<GanttPlan, String> {
         (5, Some(4), "Редакторы", 16, 20),
         (6, Some(4), "Доступность", 8, 0),
         (7, None, "Проверка и выпуск", 16, 0),
+        (8, Some(1), "Сценарии работы", 10, 90),
+        (9, Some(1), "Тестовые данные", 10, 50),
+        (10, Some(4), "Справка", 12, 15),
+        (11, Some(7), "Приёмочные тесты", 12, 0),
+        (12, Some(7), "Документация", 14, 0),
+        (13, Some(7), "Публикация", 8, 0),
     ]
     .into_iter()
     .map(|(id, parent, title, hours, progress)| GanttTask {
@@ -141,6 +203,13 @@ fn plan() -> Result<GanttPlan, String> {
         (4, 6),
         (5, 7),
         (6, 7),
+        (1, 8),
+        (2, 9),
+        (4, 10),
+        (7, 11),
+        (7, 12),
+        (11, 13),
+        (12, 13),
     ]
     .into_iter()
     .map(|(a, b)| GanttDependency {
@@ -196,7 +265,6 @@ impl PlanningDemo {
                     "План задач и зависимости",
                 )
                 .map_err(error)?;
-            form.ui.set_label(form.find_name("PlanningHint").unwrap(),"Дерево и временная шкала используют одни ключи. Красная рамка отмечает критический путь; изменения применяются атомарно.").map_err(error)?;
             View::Gantt(Box::new(
                 GanttControl::mount(&mut form.ui, host, plan()?, style).map_err(error)?,
             ))
@@ -340,6 +408,59 @@ impl DesktopApp for PlanningDemo {
     }
     fn update(&mut self, size: Size, scale: f32) -> Result<(), String> {
         self.process()?;
+        let date = |d: DateValue| format!("{:02}.{:02}.{:04}", d.day(), d.month(), d.year());
+        let hint = match &self.view {
+            View::Scheduler(sc) => {
+                let s = sc.state();
+                let period = match s.settings().mode {
+                    SchedulerMode::Day => date(s.settings().anchor),
+                    SchedulerMode::Month => format!(
+                        "{:02}.{:04}",
+                        s.settings().anchor.month(),
+                        s.settings().anchor.year()
+                    ),
+                    _ => format!(
+                        "{} — {}",
+                        date(s.days()[0].0),
+                        date(s.days().last().unwrap().0)
+                    ),
+                };
+                format!(
+                    "{period}   ·   Москва   ·   Встреч в периоде {}   ·   Ресурсов {}",
+                    s.occurrences().len(),
+                    s.model().resources().count()
+                )
+            }
+            View::Gantt(g) => {
+                let plan = g.plan();
+                let first = plan
+                    .tasks()
+                    .filter_map(|t| plan.placement(t.id))
+                    .map(|p| p.start)
+                    .min();
+                let last = plan
+                    .tasks()
+                    .filter_map(|t| plan.placement(t.id))
+                    .map(|p| p.end)
+                    .max();
+                let period = match (
+                    first.and_then(|v| v.utc().ok()),
+                    last.and_then(|v| v.utc().ok()),
+                ) {
+                    (Some(a), Some(b)) => format!("{} — {}   ·   ", date(a.date()), date(b.date())),
+                    _ => String::new(),
+                };
+                format!(
+                    "{period}UTC   ·   Задач {}   ·   Масштаб {:.0}%",
+                    plan.tasks().count(),
+                    g.time_view().0 * 100.
+                )
+            }
+        };
+        self.form
+            .ui
+            .set_label(self.form.find_name("PlanningHint").unwrap(), hint)
+            .map_err(error)?;
         for _ in 0..3 {
             self.form.update(size, scale)?;
             let changed = match &mut self.view {
@@ -403,11 +524,104 @@ impl DesktopApp for PlanningDemo {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires a hardware GPU adapter"]
+    fn render_planning_visual_states() {
+        use rust_desktop_ui_controls::{SchedulerEditScope, SemanticAction};
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("planning"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for (state, mode) in [
+                ("form", Some(3)),
+                ("day", Some(0)),
+                ("week", Some(1)),
+                ("month", Some(2)),
+                ("meeting", Some(0)),
+                ("edit", Some(3)),
+                ("compact", Some(1)),
+                ("gantt", None),
+                ("task", None),
+                ("zoom", None),
+                ("draft", None),
+                ("small", None),
+            ] {
+                let size = if matches!(state, "compact" | "small" | "edit") {
+                    Size::new(780., 620.)
+                } else {
+                    Size::new(1180., 920.)
+                };
+                let mut definition = crate::generated_planning::window_definition();
+                definition.theme = theme;
+                let mut app = PlanningDemo::new(definition, mode.is_none(), false).unwrap();
+                app.form.ui.set_visual_transitions(false);
+                if let Some(index) = mode {
+                    app.preview_mode(index).unwrap();
+                }
+                app.update(size, 1.).unwrap();
+                let ui = &mut app.form.ui;
+                match &mut app.view {
+                    View::Scheduler(sc) if matches!(state, "meeting" | "edit") => {
+                        let key = sc.geometry().unwrap().appointments[0].key;
+                        ui.perform_action(
+                            sc.appointment_widget(key).unwrap(),
+                            SemanticAction::Activate,
+                            None,
+                        )
+                        .unwrap();
+                        sc.process(ui).unwrap();
+                        assert_eq!(sc.state().selected(), Some(key.occurrence));
+                        if state == "edit" {
+                            sc.begin_edit(ui, SchedulerEditScope::Instance).unwrap();
+                        }
+                    }
+                    View::Gantt(g) if matches!(state, "task" | "zoom" | "draft") => {
+                        g.select(ui, Some(GanttTaskId(4))).unwrap();
+                        if state == "zoom" {
+                            g.set_time_view(4., 0.22).unwrap();
+                        }
+                        if state == "draft" {
+                            g.begin_edit(ui).unwrap();
+                        }
+                    }
+                    _ => {}
+                }
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sample_schedule_and_plan_validate_with_real_overlap_and_critical_path() {
         let model = schedule().unwrap();
-        assert_eq!(model.series_iter().count(), 4);
+        assert_eq!(model.series_iter().count(), 10);
         let p = plan().unwrap();
-        assert_eq!(p.tasks().count(), 7);
+        assert_eq!(p.tasks().count(), 13);
         assert!(p.tasks().any(|t| p.placement(t.id).unwrap().critical));
         assert!(p.tasks().any(|t| !p.placement(t.id).unwrap().critical));
     }
