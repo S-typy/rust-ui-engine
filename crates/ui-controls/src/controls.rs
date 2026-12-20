@@ -3167,6 +3167,8 @@ impl Controls {
         }
         if menu {
             self.close_popup()?;
+        } else {
+            self.finish_toolbar_command(id)?;
         }
         Ok(())
     }
@@ -3864,6 +3866,10 @@ impl Controls {
                     control.inspector_part,
                     Some(property_grid::InspectorPart::ColorCell { .. })
                 );
+                let more = self.is_bar_more(id);
+                let header = self.is_menu_header(id);
+                let list_item = self.is_bar_list_item(id);
+                let bar_open = (header || more) && self.popup_expanded(id) == Some(true);
                 let indicator = matches!(control.kind, Kind::CheckBox | Kind::Radio { .. });
                 let radio = matches!(control.kind, Kind::Radio { .. });
                 let mut style = if indicator {
@@ -3898,6 +3904,16 @@ impl Controls {
                 {
                     style.background = self.theme.indicator_fill(state.hovered, state.pressed);
                     style.foreground = self.theme.on_accent();
+                }
+                if bar_open
+                    && self.theme.uses_fluent_shades()
+                    && state.enabled
+                    && control.button_style.normal.background.is_none()
+                {
+                    style.background = self.theme.selection_fill(state.hovered, state.pressed);
+                    if !control.has_foreground_override() {
+                        style.foreground = tokens.focus;
+                    }
                 }
                 if control.split_owner.is_some() {
                     // The container owns the common hover/checked surface. Only
@@ -3991,6 +4007,20 @@ impl Controls {
                     indicator,
                     radio,
                 );
+                if header
+                    && bar_open
+                    && self.theme.uses_fluent_shades()
+                    && !list_item
+                    && bounds.width > 20.
+                {
+                    let line = Rect::new(
+                        bounds.x + 10.,
+                        bounds.y + bounds.height - 2.,
+                        bounds.width - 20.,
+                        2.,
+                    );
+                    self.scene.rounded_fill(line, clip, 1., tokens.focus);
+                }
                 if control.button_chrome == ButtonChrome::Tab && state.checked {
                     let inset = 8.0_f32.min(bounds.width * 0.5);
                     let line = Rect::new(
@@ -4039,7 +4069,7 @@ impl Controls {
                 let text_bounds = popup::paint_indicator(
                     &mut self.scene,
                     control,
-                    expanded.filter(|_| !stacked),
+                    expanded.filter(|_| !stacked && !more),
                     text_bounds,
                     clip,
                     style.foreground,
@@ -4070,6 +4100,7 @@ impl Controls {
                             && style.foreground == tokens.focus)))
                     .then_some(self.theme);
                 if control.button_content_layout != ButtonContentLayout::Leading
+                    || list_item && control.button_icon.is_some()
                     || control.ribbon_command
                 {
                     let label = if control.ribbon_command {
@@ -4090,7 +4121,7 @@ impl Controls {
                         button_presentation::ContentPresentation {
                             icon: control.button_icon,
                             layout: control.button_content_layout,
-                            start_aligned: control.ribbon_command,
+                            start_aligned: control.ribbon_command || list_item,
                             disclosure: expanded.filter(|_| stacked),
                             icon_theme,
                             top_aligned: control.split_owner.is_some_and(|owner| {
@@ -4141,6 +4172,7 @@ impl Controls {
                             400
                         },
                         align: if indicator
+                            || list_item
                             || color_cell
                             || matches!(
                                 control.inspector_part,

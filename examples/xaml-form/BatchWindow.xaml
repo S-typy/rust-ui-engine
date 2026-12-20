@@ -29,9 +29,11 @@
     <ToolBar x:Name="Commands" Grid.Row="2" Key="document">
       <Button Content="Подтвердить" Command="Confirm" Icon="Check" Width="150"/>
       <ToggleButton Content="Закрепить" Command="Pin" Icon="Pin" Width="130"/>
-      <TextBox x:Name="ToolbarSearch" Text="Поиск в документе" Width="260"/>
-      <Button Content="Светлая" Command="Light" Width="110"/>
-      <Button Content="Тёмная" Command="Dark" Width="110"/>
+      <Separator Orientation="Vertical" Width="9"/>
+      <TextBox x:Name="ToolbarSearch" PlaceholderText="Поиск в документе" AutomationName="Поиск в документе" Width="260"/>
+      <Separator Orientation="Vertical" Width="9"/>
+      <Button Content="Светлая" Command="Light" Icon="Sun" Width="116"/>
+      <Button Content="Тёмная" Command="Dark" Icon="Moon" Width="116"/>
       <Button Content="Крупно" Command="Touch" Width="110"/>
     </ToolBar>
     <SplitContainer x:Name="Workspace" Grid.Row="3" Ratio="0.43" FirstMinSize="280" SecondMinSize="360">

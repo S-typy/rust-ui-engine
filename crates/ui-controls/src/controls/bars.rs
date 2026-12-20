@@ -1,9 +1,13 @@
 //! Retained command bars and their explicit, bounded layout persistence.
 use super::*;
+use rust_desktop_ui_core::Align;
 use serde::{Deserialize, Serialize};
 
 const MAX_BARS: usize = 32;
 const MAX_ITEMS: usize = 128;
+const BAR_GAP: f32 = 2.0;
+const MORE_WIDTH: f32 = 32.0;
+const LIST_GAP: f32 = 2.0;
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
@@ -181,9 +185,74 @@ impl HostHeight {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Slot {
+    Hidden,
+    Strip,
+    List,
+}
+
+// Each separator starts a group. Drop redundant rules and reserve the trigger
+// only after checking the exact fit of the complete row. A group that cannot
+// fit even on an empty row may split between commands.
+fn tool_slots(items: &[(f32, bool, bool)], capacity: f32) -> Vec<Slot> {
+    let mut order = Vec::new();
+    let mut divider = None;
+    let mut total = 0.;
+    let mut plan = vec![Slot::Hidden; items.len()];
+    for (i, &(width, visible, separator)) in items.iter().enumerate() {
+        if !visible {
+            continue;
+        }
+        if separator {
+            if !order.is_empty() {
+                divider = Some(i);
+            }
+            continue;
+        }
+        if let Some(key) = divider.take() {
+            total += items[key].0 + BAR_GAP;
+            order.push(key);
+        }
+        order.push(i);
+        total += width + BAR_GAP;
+    }
+    let mut split = order.len();
+    if total - BAR_GAP > capacity {
+        let available = (capacity - MORE_WIDTH - BAR_GAP).max(0.);
+        let mut used = 0.;
+        let mut boundary = None;
+        for (i, &key) in order.iter().enumerate() {
+            let (width, _, separator) = items[key];
+            if separator {
+                boundary = Some(i);
+            }
+            if used + width > available {
+                split = boundary.unwrap_or(i);
+                break;
+            }
+            used += width + BAR_GAP;
+        }
+    }
+    for (i, &key) in order.iter().enumerate() {
+        plan[key] = if i < split {
+            Slot::Strip
+        } else if i == split && items[key].2 {
+            Slot::Hidden
+        } else {
+            Slot::List
+        };
+    }
+    plan
+}
+
 #[derive(Clone)]
 struct MenuStrip {
     handle: MenuBar,
+    content: WidgetId,
+    more: WidgetId,
+    flyout: Flyout,
+    viewer: ScrollViewer,
     height: HostHeight,
 }
 
@@ -323,16 +392,22 @@ impl Controls {
             bar.handle.content == id
                 || bar.handle.overflow == id
                 || bar.items.iter().any(|item| item.host == id)
-        }) || self.bars.managers.values().any(|manager| {
-            [
-                manager.handle.content,
-                manager.handle.top,
-                manager.handle.bottom,
-                manager.handle.left,
-                manager.handle.right,
-            ]
-            .contains(&id)
-        }) {
+        }) || self
+            .bars
+            .menus
+            .values()
+            .any(|menu| menu.more == id || menu.content == id)
+            || self.bars.managers.values().any(|manager| {
+                [
+                    manager.handle.content,
+                    manager.handle.top,
+                    manager.handle.bottom,
+                    manager.handle.left,
+                    manager.handle.right,
+                ]
+                .contains(&id)
+            })
+        {
             Err(invalid(
                 "Remove the bar or manager, not one of its required hosts",
             ))
@@ -340,6 +415,66 @@ impl Controls {
             Ok(())
         }
     }
+    fn bar_overflow(
+        &mut self,
+        container: WidgetId,
+        label: &str,
+    ) -> Result<(WidgetId, Flyout, ScrollViewer), ControlError> {
+        let more = self.button(
+            container,
+            label,
+            None,
+            LayoutStyle {
+                width: Length::Px(MORE_WIDTH),
+                height: Length::Percent(1.),
+                flex_shrink: 0.,
+                ..Default::default()
+            },
+        )?;
+        self.set_button_icon(
+            more,
+            Some(crate::ButtonIcon::new(IconSymbol::MoreHorizontal)),
+        )?;
+        self.set_button_content_layout(more, ButtonContentLayout::IconOnly)?;
+        self.set_button_chrome(more, ButtonChrome::Flat)?;
+        self.set_button_style(
+            more,
+            ButtonStyle {
+                padding: Some(Edges::all(2.)),
+                ..Default::default()
+            },
+        )?;
+        let flyout = self.flyout(more, Size::new(240., 120.))?;
+        self.set_button_flyout(more, flyout)?;
+        let viewer = self.scroll_view(
+            flyout.content,
+            LayoutStyle {
+                width: Length::Percent(1.),
+                height: Length::Percent(1.),
+                ..Default::default()
+            },
+            104.,
+        )?;
+        // The rounded flyout owns the fill, including the scrollable rows.
+        self.set_surface(viewer.viewport, SurfaceKind::Transparent)?;
+        self.set_surface(viewer.content, SurfaceKind::Transparent)?;
+        self.edit_props(viewer.content, |p| {
+            p.style.gap = LIST_GAP;
+            p.style.padding = Edges::default();
+        })?;
+        self.edit_props(viewer.viewport, |p| p.focusable = false)?;
+        self.edit_props(more, |p| {
+            p.visible = false;
+            p.collapsed = true;
+        })?;
+        Ok((more, flyout, viewer))
+    }
+
+    /// The menu strip's overflow trigger. It is collapsed when all headers fit.
+    pub fn menu_bar_overflow_button(&self, menu: &MenuBar) -> Option<WidgetId> {
+        self.bars.menus.get(&menu.container).map(|s| s.more)
+    }
+
     /// A persistent horizontal menu strip. Arrow keys traverse the strip;
     /// Up/Down/Enter open its menus through the common menu lifecycle.
     pub fn menu_bar(
@@ -362,10 +497,23 @@ impl Controls {
         }
         style.validate().map_err(invalid)?;
         style.kind = LayoutKind::Flex(Axis::Horizontal);
+        style.gap = BAR_GAP;
         let mut height = HostHeight::new(style.height, self.theme.tokens().control_height);
         style.height = height.resolve(self.theme.tokens().control_height);
         let container = self.transparent_panel(parent, style)?;
         self.set_role(container, Role::MenuBar);
+        let content = self.transparent_panel(
+            container,
+            LayoutStyle {
+                kind: LayoutKind::Flex(Axis::Horizontal),
+                width: Length::Px(0.),
+                height: Length::Percent(1.),
+                flex_grow: 1.,
+                gap: BAR_GAP,
+                ..Default::default()
+            },
+        )?;
+        let (more, flyout, viewer) = self.bar_overflow(container, "More menus")?;
         let mut buttons = Vec::new();
         for item in items {
             let width = self
@@ -380,7 +528,7 @@ impl Controls {
                 .ceil()
                 + 20.0;
             let button = self.dropdown_button(
-                container,
+                content,
                 &item.label,
                 &item.entries,
                 LayoutStyle {
@@ -402,6 +550,10 @@ impl Controls {
             container,
             MenuStrip {
                 handle: handle.clone(),
+                content,
+                more,
+                flyout,
+                viewer,
                 height,
             },
         );
@@ -477,11 +629,17 @@ impl Controls {
             }
         }
         style.kind = LayoutKind::Flex(Axis::Horizontal);
-        style.gap = 2.0;
+        style.gap = BAR_GAP;
+        style.align = Align::Center;
+        if style.padding == Edges::default() {
+            style.padding.left = 6.;
+            style.padding.right = 6.;
+        }
         let mut docked_height =
             HostHeight::new(style.height, self.theme.tokens().control_height + 8.0);
         style.height = docked_height.resolve(self.theme.tokens().control_height + 8.0);
         let container = self.panel(parent, style)?;
+        self.set_surface(container, SurfaceKind::Card)?;
         self.set_role(container, Role::ToolBar);
         self.set_automation_name(container, &key)?;
         let content = self.transparent_panel(
@@ -491,39 +649,12 @@ impl Controls {
                 width: Length::Px(0.0),
                 height: Length::Percent(1.0),
                 flex_grow: 1.0,
-                gap: 2.0,
+                gap: BAR_GAP,
+                align: Align::Center,
                 ..Default::default()
             },
         )?;
-        let overflow = self.button(
-            container,
-            "More commands",
-            None,
-            LayoutStyle {
-                width: Length::Px(32.0),
-                height: Length::Percent(1.0),
-                flex_shrink: 0.0,
-                ..Default::default()
-            },
-        )?;
-        self.set_button_icon(
-            overflow,
-            Some(crate::ButtonIcon::new(IconSymbol::ChevronDown)),
-        )?;
-        self.set_button_content_layout(overflow, ButtonContentLayout::IconOnly)?;
-        self.set_button_chrome(overflow, ButtonChrome::Flat)?;
-        let flyout = self.flyout(overflow, Size::new(320.0, 240.0))?;
-        self.set_button_flyout(overflow, flyout)?;
-        let overflow_viewer = self.scroll_view(
-            flyout.content,
-            LayoutStyle {
-                width: Length::Percent(1.0),
-                height: Length::Percent(1.0),
-                ..Default::default()
-            },
-            240.0,
-        )?;
-        self.edit_props(overflow_viewer.content, |props| props.style.gap = 6.0)?;
+        let (overflow, flyout, overflow_viewer) = self.bar_overflow(container, "More commands")?;
         let handle = ToolBar {
             container,
             content,
@@ -580,6 +711,15 @@ impl Controls {
                     *widget
                 }
             };
+            // XAML embeds existing controls, including regular buttons. Keep
+            // authored colors, templates, links and primary actions intact.
+            let c = &self.controls[&widget];
+            if matches!(c.kind, Kind::Button | Kind::Toggle)
+                && c.button_chrome == ButtonChrome::Standard
+                && c.button_style == ButtonStyle::default()
+            {
+                self.set_button_chrome(widget, ButtonChrome::Flat)?;
+            }
             retained.push(Item {
                 definition: definition.clone(),
                 host,
@@ -916,53 +1056,150 @@ impl Controls {
         }
         Ok(())
     }
-    pub(super) fn sync_bars(&mut self) -> Result<(), ControlError> {
-        let menus: Vec<_> = self.bars.menus.values().cloned().collect();
-        for menu in menus {
-            let Some(node) = self.runtime.tree().node(menu.handle.container) else {
-                continue;
-            };
-            let mut height = menu.height;
-            height.observe(node.props.style.height);
-            let desired = height.resolve(self.theme.tokens().control_height);
-            if node.props.style.height != desired {
-                self.edit_props(menu.handle.container, |props| props.style.height = desired)?;
-            }
-            self.bars
-                .menus
-                .get_mut(&menu.handle.container)
-                .unwrap()
-                .height = height;
+    // The flyout has its own eight-unit inset. The scroll area has none,
+    // so the last row ends exactly at the scroll limit at every density.
+    fn arrange_bar_list(
+        &mut self,
+        button: WidgetId,
+        flyout: Flyout,
+        viewer: ScrollViewer,
+        width: f32,
+        extent: f32,
+    ) -> Result<(), ControlError> {
+        let shown = extent > 0.;
+        let height = self.theme.tokens().control_height;
+        if !shown && self.flyout_is_open(flyout) {
+            self.close_flyout_preserving_focus(flyout)?;
         }
-        let headers: Vec<_> = self
-            .bars
-            .menus
-            .values()
-            .flat_map(|bar| bar.handle.items.iter().copied())
-            .collect();
-        for id in headers {
-            let Some(control) = self.controls.get(&id) else {
-                continue;
-            };
-            let label = control.label.clone();
-            let style = control.button_style;
-            let icon = control.button_icon;
-            let layout = control.button_content_layout;
-            // Disclosure space is additional to the exact content plan, which
-            // already includes font metrics, icon spacing and style padding.
+        self.edit_props(button, |p| {
+            p.visible = shown;
+            p.collapsed = !shown;
+            p.style.height = Length::Px(height);
+        })?;
+        self.set_scroll_extent(viewer.viewport, extent.max(1.))?;
+        self.set_flyout_placement(
+            flyout,
+            Size::new((width + 16.).min(16384.), (extent + 16.).clamp(32., 16384.)),
+            FlyoutPlacement::Below,
+        )
+    }
+
+    fn sync_menu_strip(&mut self, mut menu: MenuStrip) -> Result<(), ControlError> {
+        let owner = menu.handle.container;
+        let Some(node) = self.runtime.tree().node(owner) else {
+            return Ok(());
+        };
+        let height = self.theme.tokens().control_height;
+        let current = node.props.style.height;
+        let padding = node.props.style.padding.horizontal();
+        menu.height.observe(current);
+        let desired = menu.height.resolve(height);
+        if current != desired {
+            self.edit_props(owner, |p| p.style.height = desired)?;
+        }
+        self.bars.menus.get_mut(&owner).unwrap().height = menu.height;
+        let Some(bounds) = self.runtime.bounds(owner) else {
+            return Ok(());
+        };
+        let available = (bounds.width - padding).max(0.);
+        let mut widths = Vec::new();
+        let mut total = 0.;
+        for &id in &menu.handle.items {
+            let c = &self.controls[&id];
+            let label = c.label.clone();
+            let (style, icon, layout) = (c.button_style, c.button_icon, c.button_content_layout);
             let width = self
-                .measure_button_content(&label, &style, icon, layout, 16_364.0)?
+                .measure_button_content(&label, &style, icon, layout, 16364.)?
                 .width
                 .ceil()
-                + 20.0;
-            if self
-                .runtime
-                .tree()
-                .node(id)
-                .is_some_and(|node| node.props.style.width != Length::Px(width))
-            {
-                self.edit_props(id, |props| props.style.width = Length::Px(width))?;
+                + 20.;
+            let node = self.runtime.tree().node(id).unwrap();
+            let visible = !node.props.collapsed && node.props.visible;
+            if visible {
+                total += width + BAR_GAP;
             }
+            widths.push((id, width, visible));
+        }
+        let limit = if total - BAR_GAP > available {
+            (available - MORE_WIDTH - BAR_GAP).max(0.)
+        } else {
+            available
+        };
+        let mut used = 0.;
+        let mut rows = 0;
+        let mut widest = 160_f32;
+        let mut moved = false;
+        let mut targets = Vec::new();
+        for (id, width, visible) in widths {
+            let in_list = visible && (rows > 0 || used + width > limit);
+            let parent = if in_list {
+                rows += 1;
+                widest = widest.max(width);
+                menu.viewer.content
+            } else {
+                if visible {
+                    used += width + BAR_GAP;
+                }
+                menu.content
+            };
+            moved |= self.runtime.tree().parent(id) != Some(parent);
+            targets.push((id, width, in_list, parent));
+        }
+        let mut changes = Vec::new();
+        let mut refocus = None;
+        for (id, width, in_list, parent) in targets {
+            if moved {
+                if self.runtime.tree().parent(id) != Some(parent) {
+                    if self.menu_root_anchor() == Some(id) {
+                        self.close_popup_from(0, popup::CloseReason::Outside)?;
+                        refocus = Some(id);
+                    }
+                    if self.runtime.focused() == Some(id) {
+                        refocus = Some(id);
+                    }
+                    if in_list && refocus == Some(id) && !self.flyout_is_open(menu.flyout) {
+                        refocus = Some(menu.more);
+                    }
+                }
+                changes.push(Mutation::Reparent { node: id, parent });
+            }
+            let mut style = self.runtime.tree().node(id).unwrap().props.style.clone();
+            if in_list {
+                style.width = Length::Percent(1.);
+            } else {
+                style.width = Length::Px(width);
+            }
+            style.height = Length::Px(height);
+            changes.push(Mutation::SetStyle { node: id, style });
+        }
+        self.runtime.apply(Mutation::Batch(changes))?;
+        if rows == 0 && self.runtime.focused() == Some(menu.more) {
+            refocus = menu
+                .handle
+                .items
+                .iter()
+                .copied()
+                .rev()
+                .find(|id| self.is_enabled(*id));
+        }
+        self.arrange_bar_list(
+            menu.more,
+            menu.flyout,
+            menu.viewer,
+            widest,
+            (rows as f32 * (height + LIST_GAP) - LIST_GAP).max(0.),
+        )?;
+        if let Some(id) = refocus.filter(|id| self.is_enabled(*id)) {
+            self.runtime.apply(Mutation::Focus(Some(id)))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_bars(&mut self) -> Result<(), ControlError> {
+        self.prune_bars();
+        let menus: Vec<_> = self.bars.menus.values().cloned().collect();
+        for menu in menus {
+            self.sync_menu_strip(menu)?;
         }
         let orphans: Vec<_> = self
             .bars
@@ -1058,7 +1295,7 @@ impl Controls {
             let Some(bounds) = self.runtime.bounds(bar.handle.container) else {
                 continue;
             };
-            let mut widths = Vec::with_capacity(bar.items.len());
+            let mut measures = Vec::with_capacity(bar.items.len());
             for item in &bar.items {
                 if let ToolBarItemKind::Command(command) = &item.definition.kind {
                     let label = self.commands.label(command).unwrap_or("").to_owned();
@@ -1067,81 +1304,159 @@ impl Controls {
                         self.set_label(item.widget, label)?;
                     }
                 }
-                widths.push(if item.definition.width > 0.0 {
+                let widget = &self.controls[&item.widget];
+                let separator = matches!(widget.kind, Kind::Separator { .. });
+                let width = if item.definition.width > 0. {
                     item.definition.width
-                } else if let ToolBarItemKind::Command(command) = &item.definition.kind {
-                    let label = self.commands.label(command).unwrap_or("").to_owned();
-                    self.measure_text(&label, 4096.0, false)?.width + 24.0
+                } else if separator {
+                    9.
                 } else {
-                    9.0
-                });
+                    let label = widget.display_label(&self.commands).to_owned();
+                    let (style, icon, layout) = (
+                        widget.button_style,
+                        widget.button_icon,
+                        widget.button_content_layout,
+                    );
+                    self.measure_button_content(&label, &style, icon, layout, 16384.)?
+                        .width
+                        .ceil()
+                        .clamp(1., 16384.)
+                };
+                let visible = item.definition.visible
+                    && !self
+                        .runtime
+                        .tree()
+                        .node(item.widget)
+                        .unwrap()
+                        .props
+                        .collapsed;
+                measures.push((width, visible, separator));
             }
-            let total: f32 = bar
-                .items
-                .iter()
-                .zip(&widths)
-                .filter(|(item, _)| item.definition.visible)
-                .map(|(_, width)| width + 2.0)
-                .sum();
-            let available = (bounds.width - if total > bounds.width { 38.0 } else { 0.0 }).max(0.0);
-            let height = self.theme.tokens().control_height;
-            let mut used = 0.0;
-            let mut overflowed = false;
-            let mut overflow_count = 0;
-            let mut overflow_width = 160.0_f32;
-            let mut mutations = Vec::new();
-            for (item, width) in bar.items.iter().zip(widths) {
-                let in_overflow =
-                    item.definition.visible && (overflowed || used + width > available);
-                if item.definition.visible {
-                    if in_overflow {
-                        overflowed = true;
-                        overflow_count += 1;
-                        overflow_width = overflow_width.max(width);
-                    } else {
-                        used += width + 2.0;
-                    }
-                }
-                let target = if in_overflow {
+            let padding = self
+                .runtime
+                .tree()
+                .node(bar.handle.container)
+                .unwrap()
+                .props
+                .style
+                .padding
+                .horizontal();
+            let slots = tool_slots(&measures, (bounds.width - padding).max(0.));
+            let target = |slot| {
+                if slot == Slot::List {
                     bar.overflow_viewer.content
                 } else {
                     bar.handle.content
+                }
+            };
+            // Reparent appends. Rebuild both ordered lists on a partition
+            // change so that shrinking twice cannot put later commands first.
+            let rearrange = bar.force_order
+                || bar.items.iter().zip(&slots).any(|(item, &slot)| {
+                    self.runtime.tree().parent(item.host) != Some(target(slot))
+                });
+            let height = self.theme.tokens().control_height;
+            let focus = self.runtime.focused();
+            let mut to_more = false;
+            let mut to_strip = false;
+            let mut extent = 0.;
+            let mut widest = 160_f32;
+            let mut mutations = Vec::new();
+            for ((item, (width, _, separator)), slot) in bar.items.iter().zip(measures).zip(slots) {
+                let row_height = if separator && slot == Slot::List {
+                    9.
+                } else {
+                    height
                 };
-                if bar.force_order || self.runtime.tree().parent(item.host) != Some(target) {
+                if slot == Slot::List {
+                    if extent > 0. {
+                        extent += LIST_GAP;
+                    }
+                    extent += row_height;
+                    widest = widest.max(width);
+                }
+                if rearrange {
+                    if self.runtime.tree().parent(item.host) != Some(target(slot))
+                        && focus.is_some_and(|id| self.flyout_descendant(id, item.host))
+                    {
+                        to_more = slot == Slot::List && !self.flyout_is_open(bar.flyout);
+                        to_strip = slot == Slot::Strip && self.flyout_is_open(bar.flyout);
+                    }
                     mutations.push(Mutation::Reparent {
                         node: item.host,
-                        parent: target,
+                        parent: target(slot),
                     });
                 }
                 let mut props = self.runtime.tree().node(item.host).unwrap().props.clone();
-                props.visible = item.definition.visible;
-                props.style.width = Length::Px(width);
-                props.style.height = Length::Px(height);
+                props.visible = slot != Slot::Hidden;
+                props.collapsed = !props.visible;
+                props.style.width = if slot == Slot::List {
+                    Length::Percent(1.)
+                } else {
+                    Length::Px(width)
+                };
+                props.style.height = Length::Px(row_height);
                 mutations.push(Mutation::SetProps {
                     node: item.host,
                     props,
                 });
+                if let Some(mut rule) = self.separator_settings(item.widget).copied() {
+                    rule.orientation = if slot == Slot::List {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    };
+                    self.set_separator_settings(item.widget, rule)?;
+                    let mut style = self
+                        .runtime
+                        .tree()
+                        .node(item.widget)
+                        .unwrap()
+                        .props
+                        .style
+                        .clone();
+                    let inset = if slot == Slot::List {
+                        0.
+                    } else {
+                        (height * 0.2).round()
+                    };
+                    style.width = Length::Percent(1.);
+                    style.height = Length::Px(row_height - 2. * inset);
+                    style.margin.top = inset;
+                    style.margin.bottom = inset;
+                    style.flex_grow = 0.;
+                    mutations.push(Mutation::SetStyle {
+                        node: item.widget,
+                        style,
+                    });
+                }
             }
             self.runtime.apply(Mutation::Batch(mutations))?;
-            self.set_scroll_extent(
-                bar.overflow_viewer.viewport,
-                (overflow_count as f32 * (height + 6.0)).max(1.0),
-            )?;
-            self.set_flyout_placement(
+            self.arrange_bar_list(
+                bar.handle.overflow,
                 bar.flyout,
-                Size::new(
-                    (overflow_width + 16.0).min(16_384.0),
-                    (overflow_count as f32 * (height + 6.0) + 16.0).max(32.0),
-                ),
-                FlyoutPlacement::Below,
+                bar.overflow_viewer,
+                widest,
+                extent,
             )?;
-            if !overflowed && self.flyout_is_open(bar.flyout) {
-                self.close_flyout(bar.flyout)?;
+            if to_more && self.is_enabled(bar.handle.overflow) {
+                self.runtime
+                    .apply(Mutation::Focus(Some(bar.handle.overflow)))?;
+            } else if to_strip && self.flyout_is_open(bar.flyout) {
+                self.close_flyout_preserving_focus(bar.flyout)?;
+            } else if extent == 0.
+                && focus == Some(bar.handle.overflow)
+                && let Some(last) = bar.items.iter().rev().map(|item| item.widget).find(|&id| {
+                    self.is_enabled(id)
+                        && self
+                            .runtime
+                            .tree()
+                            .node(id)
+                            .is_some_and(|n| n.props.focusable)
+                })
+            {
+                self.runtime.apply(Mutation::Focus(Some(last)))?;
             }
-            self.edit_props(bar.handle.overflow, |props| {
-                props.visible = overflowed;
-                props.collapsed = !overflowed;
-            })?;
             self.bars
                 .bars
                 .get_mut(&bar.handle.container)
@@ -1151,9 +1466,10 @@ impl Controls {
         Ok(())
     }
     pub(super) fn prune_bars(&mut self) {
-        self.bars
-            .menus
-            .retain(|id, _| self.runtime.tree().contains(*id));
+        self.bars.menus.retain(|id, m| {
+            m.handle.items.retain(|i| self.runtime.tree().contains(*i));
+            self.runtime.tree().contains(*id)
+        });
         self.bars
             .managers
             .retain(|id, _| self.runtime.tree().contains(*id));
@@ -1171,79 +1487,196 @@ impl Controls {
             owner.bars.retain(|id| self.bars.bars.contains_key(id));
         }
     }
+    pub(super) fn finish_toolbar_command(&mut self, id: WidgetId) -> Result<(), ControlError> {
+        if self.flyout_open()
+            && matches!(self.controls[&id].kind, Kind::Button | Kind::Toggle)
+            && let Some(list) = self
+                .runtime
+                .tree()
+                .parent(id)
+                .and_then(|host| self.runtime.tree().parent(host))
+            && let Some(flyout) = self
+                .bars
+                .bars
+                .values()
+                .find(|b| b.overflow_viewer.content == list)
+                .map(|b| b.flyout)
+        {
+            self.close_flyout(flyout)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_bar_more(&self, id: WidgetId) -> bool {
+        let Some(owner) = self.runtime.tree().parent(id) else {
+            return false;
+        };
+        self.bars
+            .bars
+            .get(&owner)
+            .is_some_and(|b| b.handle.overflow == id)
+            || self.bars.menus.get(&owner).is_some_and(|m| m.more == id)
+    }
+
+    pub(super) fn is_menu_header(&self, id: WidgetId) -> bool {
+        self.controls
+            .get(&id)
+            .is_some_and(|c| c.role == Some(Role::MenuItem))
+            && self
+                .bars
+                .menus
+                .values()
+                .any(|m| m.handle.items.contains(&id))
+    }
+
+    pub(super) fn is_bar_list_item(&self, id: WidgetId) -> bool {
+        let Some(parent) = self.runtime.tree().parent(id) else {
+            return false;
+        };
+        self.bars.menus.values().any(|m| m.viewer.content == parent)
+            || self.runtime.tree().parent(parent).is_some_and(|viewer| {
+                self.bars
+                    .bars
+                    .values()
+                    .any(|b| b.overflow_viewer.content == viewer)
+            })
+    }
+
+    // The logical order is independent of which headings are in the flyout.
+    fn focus_menu_heading(
+        &mut self,
+        menu: &MenuStrip,
+        id: WidgetId,
+        open: bool,
+    ) -> Result<(), ControlError> {
+        self.close_popup_from(0, popup::CloseReason::Outside)?;
+        if self.runtime.tree().parent(id) == Some(menu.viewer.content) {
+            if !self.flyout_is_open(menu.flyout) {
+                self.open_flyout(menu.flyout)?;
+            }
+            let viewport = menu.viewer.viewport;
+            if let Some((b, c)) = self
+                .runtime
+                .bounds(id)
+                .zip(self.runtime.bounds(menu.viewer.content))
+                && self
+                    .scroll_rect_into_view(viewport, Rect::new(0., b.y - c.y, b.width, b.height))?
+            {
+                self.update(self.viewport)?;
+            }
+        } else if self.flyout_is_open(menu.flyout) {
+            self.close_flyout_preserving_focus(menu.flyout)?;
+        }
+        if self.is_enabled(id) {
+            self.runtime.apply(Mutation::Focus(Some(id)))?;
+            if open {
+                self.expand_popup(id)?;
+            }
+            self.scene_dirty = true;
+        }
+        Ok(())
+    }
+
     pub(super) fn bars_before_input(&mut self, event: &InputEvent) -> Result<bool, ControlError> {
+        let anchor = self.menu_root_anchor();
+        if let InputEvent::PointerMoved { position } = event {
+            if let Some(current) = anchor
+                && self.runtime.captured().is_none()
+                && let Some(id) = self.runtime.hit_test(*position)
+                && id != current
+                && self.is_enabled(id)
+                && let Some(menu) = self
+                    .bars
+                    .menus
+                    .values()
+                    .find(|m| {
+                        m.handle.items.contains(&current)
+                            && (m.handle.items.contains(&id) || id == m.more)
+                    })
+                    .cloned()
+            {
+                if id == menu.more {
+                    self.close_popup_from(0, popup::CloseReason::Outside)?;
+                    self.expand_popup(id)?;
+                } else {
+                    self.focus_menu_heading(&menu, id, true)?;
+                }
+            }
+            return Ok(false);
+        }
         let InputEvent::KeyDown {
-            key: Key::ArrowLeft | Key::ArrowRight,
+            key,
             modifiers,
             repeat: false,
         } = event
         else {
             return Ok(false);
         };
-        if *modifiers != rust_desktop_ui_core::Modifiers::default() {
+        if *modifiers != rust_desktop_ui_core::Modifiers::default()
+            || self.menu_chain_depth() > 1
+            || !matches!(
+                key,
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+            )
+        {
             return Ok(false);
         }
         let Some(focus) = self.runtime.focused() else {
             return Ok(false);
         };
-        let anchor = self.menu_root_anchor();
-        let menu = self
+        let current = anchor.unwrap_or(focus);
+        let Some(menu) = self
             .bars
             .menus
             .values()
-            .map(|bar| &bar.handle)
-            .find(|bar| {
-                bar.items.contains(&focus)
-                    || anchor.is_some_and(|anchor| bar.items.contains(&anchor))
-            })
-            .cloned();
-        let Some(menu) = menu else {
+            .find(|m| m.handle.items.contains(&current) || current == m.more)
+            .cloned()
+        else {
             return Ok(false);
         };
-        if self.menu_chain_depth() > 1 {
+        let vertical = matches!(key, Key::ArrowUp | Key::ArrowDown);
+        if vertical && current == menu.more && !self.flyout_is_open(menu.flyout) {
+            self.open_flyout(menu.flyout)?;
+        }
+        if vertical && (anchor.is_some() || !self.flyout_is_open(menu.flyout)) {
             return Ok(false);
         }
-        if matches!(
-            event,
-            InputEvent::KeyDown {
-                key: Key::ArrowRight,
-                ..
-            }
-        ) && self
-            .controls
-            .get(&focus)
-            .is_some_and(|control| control.menu.is_some())
-            && !menu.items.contains(&focus)
+        if *key == Key::ArrowRight
+            && anchor.is_some()
+            && self.controls.get(&focus).is_some_and(|c| c.menu.is_some())
+            && !menu.handle.items.contains(&focus)
         {
             return Ok(false);
         }
+        let forward = matches!(key, Key::ArrowRight | Key::ArrowDown);
         let items: Vec<_> = menu
+            .handle
             .items
             .iter()
             .copied()
-            .filter(|id| self.is_enabled(*id))
+            .filter(|&id| {
+                let in_list = self.runtime.tree().parent(id) == Some(menu.viewer.content);
+                if vertical && !in_list {
+                    return false;
+                }
+                if in_list && !self.flyout_is_open(menu.flyout) {
+                    self.is_enabled(menu.more) && self.controls[&id].enabled
+                } else {
+                    self.is_enabled(id)
+                }
+            })
             .collect();
-        let Some(index) = items.iter().position(|id| *id == anchor.unwrap_or(focus)) else {
+        if items.is_empty() {
             return Ok(false);
-        };
-        let next = if matches!(
-            event,
-            InputEvent::KeyDown {
-                key: Key::ArrowRight,
-                ..
-            }
-        ) {
-            (index + 1) % items.len()
-        } else {
-            (index + items.len() - 1) % items.len()
-        };
-        let was_open = self.popup.is_some();
-        self.close_popup_from(0, popup::CloseReason::Outside)?;
-        self.runtime.apply(Mutation::Focus(Some(items[next])))?;
-        if was_open {
-            self.expand_popup(items[next])?;
         }
-        self.scene_dirty = true;
+        let index = items.iter().position(|&id| id == current);
+        let next = match (index, forward) {
+            (Some(i), true) => (i + 1) % items.len(),
+            (Some(i), false) => (i + items.len() - 1) % items.len(),
+            (None, true) => 0,
+            (None, false) => items.len() - 1,
+        };
+        self.focus_menu_heading(&menu, items[next], anchor.is_some())?;
         Ok(true)
     }
 }
@@ -1272,6 +1705,123 @@ mod tests {
     use super::*;
     use crate::{ThemeConfig, ThemeDensity, ThemeMode};
     use rust_desktop_ui_core::Modifiers;
+    #[test]
+    fn exact_fit_and_group_boundaries_do_not_leave_dangling_rules() {
+        use Slot::{Hidden as H, List as L, Strip as S};
+        let action = (90., true, false);
+        let rule = (9., true, true);
+        let row = [
+            rule,
+            action,
+            action,
+            rule,
+            rule,
+            action,
+            (400., false, false),
+            action,
+            rule,
+        ];
+        assert_eq!(tool_slots(&row, 377.), [H, S, S, H, S, S, H, S, H]);
+        assert_eq!(tool_slots(&row, 376.), [H, S, S, H, H, L, H, L, H]);
+        assert_eq!(tool_slots(&row, 150.), [H, S, L, H, L, L, H, L, H]);
+        assert_eq!(tool_slots(&row, 0.), [H, L, L, H, L, L, H, L, H]);
+        assert_eq!(tool_slots(&[rule, rule], 200.), [H, H]);
+    }
+
+    fn header_key(ui: &mut Controls, key: Key) {
+        ui.dispatch(InputEvent::KeyDown {
+            key,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        })
+        .unwrap();
+    }
+    fn header_fixture() -> (Controls, MenuBar) {
+        let mut ui = Controls::new(Theme::FluentLight).unwrap();
+        ui.commands_mut().register("save", "Save");
+        let items: Vec<_> = [
+            "File",
+            "Hidden",
+            "Accessibility settings",
+            "Language",
+            "Help",
+        ]
+        .into_iter()
+        .map(|name| MenuBarItem {
+            label: name.into(),
+            entries: vec![MenuEntry::Item(MenuItem::new("Save", "save"))],
+            enabled: name != "Hidden",
+        })
+        .collect();
+        let menu = ui
+            .menu_bar(ui.root(), &items, LayoutStyle::default())
+            .unwrap();
+        (ui, menu)
+    }
+
+    #[test]
+    fn menu_reflow_keeps_order_and_keyboard_access_to_hidden_headings() {
+        let (mut ui, menu) = header_fixture();
+        let compact = Size::new(156., 340.);
+        let wide = Size::new(830., 340.);
+        let more = ui.menu_bar_overflow_button(&menu).unwrap();
+        ui.update(wide).unwrap();
+        let id = menu.items[2];
+        ui.runtime.apply(Mutation::Focus(Some(id))).unwrap();
+        ui.expand_popup(id).unwrap();
+        ui.update(compact).unwrap();
+        assert_eq!(ui.runtime.focused(), Some(more));
+        assert!(!ui.popup_open());
+        assert_unclipped(&ui, more);
+        assert_unclipped(&ui, menu.items[0]);
+        ui.runtime
+            .apply(Mutation::Focus(Some(menu.items[0])))
+            .unwrap();
+        header_key(&mut ui, Key::ArrowRight);
+        assert_eq!(ui.runtime.focused(), Some(id));
+        assert_eq!(ui.popup_expanded(more), Some(true));
+        header_key(&mut ui, Key::ArrowDown);
+        assert_eq!(ui.runtime.focused(), Some(menu.items[3]));
+        header_key(&mut ui, Key::ArrowUp);
+        ui.expand_popup(id).unwrap();
+        assert_eq!(ui.menu_root_anchor(), Some(id));
+        header_key(&mut ui, Key::ArrowLeft);
+        assert_eq!(ui.menu_root_anchor(), Some(menu.items[0]));
+        assert_eq!(ui.popup_expanded(more), Some(false));
+        header_key(&mut ui, Key::Escape);
+        header_key(&mut ui, Key::ArrowLeft);
+        assert_eq!(ui.runtime.focused(), Some(menu.items[4]));
+        ui.update(wide).unwrap();
+        assert_eq!(ui.runtime.focused(), Some(menu.items[4]));
+        assert!(!ui.popup_open());
+        let content = ui.bars.menus[&menu.container].content;
+        assert_eq!(ui.runtime.tree().children(content).unwrap(), menu.items);
+        assert_eq!(ui.update(wide).unwrap().layout_passes, 0);
+    }
+
+    #[test]
+    fn menu_hover_switches_only_an_open_strip_and_never_activates_a_command() {
+        let (mut ui, bar) = header_fixture();
+        let size = Size::new(830., 340.);
+        ui.update(size).unwrap();
+        let hover = |ui: &mut Controls, id| {
+            let b = ui.runtime.bounds(id).unwrap();
+            ui.dispatch(InputEvent::PointerMoved {
+                position: Point::new(b.x + 5., b.y + 5.),
+            })
+            .unwrap();
+            ui.update(size).unwrap();
+        };
+        hover(&mut ui, bar.items[0]);
+        assert!(!ui.popup_open());
+        ui.expand_popup(bar.items[0]).unwrap();
+        hover(&mut ui, bar.items[1]);
+        assert_eq!(ui.menu_root_anchor(), Some(bar.items[0]));
+        hover(&mut ui, bar.items[2]);
+        assert_eq!(ui.menu_root_anchor(), Some(bar.items[2]));
+        assert!(ui.drain_activated().is_empty());
+    }
+
     fn density_theme(density: ThemeDensity) -> Theme {
         Theme::Configured(ThemeConfig::new(ThemeMode::Light).with_density(density))
     }

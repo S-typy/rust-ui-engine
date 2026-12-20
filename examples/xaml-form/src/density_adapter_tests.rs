@@ -336,3 +336,315 @@ fn density_switch_reflows_existing_group_and_tab_headers_without_remounting() {
         assert_eq!(form.ui.document(editor).unwrap().text(), "D-27");
     }
 }
+
+fn bar_trigger(form: &Form, label: &str) -> rust_desktop_ui_core::WidgetId {
+    form.ui
+        .semantics()
+        .iter()
+        .find(|n| n.label == label)
+        .expect("visible bar action")
+        .id
+}
+
+#[test]
+fn command_bar_repeated_reflow_preserves_order_editor_and_group_rules() {
+    use rust_desktop_ui_controls::{ButtonChrome, SemanticAction};
+    use rust_desktop_ui_core::Axis;
+    let mut form = Form::new(command_bars_fixture(), false).unwrap();
+    let wide = Size::new(868., 340.);
+    let narrow = Size::new(440., 340.);
+    form.update(wide, 1.).unwrap();
+    let editor = form.find_name("Message").unwrap();
+    let first = form.find_name("FirstDivider").unwrap();
+    let second = form.find_name("SecondDivider").unwrap();
+    let accept = form.find_name("Accept").unwrap();
+    let pin = form.find_name("Pinned").unwrap();
+    assert_eq!(form.ui.button_chrome(accept), Some(ButtonChrome::Flat));
+    form.ui.set_text(editor, "Несохранённая строка").unwrap();
+    form.ui
+        .runtime
+        .apply(Mutation::Focus(Some(editor)))
+        .unwrap();
+    let bounds = |f: &Form, id| f.ui.runtime.bounds(id).unwrap();
+    let host = form.ui.runtime.tree().parent(editor).unwrap();
+    for width in [676., 440., 620., 360., 440.] {
+        form.update(Size::new(width, 340.), 1.25).unwrap();
+    }
+    let more = bar_trigger(&form, "Другие команды");
+    assert_eq!(form.ui.runtime.focused(), Some(more));
+    form.ui
+        .perform_action(more, SemanticAction::Activate, None)
+        .unwrap();
+    form.update(narrow, 1.25).unwrap();
+    assert!(!form.ui.is_enabled(first));
+    assert_eq!(
+        form.ui.separator_settings(second).unwrap().orientation,
+        Axis::Horizontal
+    );
+    let b = bounds(&form, editor);
+    assert_eq!(
+        b.intersection(form.ui.runtime.clip(editor).unwrap()),
+        Some(b)
+    );
+    let mut previous = b;
+    for name in ["SecondDivider", "Day", "Night", "Large"] {
+        let item = bounds(&form, form.find_name(name).unwrap());
+        assert!(
+            item.y >= previous.y + previous.height && (item.width - b.width).abs() < 0.01,
+            "{name}: {item:?}"
+        );
+        previous = item;
+    }
+    form.ui
+        .runtime
+        .apply(Mutation::Focus(Some(editor)))
+        .unwrap();
+    assert_eq!(
+        form.ui.document(editor).unwrap().text(),
+        "Несохранённая строка"
+    );
+    form.ui.text_input("!").unwrap();
+    let edited = form.ui.document(editor).unwrap().text().to_owned();
+    assert!(edited.contains('!'));
+    form.update(wide, 1.5).unwrap();
+    assert!(!form.ui.popup_open());
+    assert_eq!(form.ui.runtime.focused(), Some(editor));
+    assert_eq!(form.ui.runtime.tree().parent(editor), Some(host));
+    assert_eq!(form.ui.document(editor).unwrap().text(), edited);
+    assert_eq!(
+        form.ui.separator_settings(second).unwrap().orientation,
+        Axis::Vertical
+    );
+    assert!(bounds(&form, accept).x < bounds(&form, pin).x);
+    assert!(bounds(&form, pin).x < bounds(&form, editor).x);
+    form.update(Size::new(228., 368.), 1.).unwrap();
+    form.ui
+        .perform_action(more, SemanticAction::Activate, None)
+        .unwrap();
+    form.ui
+        .perform_action(pin, SemanticAction::Activate, None)
+        .unwrap();
+    assert_eq!(form.ui.commands().checked(&"Pin".into()), Some(true));
+    assert_eq!(form.ui.popup_expanded(more), Some(false));
+    assert_eq!(form.ui.runtime.focused(), Some(more));
+}
+
+#[test]
+fn additional_menus_keep_the_named_headers_and_execute_their_commands() {
+    use rust_desktop_ui_controls::SemanticAction;
+    let mut form = Form::new(command_bars_fixture(), false).unwrap();
+    let size = Size::new(260., 340.);
+    form.update(size, 1.).unwrap();
+    let heading = form.find_name("Style").unwrap();
+    assert!(!form.ui.is_enabled(heading));
+    let more = bar_trigger(&form, "Другие меню");
+    form.ui
+        .perform_action(more, SemanticAction::Activate, None)
+        .unwrap();
+    form.update(size, 1.).unwrap();
+    assert!(form.ui.is_enabled(heading));
+    form.ui.expand_popup(heading).unwrap();
+    form.update(size, 1.).unwrap();
+    assert_eq!(form.ui.popup_depth(), 2);
+    let focused = form.ui.runtime.focused().unwrap();
+    form.ui
+        .perform_action(focused, SemanticAction::Activate, None)
+        .unwrap();
+    assert!(!form.ui.popup_open());
+    assert_eq!(form.ui.runtime.focused(), Some(more));
+    form.update(Size::new(860., 340.), 1.).unwrap();
+    assert_eq!(form.find_name("Style"), Some(heading));
+    assert!(form.ui.is_enabled(heading));
+}
+
+fn command_bars_fixture() -> rust_desktop_ui_xaml::WindowDefinition {
+    definition(
+        r#"<StackPanel Spacing="6" Margin="12,10">
+        <MenuBar x:Name="Menu">
+            <DropDownButton x:Name="Document" Content="Документ">
+                <MenuItem Header="Подтвердить" Command="Confirm"/>
+                <MenuItem Header="Закрепить" Command="Pin"/>
+                <MenuItem Header="Очистить" Command="Clear"/>
+            </DropDownButton>
+            <DropDownButton x:Name="Style" Content="Оформление">
+                <MenuItem Header="Светлая" Command="Light"/>
+                <MenuItem Header="Тёмная" Command="Dark"/>
+            </DropDownButton>
+            <DropDownButton x:Name="Language" Content="Язык">
+                <MenuItem Header="Русский" Command="BatchRussian"/>
+                <MenuItem Header="English" Command="BatchEnglish"/>
+            </DropDownButton>
+        </MenuBar>
+        <ToolBar x:Name="Tools" Key="document">
+            <Button x:Name="Accept" Content="Подтвердить" Icon="Check" Command="Confirm" Width="146"/>
+            <ToggleButton x:Name="Pinned" Content="Закрепить" Icon="Pin" Command="Pin" Width="126"/>
+            <Separator x:Name="FirstDivider" Width="9" Orientation="Vertical"/>
+            <TextBox x:Name="Message" Text="Поиск в документе" Width="214"/>
+            <Separator x:Name="SecondDivider" Width="9" Orientation="Vertical"/>
+            <Button x:Name="Day" Content="Светлая" Command="Light" Width="96"/>
+            <Button x:Name="Night" Content="Тёмная" Command="Dark" Width="96"/>
+            <Button x:Name="Large" Content="Крупно" Command="Touch" Width="92"/>
+        </ToolBar>
+    </StackPanel>"#,
+    )
+}
+
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_command_bars_visual_states() {
+    use rust_desktop_ui_controls::SemanticAction;
+    use rust_desktop_ui_core::{InputEvent, Point};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_platform_winit::PlatformEvent;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::Theme;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+        .map(|dir| std::path::PathBuf::from(dir).join("bars"));
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (mode, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        for (state, width, height) in [
+            ("batch", 1120., 724.),
+            ("bar", 868., 112.),
+            ("hover", 868., 112.),
+            ("checked", 868., 112.),
+            ("menu", 672., 276.),
+            ("compact", 440., 128.),
+            ("overflow", 440., 340.),
+            ("headers", 260., 258.),
+            ("touch", 868., 132.),
+        ] {
+            let (mut window, model) = if state == "batch" {
+                (
+                    crate::generated_batch::window_definition(),
+                    Some(crate::batch_model::model().unwrap()),
+                )
+            } else {
+                (command_bars_fixture(), None)
+            };
+            window.theme = mode;
+            if state == "touch" {
+                window.density = ThemeDensity::Touch;
+            }
+            let size = Size::new(width, height);
+            let mut form = Form::new_with_model(window, false, model).unwrap();
+            form.ui.set_visual_transitions(false);
+            form.event(PlatformEvent::Input(InputEvent::WindowFocused(true)))
+                .unwrap();
+            form.update(size, 1.).unwrap();
+            let id = |name| form.find_name(name).unwrap();
+            match state {
+                "hover" => {
+                    let b = form.ui.runtime.bounds(id("Accept")).unwrap();
+                    form.ui
+                        .dispatch(InputEvent::PointerMoved {
+                            position: Point::new(b.x + 12., b.y + 12.),
+                        })
+                        .unwrap();
+                }
+                "checked" => {
+                    let accept = id("Accept");
+                    form.ui
+                        .perform_action(id("Pinned"), SemanticAction::Activate, None)
+                        .unwrap();
+                    form.ui.set_enabled(accept, false).unwrap();
+                }
+                "menu" => {
+                    form.ui.expand_popup(id("Document")).unwrap();
+                }
+                "overflow" | "headers" => {
+                    let label = if state == "overflow" {
+                        "Другие команды"
+                    } else {
+                        "Другие меню"
+                    };
+                    let button = bar_trigger(&form, label);
+                    form.ui
+                        .perform_action(button, SemanticAction::Activate, None)
+                        .unwrap();
+                    assert_eq!(form.ui.popup_expanded(button), Some(true));
+                }
+                _ => {}
+            }
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                form.update(size, scale).unwrap();
+                let bitmap = gpu
+                    .render(
+                        form.scene(),
+                        [
+                            (width * scale).round() as u32,
+                            (height * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                let sample = |x: f32, y: f32| -> [u8; 3] {
+                    let offset =
+                        (((y * scale) as u32 * bitmap.width() + (x * scale) as u32) * 4) as usize;
+                    bitmap.pixels()[offset..offset + 3].try_into().unwrap()
+                };
+                let matches = |rgb: [u8; 3], c: rust_desktop_ui_core::Color| {
+                    rgb.iter()
+                        .zip([c.r, c.g, c.b])
+                        .all(|(byte, v)| byte.abs_diff((v * 255.).round() as u8) <= 2)
+                };
+                let theme = form.ui.theme();
+                let bounds = |name| {
+                    form.ui
+                        .runtime
+                        .bounds(form.find_name(name).unwrap())
+                        .unwrap()
+                };
+                if matches!(state, "bar" | "hover" | "checked" | "touch") {
+                    let b = bounds("Accept");
+                    let tools = bounds("Tools");
+                    let surface = sample(tools.x + tools.width - 9., tools.y + tools.height * 0.5);
+                    assert_eq!(
+                        sample(b.x + 7., b.y + 10.) != surface,
+                        state == "hover",
+                        "{state} {variant} {scale}"
+                    );
+                    let pin = bounds("Pinned");
+                    assert_eq!(
+                        sample(pin.x + 6., pin.y + 10.) != surface,
+                        state == "checked",
+                        "pin {state} {variant} {scale}"
+                    );
+                    assert!((b.y - tools.y - 4.).abs() < 0.1);
+                }
+                if state == "menu" {
+                    let b = bounds("Document");
+                    assert!(matches(
+                        // The flyout shadow also covers the bottom pixel of the line.
+                        sample(b.x + 20., b.y + b.height - 1.5),
+                        theme.tokens().focus
+                    ));
+                }
+                if matches!(state, "overflow" | "headers") {
+                    let row = bounds(if state == "overflow" {
+                        "Night"
+                    } else {
+                        "Language"
+                    });
+                    assert!(
+                        matches(
+                            sample(row.x + row.width - 30., row.y + 7.),
+                            theme.chrome().flyout_surface
+                        ),
+                        "{state} {variant} {scale}"
+                    );
+                }
+                if let Some(dir) = &output {
+                    std::fs::write(
+                        dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+}

@@ -146,6 +146,10 @@ impl MountedView {
                     .tool_bar(parent, &definition.key, &items, style)
                     .map_err(err)?;
                 ui.remove(staging).map_err(err)?;
+                ui.set_automation_name(bar.overflow, "Другие команды")
+                    .map_err(err)?;
+                ui.set_tooltip(bar.overflow, "Другие команды")
+                    .map_err(err)?;
                 Ok(bar.container)
             }
             ElementKind::MenuBar(definition) => {
@@ -161,6 +165,10 @@ impl MountedView {
                     });
                 }
                 let bar = ui.menu_bar(parent, &items, style).map_err(err)?;
+                if let Some(more) = ui.menu_bar_overflow_button(&bar) {
+                    ui.set_automation_name(more, "Другие меню").map_err(err)?;
+                    ui.set_tooltip(more, "Другие меню").map_err(err)?;
+                }
                 for (id, child) in bar.items.iter().copied().zip(&definition.items) {
                     let ElementKind::DropDownButton(menu) = &child.kind else {
                         unreachable!()
