@@ -149,6 +149,9 @@ pub struct LayoutStyle {
     /// Positive infinity means unbounded maximum for that axis.
     pub max_size: Size,
     pub padding: Edges,
+    /// Space outside the child viewport on the right and bottom of an Overlay.
+    /// Clipped overlays exclude these strips from child paint and hit testing.
+    pub overlay_gutter: Size,
     /// Finite logical-pixel outer spacing; negative margins are supported.
     pub margin: Edges,
     pub gap: f32,
@@ -176,6 +179,7 @@ impl Default for LayoutStyle {
             min_size: Size::ZERO,
             max_size: Size::new(f32::INFINITY, f32::INFINITY),
             padding: Edges::default(),
+            overlay_gutter: Size::ZERO,
             margin: Edges::default(),
             gap: 0.0,
             flex_grow: 0.0,
@@ -202,6 +206,12 @@ impl LayoutStyle {
             {
                 return Err("Layout lengths must be finite and nonnegative");
             }
+        }
+        if !self.overlay_gutter.is_valid()
+            || !(self.padding.horizontal() + self.overlay_gutter.width).is_finite()
+            || !(self.padding.vertical() + self.overlay_gutter.height).is_finite()
+        {
+            return Err("Overlay gutter must be finite and nonnegative");
         }
         if !self.min_size.is_valid() {
             return Err("Minimum size must be finite and nonnegative");

@@ -1,4 +1,4 @@
-//! Two-axis scrolling with overlay scroll bars and retained pointer capture.
+//! Two-axis scrolling with overlay or inset scroll bars and retained pointer capture.
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -32,6 +32,7 @@ impl Default for ScrollSettings {
 pub(super) struct ScrollDrag {
     pub(super) id: WidgetId,
     horizontal: bool,
+    // Fraction of the thumb length, so a resize preserves the grab point.
     grab: f32,
 }
 
@@ -39,11 +40,146 @@ pub(super) struct ScrollDrag {
 struct ScrollBar {
     track: Rect,
     thumb: Rect,
+    inset: bool,
     horizontal: bool,
     maximum: f32,
 }
 
+/// Placement of the bars relative to the scrollable content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollBarPlacement {
+    /// Preserve the entire layout area, including the space behind the bars.
+    #[default]
+    Overlay,
+    /// Reserve a strip for each visible bar outside the child viewport.
+    Inset,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollGeometry {
+    viewport: Rect,
+    gutter: Size,
+    horizontal: bool,
+    vertical: bool,
+}
+
+impl ScrollGeometry {
+    fn new(bounds: Rect, extent: Size, settings: ScrollSettings, thickness: f32) -> Self {
+        let visible = |mode, total, available| {
+            mode == ScrollBarVisibility::Visible
+                || mode == ScrollBarVisibility::Auto && total > available
+        };
+        let mut viewport = bounds;
+        let mut gutter = Size::ZERO;
+        let mut horizontal = false;
+        let mut vertical = false;
+        if bounds.width >= 12. && bounds.height >= 12. {
+            // Start with no bars on every resize. Either strip may induce the
+            // other, but a smaller viewport can never remove an existing bar.
+            let strip = thickness.min(bounds.width * 0.5).min(bounds.height * 0.5);
+            for _ in 0..2 {
+                horizontal = visible(settings.horizontal, extent.width, viewport.width);
+                vertical = visible(settings.vertical, extent.height, viewport.height);
+                gutter.width = if vertical { strip } else { 0. };
+                gutter.height = if horizontal { strip } else { 0. };
+                viewport.width = bounds.width - gutter.width;
+                viewport.height = bounds.height - gutter.height;
+            }
+        }
+        Self {
+            viewport,
+            gutter,
+            horizontal,
+            vertical,
+        }
+    }
+}
+
 impl Controls {
+    fn scroll_geometry(&self, id: WidgetId) -> Option<ScrollGeometry> {
+        let Kind::Scroll {
+            extent,
+            settings,
+            placement,
+            ..
+        } = self.controls.get(&id)?.kind
+        else {
+            return None;
+        };
+        let thickness = match placement {
+            ScrollBarPlacement::Overlay => 0.,
+            ScrollBarPlacement::Inset => match self.theme.density() {
+                crate::ThemeDensity::Compact => 12.,
+                crate::ThemeDensity::Comfortable => 14.,
+                crate::ThemeDensity::Touch => 16.,
+            },
+        };
+        Some(ScrollGeometry::new(
+            self.runtime.bounds(id)?,
+            extent,
+            settings,
+            thickness,
+        ))
+    }
+
+    /// The area available for content, excluding any inset bars.
+    pub fn scroll_viewport(&self, id: WidgetId) -> Option<Rect> {
+        self.scroll_geometry(id).map(|g| g.viewport)
+    }
+
+    /// Change the bar placement without replacing the content host.
+    pub fn set_scroll_bar_placement(
+        &mut self,
+        id: WidgetId,
+        placement: ScrollBarPlacement,
+    ) -> Result<(), ControlError> {
+        let Some(Control {
+            kind: Kind::Scroll { placement: old, .. },
+            ..
+        }) = self.controls.get_mut(&id)
+        else {
+            return Err(ControlError::Invalid("Unknown scroll viewer".into()));
+        };
+        if *old != placement {
+            *old = placement;
+            self.scene_dirty = true;
+            self.sync_scroll_geometry(id)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_scroll_geometry(&mut self, id: WidgetId) -> Result<(), ControlError> {
+        let geometry = self.scroll_geometry(id);
+        if self.scroll_drag.is_some_and(|drag| {
+            drag.id == id
+                && (!self.is_enabled(id)
+                    || geometry.is_none_or(|g| {
+                        if drag.horizontal {
+                            !g.horizontal
+                        } else {
+                            !g.vertical
+                        }
+                    }))
+        }) {
+            self.scroll_drag = None;
+            if self.runtime.captured() == Some(id) {
+                self.runtime.apply(Mutation::CapturePointer(None))?;
+            }
+            self.scene_dirty = true;
+        }
+        let Some(geometry) = geometry else {
+            return Ok(());
+        };
+        let Some(node) = self.runtime.tree().node(id) else {
+            return Ok(());
+        };
+        let offset = node.props.scroll;
+        if node.props.style.overlay_gutter != geometry.gutter {
+            self.edit_props(id, |p| p.style.overlay_gutter = geometry.gutter)?;
+        }
+        self.scroll_to_point(id, offset)
+    }
+
     /// Reveal a virtual item's content-local rectangle with the smallest
     /// possible scroll. No widget needs to exist for this rectangle. Oversized
     /// targets align their leading edge; disabled axes remain unchanged.
@@ -64,7 +200,7 @@ impl Controls {
         let current = self
             .scroll_offset(id)
             .ok_or_else(|| ControlError::Invalid("Unknown scroll viewer".into()))?;
-        let viewport = self.runtime.bounds(id).ok_or_else(|| {
+        let viewport = self.scroll_viewport(id).ok_or_else(|| {
             ControlError::Invalid("Scroll viewer must be attached, visible and arranged".into())
         })?;
         let reveal = |offset: f32, start: f32, size: f32, length: f32| {
@@ -106,7 +242,7 @@ impl Controls {
         }
         let mut changed = false;
         for id in ancestors {
-            let Some(viewport) = self.runtime.bounds(id) else {
+            let Some(viewport) = self.scroll_viewport(id) else {
                 continue;
             };
             let old = self.scroll_offset(id).unwrap();
@@ -169,7 +305,7 @@ impl Controls {
         Some(self.runtime.tree().node(id)?.props.scroll)
     }
 
-    /// Select enabled axes and overlay-bar visibility without replacing content.
+    /// Select enabled axes and bar visibility without replacing content.
     pub fn configure_scroll_view(
         &mut self,
         id: WidgetId,
@@ -209,6 +345,7 @@ impl Controls {
                     content,
                     extent,
                     settings,
+                    ..
                 },
             ..
         }) = self.controls.get_mut(&id)
@@ -283,8 +420,7 @@ impl Controls {
             return Ok(());
         };
         let viewport = self
-            .runtime
-            .bounds(id)
+            .scroll_viewport(id)
             .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
         let clamp = |value: f32, extent: f32, viewport: f32, setting| {
             if setting == ScrollBarVisibility::Disabled {
@@ -304,7 +440,7 @@ impl Controls {
         let Some(current) = self.scroll_offset(id) else {
             return Ok(());
         };
-        let page = self.runtime.bounds(id).map_or(0.0, |r| r.height * 0.8);
+        let page = self.scroll_viewport(id).map_or(0.0, |r| r.height * 0.8);
         let desired = match key {
             Key::ArrowDown => Point::new(current.x, current.y + 40.0),
             Key::ArrowUp => Point::new(current.x, current.y - 40.0),
@@ -320,74 +456,95 @@ impl Controls {
     }
 
     fn scroll_bars(&self, id: WidgetId) -> Vec<ScrollBar> {
+        let Some(ScrollGeometry {
+            viewport,
+            gutter,
+            horizontal,
+            vertical,
+        }) = self.scroll_geometry(id)
+        else {
+            return Vec::new();
+        };
         let Some(Control {
-            kind: Kind::Scroll {
-                extent, settings, ..
-            },
+            kind: Kind::Scroll { extent, .. },
             ..
         }) = self.controls.get(&id)
         else {
             return Vec::new();
         };
-        let Some(bounds) = self.runtime.bounds(id) else {
-            return Vec::new();
-        };
-        let Some(clip) = self.runtime.clip(id) else {
-            return Vec::new();
-        };
-        if bounds.intersection(clip).is_none() || bounds.width < 12.0 || bounds.height < 12.0 {
-            return Vec::new();
-        }
         let offset = self.scroll_offset(id).unwrap_or(Point::ZERO);
-        let visible = |mode, overflows| {
-            mode == ScrollBarVisibility::Visible || mode == ScrollBarVisibility::Auto && overflows
-        };
-        let horizontal = visible(settings.horizontal, extent.width > bounds.width);
-        let vertical = visible(settings.vertical, extent.height > bounds.height);
+        let inset = gutter != Size::ZERO;
         let mut result = Vec::new();
         for is_horizontal in [false, true] {
             if !(if is_horizontal { horizontal } else { vertical }) {
                 continue;
             }
-            let track = if is_horizontal {
-                Rect::new(
-                    bounds.x + 2.0,
-                    bounds.y + bounds.height - 10.0,
-                    (bounds.width - 4.0 - if vertical { 10.0 } else { 0.0 }).max(0.0),
-                    8.0,
-                )
-            } else {
-                Rect::new(
-                    bounds.x + bounds.width - 10.0,
-                    bounds.y + 2.0,
-                    8.0,
-                    (bounds.height - 4.0 - if horizontal { 10.0 } else { 0.0 }).max(0.0),
-                )
+            let track = match (inset, is_horizontal) {
+                (true, true) => Rect::new(
+                    viewport.x,
+                    viewport.y + viewport.height,
+                    viewport.width,
+                    gutter.height,
+                ),
+                (true, false) => Rect::new(
+                    viewport.x + viewport.width,
+                    viewport.y,
+                    gutter.width,
+                    viewport.height,
+                ),
+                (false, true) => Rect::new(
+                    viewport.x + 2.,
+                    viewport.y + viewport.height - 10.,
+                    (viewport.width - 4. - if vertical { 10. } else { 0. }).max(0.),
+                    8.,
+                ),
+                (false, false) => Rect::new(
+                    viewport.x + viewport.width - 10.,
+                    viewport.y + 2.,
+                    8.,
+                    (viewport.height - 4. - if horizontal { 10. } else { 0. }).max(0.),
+                ),
             };
             let (viewport, total, current, length) = if is_horizontal {
-                (bounds.width, extent.width, offset.x, track.width)
+                (viewport.width, extent.width, offset.x, track.width)
             } else {
-                (bounds.height, extent.height, offset.y, track.height)
+                (viewport.height, extent.height, offset.y, track.height)
             };
+            if length <= 0. {
+                continue;
+            }
             let maximum = (total - viewport).max(0.0);
             let thumb_length = if maximum == 0.0 {
                 length
             } else {
-                (length * viewport / total).max(20.0).min(length)
+                (length * (viewport / total))
+                    .max(20.0_f32.min(length * 0.5))
+                    .min(length)
             };
             let start = if maximum == 0.0 {
                 0.0
             } else {
-                (length - thumb_length) * (current / maximum)
+                (length - thumb_length) * (current / maximum).clamp(0., 1.)
             };
             let thumb = if is_horizontal {
-                Rect::new(track.x + start, track.y + 1.0, thumb_length, 6.0)
+                Rect::new(
+                    track.x + start,
+                    track.y + (track.height - 6.) * 0.5,
+                    thumb_length,
+                    6.,
+                )
             } else {
-                Rect::new(track.x + 1.0, track.y + start, 6.0, thumb_length)
+                Rect::new(
+                    track.x + (track.width - 6.) * 0.5,
+                    track.y + start,
+                    6.,
+                    thumb_length,
+                )
             };
             result.push(ScrollBar {
                 track,
                 thumb,
+                inset,
                 horizontal: is_horizontal,
                 maximum,
             });
@@ -407,28 +564,39 @@ impl Controls {
             }
             // The full track remains interactive. Only the resting thumb is
             // narrower. Check the topmost target before showing hover feedback.
+            let inset = bar.inset;
             if quiet && !self.scroll_bar_active(id, bar) {
+                let trim = if inset { 1.5 } else { 1. };
                 let mut thumb = bar.thumb;
                 if bar.horizontal {
-                    thumb.y += 1.;
-                    thumb.height -= 2.;
+                    thumb.y += trim;
+                    thumb.height -= 2. * trim;
                 } else {
-                    thumb.x += 1.;
-                    thumb.width -= 2.;
+                    thumb.x += trim;
+                    thumb.width -= 2. * trim;
                 }
                 let ink = if enabled {
                     self.theme.tokens().muted
                 } else {
                     self.theme.tokens().border
                 };
-                editor_fill(&mut self.scene, thumb, clip, 2., Color { a: 0.72, ..ink });
+                editor_fill(
+                    &mut self.scene,
+                    thumb,
+                    clip,
+                    3. - trim,
+                    Color {
+                        a: if inset { 0.64 } else { 0.72 },
+                        ..ink
+                    },
+                );
                 continue;
             }
             editor_fill(
                 &mut self.scene,
                 bar.track,
                 clip,
-                4.0,
+                if inset { 6. } else { 4. },
                 self.theme.chrome().subtle_hover,
             );
             editor_fill(
@@ -436,7 +604,14 @@ impl Controls {
                 bar.thumb,
                 clip,
                 3.0,
-                if enabled {
+                if quiet
+                    && enabled
+                    && self
+                        .scroll_drag
+                        .is_some_and(|d| d.id == id && d.horizontal == bar.horizontal)
+                {
+                    self.theme.tokens().focus
+                } else if enabled {
                     self.theme.tokens().muted
                 } else {
                     self.theme.tokens().border
@@ -492,7 +667,7 @@ impl Controls {
             (point.y, bar.track.y, bar.track.height, bar.thumb.height)
         };
         let fraction = if track > thumb {
-            ((position - start - drag.grab) / (track - thumb)).clamp(0.0, 1.0)
+            ((position - start - drag.grab * thumb) / (track - thumb)).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -534,6 +709,7 @@ impl Controls {
                 | InputEvent::WindowFocused(false) => {
                     self.scroll_drag = None;
                     self.runtime.apply(Mutation::CapturePointer(None))?;
+                    self.scene_dirty = true;
                 }
                 _ => {}
             }
@@ -548,17 +724,15 @@ impl Controls {
             self.popup_pointer_down(*position)?;
             self.runtime.apply(Mutation::Focus(Some(id)))?;
             self.synchronize_editor_focus()?;
-            let grab = if bar.thumb.contains(position.x, position.y) {
-                if bar.horizontal {
-                    position.x - bar.thumb.x
-                } else {
-                    position.y - bar.thumb.y
-                }
-            } else if bar.horizontal {
-                bar.thumb.width * 0.5
+            // Use the entire cross-axis hit target, including the space next
+            // to the narrow resting thumb. Only a track click recenters it.
+            let (distance, length) = if bar.horizontal {
+                (position.x - bar.thumb.x, bar.thumb.width)
             } else {
-                bar.thumb.height * 0.5
+                (position.y - bar.thumb.y, bar.thumb.height)
             };
+            let on_thumb = (0.0..=length).contains(&distance);
+            let grab = if on_thumb { distance / length } else { 0.5 };
             let drag = ScrollDrag {
                 id,
                 horizontal: bar.horizontal,
@@ -567,7 +741,9 @@ impl Controls {
             self.scroll_drag = Some(drag);
             self.scene_dirty = true;
             self.runtime.apply(Mutation::CapturePointer(Some(id)))?;
-            self.scroll_drag_to(drag, *position)?;
+            if !on_thumb {
+                self.scroll_drag_to(drag, *position)?;
+            }
             return Ok(true);
         }
         Ok(false)
@@ -817,6 +993,173 @@ mod tests {
             ui.scroll_to_point(view.viewport, Point::new(f32::INFINITY, 0.0))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn inset_auto_bars_induce_each_other_and_recover_all_space() {
+        let (mut ui, view) = viewer(ScrollSettings {
+            horizontal: ScrollBarVisibility::Auto,
+            vertical: ScrollBarVisibility::Auto,
+        });
+        let size = Size::new(400., 300.);
+        ui.set_scroll_bar_placement(view.viewport, ScrollBarPlacement::Inset)
+            .unwrap();
+        for extent in [Size::new(201., 95.), Size::new(190., 101.)] {
+            ui.set_scroll_extent_size(view.viewport, extent).unwrap();
+            ui.update(size).unwrap();
+            let outer = ui.runtime.bounds(view.viewport).unwrap();
+            let inner = ui.scroll_viewport(view.viewport).unwrap();
+            assert_eq!(inner, Rect::new(outer.x, outer.y, 186., 86.));
+            assert_eq!(ui.runtime.clip(view.content), Some(inner));
+            let bars = ui.scroll_bars(view.viewport);
+            assert_eq!(bars.len(), 2);
+            assert!(bars[0].track.intersection(bars[1].track).is_none());
+            for bar in bars {
+                assert!(inner.intersection(bar.track).is_none());
+                let p = Point::new(bar.track.x + 1., bar.track.y + 1.);
+                assert_eq!(ui.runtime.hit_test(p), Some(view.viewport));
+                assert_eq!(ui.scroll_bar_at(p).unwrap().1.horizontal, bar.horizontal);
+            }
+            ui.scroll_rect_into_view(
+                view.viewport,
+                Rect::new(extent.width - 3., extent.height - 2., 3., 2.),
+            )
+            .unwrap();
+            assert_eq!(
+                ui.scroll_offset(view.viewport),
+                Some(Point::new(extent.width - 186., extent.height - 86.))
+            );
+            ui.set_scroll_extent_size(view.viewport, Size::new(200., 100.))
+                .unwrap();
+            ui.update(size).unwrap();
+            assert_eq!(ui.scroll_viewport(view.viewport), Some(outer));
+            assert_eq!(ui.runtime.clip(view.content), Some(outer));
+            assert_eq!(ui.scroll_offset(view.viewport), Some(Point::ZERO));
+            assert!(ui.scroll_bars(view.viewport).is_empty());
+        }
+    }
+
+    #[test]
+    fn inset_hidden_disabled_and_always_visible_follow_density_without_remounting() {
+        use crate::ThemeDensity::{Comfortable, Compact, Touch};
+        let (mut ui, view) = viewer(ScrollSettings {
+            horizontal: ScrollBarVisibility::Hidden,
+            vertical: ScrollBarVisibility::Visible,
+        });
+        let size = Size::new(400., 300.);
+        ui.set_scroll_bar_placement(view.viewport, ScrollBarPlacement::Inset)
+            .unwrap();
+        ui.set_scroll_extent_size(view.viewport, Size::new(600., 40.))
+            .unwrap();
+        for (density, strip) in [(Compact, 12.), (Comfortable, 14.), (Touch, 16.)] {
+            ui.set_theme(Theme::Configured(
+                crate::ThemeConfig::new(crate::ThemeMode::Light).with_density(density),
+            ))
+            .unwrap();
+            ui.update(size).unwrap();
+            ui.scroll_key(view.viewport, Key::End).unwrap();
+            ui.update(size).unwrap();
+            let bars = ui.scroll_bars(view.viewport);
+            assert_eq!(bars.len(), 1);
+            assert_eq!(bars[0].track.width, strip);
+            assert_eq!(bars[0].thumb.height, 100.);
+            assert_eq!(
+                ui.scroll_offset(view.viewport),
+                Some(Point::new(400. + strip, 0.))
+            );
+        }
+        ui.configure_scroll_view(
+            view.viewport,
+            ScrollSettings {
+                horizontal: ScrollBarVisibility::Disabled,
+                vertical: ScrollBarVisibility::Visible,
+            },
+        )
+        .unwrap();
+        ui.update(size).unwrap();
+        assert_eq!(ui.runtime.bounds(view.content).unwrap().width, 184.);
+        assert_eq!(ui.scroll_offset(view.viewport), Some(Point::ZERO));
+        ui.set_scroll_bar_placement(view.viewport, ScrollBarPlacement::Overlay)
+            .unwrap();
+        ui.update(size).unwrap();
+        assert_eq!(ui.runtime.bounds(view.content).unwrap().width, 200.);
+        assert_eq!(ui.scroll_bars(view.viewport)[0].track.width, 8.);
+    }
+
+    #[test]
+    fn grabbing_the_side_of_a_thumb_does_not_jump_or_change_the_other_axis() {
+        let (mut ui, view) = viewer(ScrollSettings {
+            horizontal: ScrollBarVisibility::Auto,
+            vertical: ScrollBarVisibility::Auto,
+        });
+        let size = Size::new(400., 300.);
+        ui.set_scroll_bar_placement(view.viewport, ScrollBarPlacement::Inset)
+            .unwrap();
+        let start = Point::new(37., 62.);
+        for horizontal in [false, true] {
+            ui.scroll_to_point(view.viewport, start).unwrap();
+            ui.update(size).unwrap();
+            let bar = ui
+                .scroll_bars(view.viewport)
+                .into_iter()
+                .find(|b| b.horizontal == horizontal)
+                .unwrap();
+            let position = if horizontal {
+                Point::new(bar.thumb.x + 1., bar.track.y + 0.5)
+            } else {
+                Point::new(bar.track.x + 0.5, bar.thumb.y + 1.)
+            };
+            assert!(!bar.thumb.contains(position.x, position.y));
+            ui.dispatch(InputEvent::PointerDown {
+                position,
+                button: PointerButton::Primary,
+                modifiers: Default::default(),
+            })
+            .unwrap();
+            assert_eq!(ui.runtime.captured(), Some(view.viewport));
+            assert_eq!(ui.scroll_offset(view.viewport), Some(start));
+            ui.dispatch(InputEvent::PointerMoved {
+                position: Point::new(500., 500.),
+            })
+            .unwrap();
+            assert_eq!(
+                ui.scroll_offset(view.viewport),
+                Some(if horizontal {
+                    Point::new(414., 62.)
+                } else {
+                    Point::new(37., 314.)
+                })
+            );
+            ui.cancel_pointer_interaction().unwrap();
+        }
+    }
+
+    #[test]
+    fn disappearing_auto_bar_releases_capture_and_ignores_later_moves() {
+        let (mut ui, view) = viewer(ScrollSettings::default());
+        let size = Size::new(400., 300.);
+        ui.set_scroll_bar_placement(view.viewport, ScrollBarPlacement::Inset)
+            .unwrap();
+        ui.update(size).unwrap();
+        let bar = ui.scroll_bars(view.viewport)[0];
+        let position = Point::new(bar.thumb.x + 1., bar.thumb.y + 1.);
+        ui.dispatch(InputEvent::PointerDown {
+            position,
+            button: PointerButton::Primary,
+            modifiers: Default::default(),
+        })
+        .unwrap();
+        assert_eq!(ui.runtime.captured(), Some(view.viewport));
+        ui.set_scroll_extent(view.viewport, 20.).unwrap();
+        ui.update(size).unwrap();
+        assert_eq!(ui.runtime.captured(), None);
+        ui.set_scroll_extent(view.viewport, 400.).unwrap();
+        ui.update(size).unwrap();
+        ui.dispatch(InputEvent::PointerMoved {
+            position: Point::new(position.x, position.y + 55.),
+        })
+        .unwrap();
+        assert_eq!(ui.scroll_offset(view.viewport), Some(Point::ZERO));
     }
 
     #[test]

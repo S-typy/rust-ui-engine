@@ -270,8 +270,26 @@ fn layout_rejects_invalid_tracks_spans_constraints_and_property_ownership() {
         "<Grid><ButtonEdit.Buttons/></Grid>",
         "<Border/>",
         "<ScrollViewer><Button/><Button/></ScrollViewer>",
+        "<ScrollViewer ScrollBarPlacement='Outside'><Button/></ScrollViewer>",
     ] {
         assert!(parse_content(content).is_err(), "{content}");
+    }
+}
+
+#[test]
+fn scroll_bar_placement_defaults_to_inset_and_round_trips_in_codegen() {
+    for (attr, expected) in [
+        ("", ScrollBarPlacement::Inset),
+        (" ScrollBarPlacement='Inset'", ScrollBarPlacement::Inset),
+        (" ScrollBarPlacement='Overlay'", ScrollBarPlacement::Overlay),
+    ] {
+        let window =
+            parse_content(&format!("<ScrollViewer{attr}><TextBox/></ScrollViewer>")).unwrap();
+        let ElementKind::ScrollViewer(view) = &window.content.kind else {
+            panic!()
+        };
+        assert_eq!(view.scroll_bar_placement, expected);
+        assert!(codegen::window(&window).contains(&format!("ScrollBarPlacement::{expected:?}")));
     }
 }
 

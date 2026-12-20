@@ -494,9 +494,11 @@ fn overlay_wrapper(style: &LayoutStyle) -> Style {
         position: Position::Absolute,
         inset: taffy::Rect {
             left: LengthPercentageAuto::length(style.padding.left),
-            right: LengthPercentageAuto::length(style.padding.right),
+            right: LengthPercentageAuto::length(style.padding.right + style.overlay_gutter.width),
             top: LengthPercentageAuto::length(style.padding.top),
-            bottom: LengthPercentageAuto::length(style.padding.bottom),
+            bottom: LengthPercentageAuto::length(
+                style.padding.bottom + style.overlay_gutter.height,
+            ),
         },
         min_size: taffy::Size {
             width: LengthPercentageAuto::length(0.0),

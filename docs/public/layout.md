@@ -43,6 +43,14 @@ taking precedence. Overlay `offset` shifts the resulting child box without affec
 siblings. An Overlay needs an explicit or parent-assigned size because its
 children do not contribute intrinsic panel size.
 
+An Overlay can reserve space on the right and bottom with
+`LayoutStyle::overlay_gutter`. The two nonnegative, finite dimensions default
+to zero. They reduce the space available for automatic and percentage sizes
+in addition to padding. When the parent clips its children, the reserved
+strips also exclude child painting and hit testing. The parent still owns
+its full bounds. ScrollViewer manages this property for inset bars.
+Use `..LayoutStyle::default()` for styles without a reserved area.
+
 ## Grid tracks and placement
 
 ```rust

@@ -931,6 +931,20 @@ pub(super) fn property(
             Ok(true)
         }
         ElementKind::ScrollViewer(scroll) => {
+            if attr.name() == "ScrollBarPlacement" {
+                scroll.scroll_bar_placement = match attr.value() {
+                    "Inset" => ScrollBarPlacement::Inset,
+                    "Overlay" => ScrollBarPlacement::Overlay,
+                    _ => {
+                        return Err(at_attribute(
+                            document,
+                            attr,
+                            "ScrollBarPlacement must be Inset or Overlay",
+                        ));
+                    }
+                };
+                return Ok(true);
+            }
             if !matches!(
                 attr.name(),
                 "HorizontalScrollBarVisibility" | "VerticalScrollBarVisibility"

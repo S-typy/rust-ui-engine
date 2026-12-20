@@ -337,7 +337,7 @@ pub use lookup::{LookupSearchComparison, LookupSearchMode, LookupSearchSettings}
 mod combo_selection_tests;
 #[cfg(test)]
 mod selection_tests;
-pub use scroll::{ScrollBarVisibility, ScrollSettings};
+pub use scroll::{ScrollBarPlacement, ScrollBarVisibility, ScrollSettings};
 mod date_time;
 mod date_time_parser;
 #[cfg(test)]
@@ -546,6 +546,7 @@ enum Kind {
         content: WidgetId,
         extent: Size,
         settings: ScrollSettings,
+        placement: ScrollBarPlacement,
     },
     Tab {
         group: WidgetId,
@@ -2089,6 +2090,7 @@ impl Controls {
             content,
             extent: Size::new(0.0, extent),
             settings: ScrollSettings::default(),
+            placement: ScrollBarPlacement::default(),
         };
         self.edit_props(viewport, |props| {
             props.focusable = true;
@@ -2651,12 +2653,7 @@ impl Controls {
                 })
                 .collect();
             for id in scrolls {
-                let value = self
-                    .runtime
-                    .tree()
-                    .node(id)
-                    .map_or(Point::ZERO, |node| node.props.scroll);
-                self.scroll_to_point(id, value)?;
+                self.sync_scroll_geometry(id)?;
             }
             if self.runtime.needs_update() {
                 add_stats(&mut pass, self.runtime.update(&mut self.layout, viewport)?);

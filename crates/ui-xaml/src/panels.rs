@@ -295,8 +295,16 @@ pub enum ScrollBarVisibility {
     Visible,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScrollBarPlacement {
+    #[default]
+    Inset,
+    Overlay,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScrollViewerDefinition {
+    pub scroll_bar_placement: ScrollBarPlacement,
     pub horizontal_scroll_bar_visibility: ScrollBarVisibility,
     pub vertical_scroll_bar_visibility: ScrollBarVisibility,
     pub child: Box<ElementDefinition>,

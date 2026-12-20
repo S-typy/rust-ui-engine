@@ -726,7 +726,13 @@ impl UiRuntime {
                 enabled,
             });
             let child_clip = if node.props.clip {
-                intersection(clip, bounds)
+                let mut viewport = bounds;
+                if node.props.style.kind == crate::LayoutKind::Overlay {
+                    let gutter = node.props.style.overlay_gutter;
+                    viewport.width = (bounds.width - gutter.width).max(0.);
+                    viewport.height = (bounds.height - gutter.height).max(0.);
+                }
+                intersection(clip, viewport)
             } else {
                 clip
             };

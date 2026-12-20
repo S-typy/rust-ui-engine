@@ -13,11 +13,11 @@ divider, in `0..=1`. `first_min`, `second_min`, `first_max`, `second_max` are
 nonnegative logical sizes; maxima permit positive infinity. The divider width
 is finite in `1..=64`, with a default of 6 logical pixels.
 
-In the built-in Fluent light and dark themes, the divider draws a single
-device-pixel line with a centered grip. The full divider width still accepts
-pointer input on both axes. Hover and keyboard focus highlight the grip.
-Dragging lengthens it when space permits. High contrast and custom palettes
-keep the solid divider.
+The built-in Fluent light and dark themes show a centered grip on the
+parent surface. Hover highlights the grip. Keyboard focus and capture also
+show a one-device-pixel guide along the split. Dragging lengthens the grip
+when space permits. The entire divider accepts input on both axes. High
+contrast and custom palettes keep the solid divider.
 
 Constraints affect arranged sizes without overwriting the requested ratio, so a
 larger viewport can restore the requested proportion. If both minima cannot fit,
@@ -46,19 +46,32 @@ requires platform testing; semantic unit tests alone do not establish it.
 
 ## Two-axis ScrollViewer
 
-`scroll_view` returns a viewport and retained content host. `ScrollSettings`
-selects each axis independently: `Auto`, `Visible`, `Hidden` or `Disabled`.
-Hidden suppresses the bar while preserving scrolling; Disabled resets its offset
-and sizes content to the viewport on that axis. Bars overlay the content and do
-not reserve layout space. `scroll_to_point` clamps both offsets to the measured
-extent. Resize and content extent changes clamp again during the next update.
+`scroll_view` returns a viewport and a retained content host. `ScrollSettings`
+selects `Auto`, `Visible`, `Hidden` or `Disabled` independently on each axis.
+Hidden suppresses the bar while preserving scrolling. Disabled resets the
+offset and sizes content to the viewport on that axis.
 
-The built-in Fluent themes draw a 4 DIP thumb at rest. Hovering over the
-8 DIP track or dragging the thumb shows the track and expands the thumb
-to 6 DIP. The same hit area and scroll range apply in both states. High
-contrast and custom palettes keep the full track visible. Reserve at
-least 10 DIP along the trailing edge when placing a card next to a bar.
-Allow extra space for its shadow.
+Use `set_scroll_bar_placement(view.viewport, ScrollBarPlacement::Inset)` to
+keep the content clear of both bars. Each visible bar reserves a strip of
+12, 14 or 16 DIP in Compact, Comfortable or Touch density. A strip may cause
+overflow on the other axis. The corner belongs to neither bar. Narrow
+viewports limit the strip to half the smaller dimension and omit both bars
+below 12 DIP on either axis. The available area is returned by
+`scroll_viewport(view.viewport)` in window coordinates. Layout, child clipping,
+pointer targeting, page movement and reveal operations use that same area.
+Call `Controls::update` after changing settings or the extent.
+
+Rust viewers default to `ScrollBarPlacement::Overlay`. This preserves existing
+layouts with their own space for scroll bars. The track is 8 DIP wide, inset
+2 DIP from the edge. Compiled XAML viewers default to `Inset`. Use
+`ScrollBarPlacement="Overlay"` in markup to keep the previous behavior.
+
+In the built-in Fluent themes the thumb is 3 DIP wide at rest for Inset and
+4 DIP for Overlay. Hover expands it to 6 DIP without resizing the content.
+The whole track width accepts input. Grabbing the side of the thumb keeps the
+initial offset. Dragging uses the accent color. If the bar disappears during
+a resize, pointer capture ends. High contrast and custom palettes retain the
+visible track. `scroll_to_point` clamps both axes to the current extent.
 
 Wheel input passes to an enclosing viewer when the inner viewer cannot move.
 Scroll arrows, PageUp/PageDown, Home/End and thumb dragging use the same offsets.

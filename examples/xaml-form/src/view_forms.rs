@@ -1210,6 +1210,14 @@ impl MountedView {
                 let parts = ui.scroll_view(parent, style, 0.0).map_err(err)?;
                 ui.set_surface(parts.viewport, SurfaceKind::Transparent)
                     .map_err(err)?;
+                ui.set_scroll_bar_placement(
+                    parts.viewport,
+                    match scroll.scroll_bar_placement {
+                        x::ScrollBarPlacement::Inset => ScrollBarPlacement::Inset,
+                        x::ScrollBarPlacement::Overlay => ScrollBarPlacement::Overlay,
+                    },
+                )
+                .map_err(err)?;
                 ui.configure_scroll_view(
                     parts.viewport,
                     ScrollSettings {
@@ -1433,59 +1441,70 @@ impl MountedView {
         for grid in self.property_grids.values() {
             grid.update_scroll_extent(ui).map_err(err)?;
         }
-        for scroll in &self.scrolls {
-            let Some(bounds) = ui.runtime.bounds(scroll.viewport) else {
-                continue;
-            };
-            let mut extent = Size::ZERO;
-            let mut pending = vec![(scroll.child, rust_desktop_ui_core::Point::ZERO)];
-            while let Some((id, origin)) = pending.pop() {
-                let Some(node) = ui.runtime.tree().node(id) else {
+        // A newly reserved strip can reflow text or resize a nested viewport.
+        // Settle both axes before publishing the frame. An unchanged gutter
+        // does not require another measurement of the descendants.
+        for _ in 0..=self.scrolls.len() * 2 {
+            let mut remeasure = false;
+            for scroll in &self.scrolls {
+                let Some(bounds) = ui.scroll_viewport(scroll.viewport) else {
                     continue;
                 };
-                if node.props.collapsed {
-                    continue;
+                let mut extent = Size::ZERO;
+                let mut pending = vec![(scroll.child, rust_desktop_ui_core::Point::ZERO)];
+                while let Some((id, origin)) = pending.pop() {
+                    let Some(node) = ui.runtime.tree().node(id) else {
+                        continue;
+                    };
+                    if node.props.collapsed {
+                        continue;
+                    }
+                    let Some(local) = ui.runtime.layout_bounds(id) else {
+                        continue;
+                    };
+                    let origin =
+                        rust_desktop_ui_core::Point::new(origin.x + local.x, origin.y + local.y);
+                    extent.width = extent
+                        .width
+                        .max(origin.x + local.width + node.props.style.margin.right);
+                    extent.height = extent
+                        .height
+                        .max(origin.y + local.height + node.props.style.margin.bottom);
+                    // A nested viewport clips its own overflowing content; it must
+                    // not enlarge this outer viewer. Hidden content still measures.
+                    if !node.props.clip {
+                        pending.extend(
+                            ui.runtime
+                                .tree()
+                                .children(id)
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|child| (*child, origin)),
+                        );
+                    }
                 }
-                let Some(local) = ui.runtime.layout_bounds(id) else {
-                    continue;
+                let height = if scroll.vertical == x::ScrollBarVisibility::Disabled {
+                    bounds.height
+                } else {
+                    extent.height
                 };
-                let origin =
-                    rust_desktop_ui_core::Point::new(origin.x + local.x, origin.y + local.y);
-                extent.width = extent
-                    .width
-                    .max(origin.x + local.width + node.props.style.margin.right);
-                extent.height = extent
-                    .height
-                    .max(origin.y + local.height + node.props.style.margin.bottom);
-                // A nested viewport clips its own overflowing content; it must
-                // not enlarge this outer viewer. Hidden content still measures.
-                if !node.props.clip {
-                    pending.extend(
-                        ui.runtime
-                            .tree()
-                            .children(id)
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|child| (*child, origin)),
-                    );
-                }
+                let width = if scroll.horizontal == x::ScrollBarVisibility::Disabled {
+                    bounds.width
+                } else {
+                    extent.width
+                };
+                ui.set_scroll_measured_extent(scroll.viewport, Size::new(width, height))
+                    .map_err(err)?;
+                remeasure |= ui.scroll_viewport(scroll.viewport) != Some(bounds);
             }
-            let height = if scroll.vertical == x::ScrollBarVisibility::Disabled {
-                bounds.height
-            } else {
-                extent.height.max(bounds.height)
-            };
-            let width = if scroll.horizontal == x::ScrollBarVisibility::Disabled {
-                bounds.width
-            } else {
-                extent.width.max(bounds.width)
-            };
-            ui.set_scroll_measured_extent(scroll.viewport, Size::new(width, height))
-                .map_err(err)?;
-        }
-        if !self.scrolls.is_empty() || !self.property_grids.is_empty() && ui.runtime.needs_update()
-        {
-            ui.update(viewport).map_err(err)?;
+            if !self.scrolls.is_empty()
+                || !self.property_grids.is_empty() && ui.runtime.needs_update()
+            {
+                ui.update(viewport).map_err(err)?;
+            }
+            if !remeasure {
+                break;
+            }
         }
         // Scroll content now has the new viewport width, so rows can use their
         // actual arranged width when fitting an absolute name column.

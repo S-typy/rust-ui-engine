@@ -302,7 +302,6 @@ impl Controls {
         let Some(clip) = bounds.intersection(clip) else {
             return true;
         };
-        self.scene.fill(clip, self.theme.chrome().card_surface);
         let drag = self.splitter_drag.is_some_and(|d| d.owner == owner);
         self.paint_divider(id, bounds, clip, state.settings.axis, drag);
         true
@@ -356,7 +355,15 @@ impl Controls {
         } else {
             chrome.disabled_text
         };
-        if let Some(line) = centered(1., length).intersection(clip) {
+        // Standalone panes share their parent's surface. Keep a quiet gap
+        // between cards and draw a guide while adjusting the boundary.
+        let standalone = self
+            .controls
+            .get(&id)
+            .is_some_and(|c| c.dock_part.is_none());
+        if (!standalone || drag || focused)
+            && let Some(line) = centered(1., length).intersection(clip)
+        {
             self.scene
                 .fill_rect(line, if active { ink } else { chrome.divider }, Some(edge));
         }
@@ -371,6 +378,21 @@ impl Controls {
         });
         let span = (length - 4.).clamp(0., if drag { 52. } else { 32. });
         if span > 0. {
+            if standalone && active && width >= 6. {
+                let halo = width.min(10.);
+                editor_fill(
+                    &mut self.scene,
+                    centered(halo, (span + 16.).min(length)),
+                    clip,
+                    halo * 0.5,
+                    Color { a: 0.12, ..ink },
+                );
+            }
+            let ink = if standalone && !active && enabled {
+                Color { a: 0.68, ..ink }
+            } else {
+                ink
+            };
             editor_fill(&mut self.scene, centered(grip, span), clip, grip * 0.5, ink);
         }
     }
