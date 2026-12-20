@@ -331,3 +331,46 @@ fn state_indicator_groups_labels_with_marker_and_preserves_measurement_on_disabl
         ui.set_enabled(id, true).unwrap();
     }
 }
+
+#[test]
+fn linear_value_follows_the_marker_but_never_leaves_the_card() {
+    let (mut ui, id) = fixture(GaugeView::Linear);
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+    ] {
+        ui.set_theme(theme).unwrap();
+        let mut previous = f32::NEG_INFINITY;
+        for value in [0., 35., 70., 85., 100.] {
+            ui.set_gauge_value(id, value).unwrap();
+            ui.update(Size::new(800., 500.)).unwrap();
+            let b = ui.runtime.bounds(id).unwrap();
+            let run = ui
+                .scene()
+                .texts
+                .iter()
+                .find(|r| r.text.contains("°C"))
+                .unwrap();
+            let center = run.bounds.x + run.bounds.width / 2.;
+            assert!(center > previous);
+            previous = center;
+            assert!(run.bounds.x >= b.x && run.bounds.x + run.bounds.width <= b.x + b.width);
+            if value > 0. && value < 100. {
+                let target = b.x + 30. + (b.width - 60.) * value as f32 / 100.;
+                assert!((center - target).abs() < 0.1);
+            }
+            let state = match value {
+                v if v >= 80. => "Опасно",
+                v if v >= 60. => "Внимание",
+                _ => "Норма",
+            };
+            assert!(
+                ui.scene()
+                    .texts
+                    .iter()
+                    .any(|r| r.text == state && r.bounds.y > run.bounds.y + run.bounds.height)
+            );
+        }
+    }
+}

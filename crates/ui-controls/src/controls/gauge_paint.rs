@@ -35,6 +35,9 @@ fn text(
     let mut run = TextRun::new(text, bounds, color, size.min(bounds.height / 1.35));
     run.clip = clip;
     run.align = TextAlign::Center;
+    if size >= 20. {
+        run.weight = 600;
+    }
     let mut fitted = engine
         .fit_text(
             &run,
@@ -108,6 +111,51 @@ fn state_caption(
     Ok((run, fitted.measured.width.min(area.width)))
 }
 
+// The value and the state travel as a unit when the host changes height.
+fn state_badge(
+    scene: &mut Scene,
+    engine: &mut TextEngine,
+    label: &str,
+    area: Rect,
+    clip: Rect,
+    ink: Color,
+    theme: Theme,
+) -> Result<(), ControlError> {
+    let (mut run, width) = state_caption(
+        engine,
+        label,
+        Rect::new(0., area.y, area.width - 22., area.height),
+        ink,
+        13.,
+        600,
+    )?;
+    let pill_width = (width.ceil() + 22.).min(area.width);
+    let pill = Rect::new(
+        area.x + (area.width - pill_width) * 0.5,
+        area.y,
+        pill_width,
+        area.height,
+    );
+    if theme.is_high_contrast() {
+        scene.rounded_stroke(pill, clip, area.height * 0.5, 1., ink);
+    } else {
+        scene.rounded_fill(
+            pill,
+            clip,
+            area.height * 0.5,
+            Color {
+                a: if theme.is_dark() { 0.16 } else { 0.09 },
+                ..ink
+            },
+        );
+    }
+    run.bounds.x = pill.x + 11.;
+    run.bounds.width = pill_width - 22.;
+    run.clip = clip;
+    scene.text(run);
+    Ok(())
+}
+
 impl Controls {
     fn gauge_color(&self, tone: GaugeTone) -> Color {
         if self.theme.is_high_contrast() {
@@ -151,35 +199,42 @@ impl Controls {
             )?;
             return Ok(true);
         }
+        let pointer = if s.active_range().is_some() {
+            tone
+        } else {
+            accent
+        };
         match s.view {
             GaugeView::Digital => {
+                let middle = bounds.y + bounds.height * 0.5;
+                let h = (bounds.height - 34.).min(60.);
                 text(
                     &mut self.scene,
                     &mut self.engine,
                     &state.value_text,
                     Rect::new(
-                        bounds.x + 8.0,
-                        bounds.y + 4.0,
-                        bounds.width - 16.0,
-                        bounds.height - 36.0,
+                        bounds.x + 8.,
+                        middle - (h + 30.) * 0.5,
+                        bounds.width - 16.,
+                        h,
                     ),
                     clip,
                     fg,
-                    30.0,
+                    40.,
                 )?;
-                text(
+                state_badge(
                     &mut self.scene,
                     &mut self.engine,
                     s.state_label(),
                     Rect::new(
-                        bounds.x + 8.0,
-                        bounds.y + bounds.height - 30.0,
-                        bounds.width - 16.0,
-                        24.0,
+                        bounds.x + 8.,
+                        middle + (h - 18.) * 0.5,
+                        bounds.width - 16.,
+                        24.,
                     ),
                     clip,
                     tone,
-                    14.0,
+                    self.theme,
                 )?;
             }
             GaugeView::State
@@ -286,176 +341,214 @@ impl Controls {
                 )?;
             }
             GaugeView::Linear => {
-                let x = bounds.x + 34.0;
-                let y = bounds.y + 48.0;
-                let width = bounds.width - 68.0;
-                self.scene
-                    .rounded_fill(Rect::new(x, y, width, 12.0), clip, 6.0, muted);
-                for r in &s.ranges {
-                    let color = self.gauge_color(r.tone);
-                    let left = x + width * s.fraction(r.start) as f32;
-                    let right = x + width * s.fraction(r.end) as f32;
-                    self.scene.fill(
-                        Rect::new(left, y, right - left, 12.0)
-                            .intersection(clip)
-                            .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
-                        color,
+                let x = bounds.x + 30.;
+                let width = bounds.width - 60.;
+                let y = bounds.y + bounds.height * 0.44;
+                let marker = x + width * s.fraction(s.value) as f32;
+                // Keep both ends visible at the scale limits and align all ticks
+                // with the same mapping as the live marker.
+                self.scene.rounded_fill(
+                    Rect::new(x - 4., y - 4., width + 8., 8.),
+                    clip,
+                    4.,
+                    self.theme.chrome().divider,
+                );
+                for range in &s.ranges {
+                    let left = x + width * s.fraction(range.start) as f32;
+                    let right = x + width * s.fraction(range.end) as f32;
+                    let gap = ((right - left) * 0.1).min(1.5);
+                    self.scene.rounded_fill(
+                        Rect::new(left + gap, y - 4., right - left - gap * 2., 8.),
+                        clip,
+                        2.,
+                        self.gauge_color(range.tone),
                     );
                 }
-                let marker = x + width * s.fraction(s.value) as f32;
-                self.scene.stroke_path(
-                    &[StrokeSegment {
-                        start: Point::new(marker, y - 7.0),
-                        end: Point::new(marker, y + 18.0),
-                    }],
-                    clip,
-                    3.0,
-                    fg,
-                );
-                let major_count = s.ticks().iter().filter(|t| t.1).count();
-                let stride = major_count.div_ceil(((width / 72.0) as usize).max(2));
+                let ticks = s.ticks();
+                let intervals = ticks.iter().filter(|t| t.1).count().saturating_sub(1);
+                let spacing = width / intervals.max(1) as f32;
+                let stride = (51. / spacing).ceil().max(1.) as usize;
                 let mut major = 0;
-                for (value, is_major) in s.ticks() {
+                for (value, is_major) in ticks {
                     let tx = x + width * s.fraction(value) as f32;
                     self.scene.stroke_path(
                         &[StrokeSegment {
-                            start: Point::new(tx, y + 17.0),
-                            end: Point::new(tx, y + if is_major { 24.0 } else { 21.0 }),
+                            start: Point::new(tx, y + 14.),
+                            end: Point::new(tx, y + if is_major { 22. } else { 18. }),
                         }],
                         clip,
-                        1.0,
-                        muted,
+                        1.,
+                        if is_major {
+                            muted
+                        } else {
+                            self.theme.chrome().control_border
+                        },
                     );
                     if is_major {
-                        if value == s.maximum
-                            || major % stride == 0 && (major == 0 || tx <= x + width - 72.0)
-                        {
+                        if major == intervals || (major % stride == 0 && tx <= x + width - 51.) {
+                            let w = (spacing * stride as f32 - 2.).min(60.);
                             text(
                                 &mut self.scene,
                                 &mut self.engine,
                                 &s.format_number(value),
-                                Rect::new(tx - 34.0, y + 28.0, 68.0, 20.0),
+                                Rect::new(tx - w * 0.5, y + 24., w, 18.),
                                 clip,
                                 muted,
-                                11.0,
+                                12.,
                             )?;
                         }
                         major += 1;
                     }
                 }
-                text(
-                    &mut self.scene,
+                for (r, brush) in [(10., fg), (8.5, self.theme.tokens().surface), (5., pointer)] {
+                    self.scene.ellipse(
+                        Rect::new(marker - r, y - r, 2. * r, 2. * r),
+                        clip,
+                        None,
+                        brush,
+                    );
+                }
+                let h = (bounds.height * 0.19).min(38.);
+                let (mut value, measured) = state_caption(
                     &mut self.engine,
                     &state.value_text,
-                    Rect::new(bounds.x + 8.0, bounds.y + 6.0, bounds.width - 16.0, 30.0),
-                    clip,
+                    Rect::new(0., y - h - 14., width, h),
                     fg,
-                    20.0,
+                    (h * 0.69).min(24.),
+                    600,
                 )?;
-                text(
+                let w = measured.ceil().min(width);
+                value.bounds.x =
+                    (marker - w * 0.5).clamp(bounds.x + 8., bounds.x + bounds.width - w - 8.);
+                value.bounds.width = w;
+                value.clip = clip;
+                self.scene.text(value);
+                let bottom = (y + 42. + bounds.y + bounds.height - 24.) * 0.5;
+                state_badge(
                     &mut self.scene,
                     &mut self.engine,
                     s.state_label(),
-                    Rect::new(
-                        bounds.x + 8.0,
-                        bounds.y + bounds.height - 30.0,
-                        bounds.width - 16.0,
-                        24.0,
-                    ),
+                    Rect::new(bounds.x + 8., bottom, bounds.width - 16., 24.),
                     clip,
                     tone,
-                    13.0,
+                    self.theme,
                 )?;
             }
             GaugeView::Circular => {
-                let radius = ((bounds.width - 116.0) * 0.5).min((bounds.height - 110.0) * 0.5);
-                let center = Point::new(bounds.x + bounds.width * 0.5, bounds.y + radius + 32.0);
-                arc(&mut self.scene, center, radius, 0.0, 1.0, 7.0, clip, muted);
-                for r in &s.ranges {
-                    let color = self.gauge_color(r.tone);
+                let radius = ((bounds.width - 100.) * 0.5).min((bounds.height - 94.) * 0.5);
+                let center = Point::new(
+                    bounds.x + bounds.width * 0.5,
+                    bounds.y + (bounds.height - 50. - radius * 1.71) * 0.5 + radius,
+                );
+                let ticks = s.ticks();
+                let intervals = ticks.iter().filter(|t| t.1).count().saturating_sub(1);
+                let stride = intervals.div_ceil(5).max(1);
+                let mut major = 0;
+                arc(
+                    &mut self.scene,
+                    center,
+                    radius,
+                    0.,
+                    1.,
+                    8.,
+                    clip,
+                    self.theme.chrome().divider,
+                );
+                for range in &s.ranges {
+                    let start = s.fraction(range.start);
+                    let end = s.fraction(range.end);
+                    let gap = (1.1 / f64::from(radius)).min((end - start) * 0.2);
+                    let color = self.gauge_color(range.tone);
                     arc(
                         &mut self.scene,
                         center,
                         radius,
-                        s.fraction(r.start),
-                        s.fraction(r.end),
-                        7.0,
+                        start + gap,
+                        end - gap,
+                        8.,
                         clip,
                         color,
                     );
                 }
-                let major_count = s.ticks().iter().filter(|t| t.1).count();
-                let stride = major_count.div_ceil(6);
-                let mut major = 0;
-                for (value, is_major) in s.ticks() {
+                for (value, is_major) in ticks {
                     let f = s.fraction(value);
                     self.scene.stroke_path(
                         &[StrokeSegment {
-                            start: polar(center, radius - 6.0, f),
-                            end: polar(center, radius - if is_major { 15.0 } else { 10.0 }, f),
+                            start: polar(center, radius - 9., f),
+                            end: polar(center, radius - if is_major { 17. } else { 13. }, f),
                         }],
                         clip,
-                        1.0,
-                        fg,
+                        if is_major { 1.6 } else { 1. },
+                        muted,
                     );
                     if is_major {
-                        if major % stride == 0 || value == s.maximum {
-                            let p = polar(center, radius + 23.0, f);
+                        if major == intervals
+                            || (major % stride == 0 && intervals - major >= stride)
+                        {
+                            let p = polar(center, radius + 19., f);
                             text(
                                 &mut self.scene,
                                 &mut self.engine,
                                 &s.format_number(value),
-                                Rect::new(p.x - 32.0, p.y - 9.0, 64.0, 18.0),
+                                Rect::new(p.x - 28., p.y - 9., 56., 18.),
                                 clip,
                                 muted,
-                                11.0,
+                                12.,
                             )?;
                         }
                         major += 1;
                     }
                 }
+                let f = s.fraction(s.value);
+                let tip = polar(center, radius - 7., f);
                 self.scene.stroke_path(
                     &[StrokeSegment {
-                        start: center,
-                        end: polar(center, radius - 20.0, s.fraction(s.value)),
+                        start: polar(center, -9., f),
+                        end: tip,
                     }],
                     clip,
-                    3.0,
-                    accent,
+                    3.,
+                    pointer,
                 );
-                self.scene.rounded_fill(
-                    Rect::new(center.x - 5.0, center.y - 5.0, 10.0, 10.0),
-                    clip,
-                    5.0,
-                    accent,
-                );
+                for (r, brush) in [
+                    (8., self.theme.tokens().surface),
+                    (6., pointer),
+                    (2.2, self.theme.tokens().surface),
+                ] {
+                    self.scene.ellipse(
+                        Rect::new(center.x - r, center.y - r, r * 2., r * 2.),
+                        clip,
+                        None,
+                        brush,
+                    );
+                }
                 text(
                     &mut self.scene,
                     &mut self.engine,
                     &state.value_text,
                     Rect::new(
-                        bounds.x + 8.0,
-                        bounds.y + bounds.height - 55.0,
-                        bounds.width - 16.0,
-                        28.0,
+                        bounds.x + 6.,
+                        bounds.y + bounds.height - 62.,
+                        bounds.width - 12.,
+                        34.,
                     ),
                     clip,
                     fg,
-                    20.0,
+                    24.,
                 )?;
-                text(
+                state_badge(
                     &mut self.scene,
                     &mut self.engine,
                     s.state_label(),
                     Rect::new(
-                        bounds.x + 8.0,
-                        bounds.y + bounds.height - 27.0,
-                        bounds.width - 16.0,
-                        22.0,
+                        bounds.x + 8.,
+                        bounds.y + bounds.height - 26.,
+                        bounds.width - 16.,
+                        24.,
                     ),
                     clip,
                     tone,
-                    13.0,
+                    self.theme,
                 )?;
             }
         }

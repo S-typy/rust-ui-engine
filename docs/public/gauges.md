@@ -81,3 +81,16 @@ binding, compiler, real-form mount and accessibility projection tests cover the
 supported profile. Native input, GPU screenshots and actual screen-reader output
 are separate acceptance evidence. Animation, editable needles, three-dimensional
 skins and dataset charting are not part of this component.
+
+## Reading a measurement
+
+The circular view locates the needle, tick marks and range arcs using the same
+scale. The linear view places the value above its marker and shifts the text
+inward at either end of the track. Tick labels become less frequent when space
+is limited. The digital view centers the value and the range label together.
+The state indicator uses a symbol and a text label in the Fluent and high
+contrast themes.
+
+In `xaml-form --gauges`, the underline identifies the preset that matches the
+current reading. Rejecting an out-of-range update leaves both the reading and
+the preset unchanged. Switching between compact and full size preserves the value.

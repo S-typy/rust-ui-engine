@@ -541,3 +541,24 @@ fn chart_overlap_uses_z_order_and_overlay_appearing_during_capture_cancels_commi
     assert!(ui.chart_model(second).unwrap().selected().is_none());
     assert!(ui.runtime.captured().is_none());
 }
+
+#[test]
+fn bar_ticks_follow_distinct_categories_and_keep_missing_slots() {
+    for view in [ChartView::Bar, ChartView::StackedBar] {
+        let (ui, id) = fixture(view);
+        let plot =
+            chart_paint::plot(ui.chart_model(id).unwrap(), ui.runtime.bounds(id).unwrap()).unwrap();
+        let ticks: Vec<_> = ui
+            .scene()
+            .texts
+            .iter()
+            .filter(|r| (6.0..26.).contains(&(r.bounds.y - plot.y - plot.height)))
+            .collect();
+        assert_eq!(ticks.len(), 4);
+        for (i, tick) in ticks.into_iter().enumerate() {
+            assert_eq!(tick.text, i.to_string());
+            let center = plot.x + plot.width * (i as f32 + 0.5) / 4.;
+            assert!((tick.bounds.x + tick.bounds.width / 2. - center).abs() < 0.1);
+        }
+    }
+}

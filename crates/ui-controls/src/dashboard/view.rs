@@ -10,9 +10,77 @@ struct Tile {
     control: WidgetId,
     source: Option<DataSourceHandle>,
     selected: Option<i64>,
+    metric: Option<MetricContext>,
+    automatic: Option<Vec<GridColumnArrangement>>,
+    width: f32,
+}
+struct MetricContext {
+    caption: WidgetId,
+    share: WidgetId,
+}
+impl MetricContext {
+    fn update(&self, ui: &mut Controls, shown: usize, total: usize) -> Result<(), ControlError> {
+        ui.set_label(
+            self.caption,
+            format!("Записей в выборке · {shown} из {total}"),
+        )?;
+        let percent = if total == 0 {
+            0.0
+        } else {
+            100.0 * shown as f64 / total as f64
+        };
+        ui.set_progress_value(self.share, percent)
+    }
+}
+impl Tile {
+    fn fit_columns(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
+        let Some(last) = &self.automatic else {
+            return Ok(());
+        };
+        let Some(bounds) = ui.runtime.bounds(self.control) else {
+            return Ok(());
+        };
+        if bounds.width <= 0. || (bounds.width - self.width).abs() < 1. {
+            return Ok(());
+        }
+        self.width = bounds.width;
+        // A manual resize, reorder or visibility change takes ownership of the layout.
+        if ui.grid_arrangement(self.control).as_ref() != Some(last) {
+            self.automatic = None;
+            return Ok(());
+        }
+        let width = ((bounds.width - 22.) / last.len().max(1) as f32).clamp(160., 4096.);
+        if last.iter().all(|c| (c.width - width).abs() < 0.5) {
+            return Ok(());
+        }
+        let mut columns = last.clone();
+        for column in &mut columns {
+            column.width = width;
+        }
+        ui.arrange_grid_columns(self.control, columns)?;
+        self.automatic = ui.grid_arrangement(self.control);
+        ui.set_grid_selected_key(self.control, self.selected)
+    }
+}
+fn show_editor(ui: &mut Controls, node: WidgetId, visible: bool) -> Result<(), ControlError> {
+    let current = &ui
+        .runtime
+        .tree()
+        .node(node)
+        .ok_or_else(|| error("Missing dashboard control"))?
+        .props;
+    if current.visible != visible || current.collapsed == visible {
+        let mut props = current.clone();
+        props.visible = visible;
+        props.collapsed = !visible;
+        ui.runtime.apply(Mutation::SetProps { node, props })?;
+    }
+    Ok(())
 }
 pub struct Dashboard {
     pub root: WidgetId,
+    /// Wrapping command strip. Hosts may append their own file or data actions.
+    pub toolbar: WidgetId,
     pub status: WidgetId,
     pub title_editor: WidgetId,
     session: DashboardSession,
@@ -34,6 +102,7 @@ impl Dashboard {
     ) -> Result<Self, ControlError> {
         let root = frame(ui, parent, style)?;
         let result = (|| {
+            ui.set_surface(root, SurfaceKind::Transparent)?;
             let actions = toolbar(
                 ui,
                 root,
@@ -49,18 +118,34 @@ impl Dashboard {
                     ("Название", "title"),
                 ],
             )?;
+            for &(id, action) in &actions {
+                if action == "mode" {
+                    ui.set_button_chrome(id, ButtonChrome::Primary)?;
+                    let mut style = ui.runtime.tree().node(id).unwrap().props.style.clone();
+                    style.width = Length::Px(124.);
+                    ui.runtime.apply(Mutation::SetStyle { node: id, style })?;
+                    ui.set_automation_name(id, "Дизайнер / просмотр")?;
+                }
+            }
             let body_host = ui.transparent_panel(
                 root,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
                     grid_columns: vec![GridTrack::Fr(1.0)],
-                    grid_rows: vec![GridTrack::Fr(1.0), GridTrack::Px(36.0)],
+                    grid_rows: vec![GridTrack::Fr(1.0), GridTrack::Auto],
                     gap: 5.0,
                     ..cell(2, 1)
                 },
             )?;
-            let title_editor =
-                ui.text_box(body_host, "Название выбранного элемента", "", cell(2, 1))?;
+            let title_editor = ui.text_box(
+                body_host,
+                "Название выбранного элемента",
+                "",
+                LayoutStyle {
+                    height: Length::Px(36.),
+                    ..cell(2, 1)
+                },
+            )?;
             let (body, tiles) = build(ui, body_host, &session)?;
             let status = ui.label(
                 root,
@@ -72,8 +157,14 @@ impl Dashboard {
             )?;
             let structure = structure(session.definition());
             let loaded = session.revision();
-            Ok(Self {
+            let toolbar = ui
+                .runtime
+                .tree()
+                .parent(actions[0].0)
+                .ok_or_else(|| error("Missing dashboard toolbar"))?;
+            let mut view = Self {
                 root,
+                toolbar,
                 status,
                 title_editor,
                 session,
@@ -85,7 +176,9 @@ impl Dashboard {
                 structure,
                 designer: false,
                 selected: None,
-            })
+            };
+            view.refresh(ui)?;
+            Ok(view)
         })();
         if result.is_err() {
             let _ = ui.remove(root);
@@ -268,6 +361,14 @@ impl Dashboard {
             ui.remove(self.body)?;
             self.body = body;
             self.tiles = tiles;
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|id| self.widget(id).is_none())
+            {
+                self.selected = None;
+                ui.set_editor_value(self.title_editor, "")?;
+            }
             self.structure = next_structure;
             self.loaded = self.session.revision();
         } else if self.loaded != self.session.revision() {
@@ -280,6 +381,16 @@ impl Dashboard {
                     .iter()
                     .find(|i| i.id == tile.id)
                     .unwrap();
+                if !self.session.filters.contains_key(&tile.id) {
+                    tile.selected = None;
+                }
+                if let Some(metric) = &tile.metric {
+                    metric.update(
+                        ui,
+                        result.rows.len(),
+                        self.session.sources[&item.source].rows().len(),
+                    )?;
+                }
                 if let Some(source) = &tile.source {
                     source
                         .borrow_mut()
@@ -329,16 +440,67 @@ impl Dashboard {
                 if self.designer {
                     "Дизайнер: выберите заголовок"
                 } else {
-                    "Просмотр: выбор строки / точки фильтрует соседние элементы"
+                    "Выберите точку или строку для фильтрации"
                 },
                 self.session.filters.len(),
                 self.tiles.len()
             ),
         )?;
-        for (id, a) in &self.actions {
-            ui.set_enabled(*id, self.designer || matches!(*a, "mode" | "clear"))?;
+        for &(id, action) in &self.actions {
+            let enabled = match action {
+                "mode" => {
+                    let symbol = if self.designer {
+                        IconSymbol::Eye
+                    } else {
+                        IconSymbol::Edit
+                    };
+                    if ui.button_icon(id).map(|icon| icon.symbol) != Some(symbol) {
+                        ui.set_button_icon(id, Some(ButtonIcon::new(symbol)))?;
+                    }
+                    ui.set_label(
+                        id,
+                        if self.designer {
+                            "Просмотр"
+                        } else {
+                            "Дизайнер"
+                        },
+                    )?;
+                    true
+                }
+                "clear" => !self.session.filters.is_empty(),
+                "undo" => self.designer && !self.session.undo.is_empty(),
+                "redo" => self.designer && !self.session.redo.is_empty(),
+                "move" | "delete" | "title" => self.designer && self.selected.is_some(),
+                _ => self.designer,
+            };
+            if !matches!(action, "mode" | "clear") {
+                show_editor(
+                    ui,
+                    id,
+                    self.designer && (action != "title" || self.selected.is_some()),
+                )?;
+            }
+            if ui.is_enabled(id) != enabled {
+                ui.set_enabled(id, enabled)?;
+            }
         }
-        ui.set_enabled(self.title_editor, self.designer)?;
+        let edit = self.designer && self.selected.is_some();
+        show_editor(ui, self.title_editor, edit)?;
+        if ui.is_enabled(self.title_editor) != edit {
+            ui.set_enabled(self.title_editor, edit)?;
+        }
+        for tile in &mut self.tiles {
+            let active = self.designer && self.selected.as_ref() == Some(&tile.id);
+            ui.set_button_chrome(
+                tile.heading,
+                if active {
+                    ButtonChrome::Primary
+                } else {
+                    ButtonChrome::Flat
+                },
+            )?;
+            tile.fit_columns(ui)?;
+        }
         Ok(())
     }
 }
@@ -358,12 +520,21 @@ fn chart(
     x: &str,
     y: &str,
 ) -> Result<ChartModel, ControlError> {
+    let title = |key: &str| {
+        r.table
+            .schema()
+            .fields()
+            .iter()
+            .find(|f| f.name == key && !f.title.is_empty())
+            .map_or_else(|| key.to_owned(), |f| f.title.clone())
+    };
     ChartModel::new(
         vec![ChartSeries::from_table(&r.table, 1, &i.title, x, y).map_err(error)?],
         ChartSettings {
             view: ChartView::Bar,
-            x_title: x.into(),
-            y_title: y.into(),
+            x_title: title(x),
+            y_title: title(y),
+            legend: false,
             ..Default::default()
         },
     )
@@ -381,19 +552,31 @@ fn build(
         .map(|i| i.placement.row + i.placement.row_span)
         .max()
         .unwrap_or(1);
-    // A full chart needs 266 DIP plus its tile heading and padding.
+    // The title belongs to the tile. A chart without a legend needs 240 DIP.
     let row_height = 320.0;
     let extent =
         (rows as f32 * row_height + (rows.saturating_sub(1)) as f32 * 10.0).max(row_height);
     let scroll = ui.scroll_view(parent, cell(1, 1), extent)?;
+    let mut tracks = vec![GridTrack::Px(row_height); rows];
+    // Use spare vertical space for records when the last row contains a table.
+    // The minimum extent still provides full tiles in a short scroll viewport.
+    if d.items.iter().any(|item| {
+        matches!(item.widget, DashboardWidget::Grid)
+            && item.placement.row + item.placement.row_span == rows
+    }) {
+        tracks[rows - 1] = GridTrack::Fr(1.);
+    }
     let body = scroll.viewport;
+    ui.set_surface(body, SurfaceKind::Transparent)?;
+    ui.set_surface(scroll.content, SurfaceKind::Transparent)?;
     ui.runtime.apply(Mutation::SetStyle {
         node: scroll.content,
         style: LayoutStyle {
             kind: LayoutKind::Grid,
             grid_columns: vec![GridTrack::Fr(1.0); d.columns],
-            grid_rows: vec![GridTrack::Px(row_height); rows],
-            height: Length::Px(extent),
+            grid_rows: tracks,
+            height: Length::Percent(1.),
+            min_size: Size::new(0., extent),
             width: Length::Percent(1.0),
             gap: 10.0,
             ..Default::default()
@@ -404,13 +587,26 @@ fn build(
         for item in &d.items {
             let p = item.placement;
             let r = &session.results[&item.id];
+            let mut tracks = vec![GridTrack::Auto, GridTrack::Fr(1.0)];
+            if matches!(item.widget, DashboardWidget::Metric { .. }) {
+                tracks.extend([GridTrack::Px(32.), GridTrack::Px(24.)]);
+            }
             let tile = ui.panel(
                 scroll.content,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
                     grid_columns: vec![GridTrack::Fr(1.0)],
-                    grid_rows: vec![GridTrack::Auto, GridTrack::Fr(1.0)],
-                    padding: Edges::all(5.0),
+                    grid_rows: tracks,
+                    padding: if matches!(item.widget, DashboardWidget::Metric { .. }) {
+                        Edges {
+                            left: 26.,
+                            right: 26.,
+                            ..Edges::all(10.)
+                        }
+                    } else {
+                        Edges::all(10.)
+                    },
+                    gap: 5.,
                     grid_row: GridPlacement {
                         start: Some((p.row + 1) as u16),
                         span: p.row_span as u16,
@@ -422,7 +618,16 @@ fn build(
                     ..Default::default()
                 },
             )?;
+            ui.set_surface(tile, SurfaceKind::Card)?;
             let heading = ui.button(tile, &item.title, None, cell(1, 1))?;
+            let icon = match item.widget {
+                DashboardWidget::Metric { .. } => IconSymbol::Calculator,
+                DashboardWidget::Grid => IconSymbol::FlatList,
+                DashboardWidget::Chart { .. } => IconSymbol::GroupedList,
+                DashboardWidget::Missing { .. } => IconSymbol::MoreHorizontal,
+            };
+            ui.set_button_icon(heading, Some(ButtonIcon::new(icon)))?;
+            let mut metric = None;
             let mut source = None;
             let control = match &item.widget {
                 DashboardWidget::Chart { x, y } => ui.chart(
@@ -455,11 +660,49 @@ fn build(
                     id
                 }
                 DashboardWidget::Metric { aggregate } => {
-                    let id = ui.label(tile, r.totals[*aggregate].display(), cell(2, 1))?;
+                    let id = ui.label(
+                        tile,
+                        r.totals[*aggregate].display(),
+                        LayoutStyle {
+                            height: Length::Px(64.),
+                            vertical_alignment: Some(Align::Center),
+                            ..cell(2, 1)
+                        },
+                    )?;
+                    ui.set_text_display(
+                        id,
+                        TextDisplaySettings {
+                            trimming: TextTrimming::CharacterEllipsis,
+                            max_lines: Some(1),
+                        },
+                    )?;
+                    let caption = ui.label(tile, "", LayoutStyle { ..cell(3, 1) })?;
+                    ui.set_text_style(
+                        caption,
+                        TextStyle {
+                            tone: TextTone::Secondary,
+                            ..Default::default()
+                        },
+                    )?;
+                    let share = ui.progress_bar(
+                        tile,
+                        ProgressBarSettings::default(),
+                        LayoutStyle {
+                            height: Length::Px(12.),
+                            width: Length::Percent(1.0),
+                            ..cell(4, 1)
+                        },
+                    )?;
+                    ui.set_automation_name(share, "Доля записей в выборке")?;
+                    let context = MetricContext { caption, share };
+                    context.update(ui, r.rows.len(), session.sources[&item.source].rows().len())?;
+                    metric = Some(context);
                     ui.set_text_style(
                         id,
                         TextStyle {
-                            font_size: Some(32.0),
+                            font_size: Some(40.0),
+                            font_weight: Some(600),
+                            wrap: false,
                             ..Default::default()
                         },
                     )?;
@@ -473,6 +716,9 @@ fn build(
                 id: item.id.clone(),
                 heading,
                 control,
+                metric,
+                automatic: ui.grid_arrangement(control),
+                width: 0.,
                 source,
                 selected: None,
             });

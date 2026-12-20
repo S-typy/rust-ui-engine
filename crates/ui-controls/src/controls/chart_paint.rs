@@ -24,7 +24,7 @@ pub(crate) fn plot(model: &ChartModel, b: Rect) -> Option<Rect> {
             b.x + left,
             b.y + top,
             b.width - left - 24.0,
-            b.height - top - 76.0,
+            b.height - top - 84.0,
         )
     })
 }
@@ -33,9 +33,9 @@ fn color(theme: Theme, index: usize) -> Color {
         return theme.tokens().text;
     }
     let light = [
-        Color::rgb(0, 95, 184),
-        Color::rgb(182, 74, 0),
-        Color::rgb(0, 125, 91),
+        Color::rgb(26, 105, 204),
+        Color::rgb(205, 91, 24),
+        Color::rgb(9, 137, 119),
         Color::rgb(129, 58, 179),
         Color::rgb(180, 35, 90),
         Color::rgb(55, 95, 115),
@@ -129,6 +129,43 @@ pub(crate) fn paint_snapshot(
     Ok(())
 }
 
+// A bar group is centered on its observation, not on the padded range endpoints.
+// Use actual X values only if each label fits its own slot. Continuous axes
+// and dense data keep the ticks supplied by the scale.
+fn bar_labels(model: &ChartModel, plot: Rect) -> Option<Vec<(f64, f32)>> {
+    if !matches!(
+        model.settings().view,
+        ChartView::Bar | ChartView::StackedBar
+    ) {
+        return None;
+    }
+    let range = model.x_range();
+    let mut values: Vec<_> = model
+        .series()
+        .iter()
+        .flat_map(|s| &s.points)
+        .map(|p| p.x)
+        .filter(|x| *x >= range.minimum && *x <= range.maximum)
+        .collect();
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+    if values.is_empty() || values.len() as f32 * 32. > plot.width {
+        return None;
+    }
+    let mut result = Vec::with_capacity(values.len());
+    let mut edge = plot.x;
+    for value in values {
+        let center = plot.x + model.x_fraction(value).ok()? as f32 * plot.width;
+        let width = (model.x_tick_label(value).ok()?.chars().count() as f32 * 8. + 12.).max(32.);
+        if center - width * 0.5 < edge || center + width * 0.5 > plot.x + plot.width {
+            return None;
+        }
+        result.push((value, width));
+        edge = center + width * 0.5;
+    }
+    Some(result)
+}
+
 struct ChartPainter<'a> {
     scene: &'a mut Scene,
     engine: &'a mut TextEngine,
@@ -144,11 +181,21 @@ impl ChartPainter<'_> {
         focused: bool,
     ) -> Result<bool, ControlError> {
         let tokens = self.theme.tokens();
-        self.scene.rounded_fill(bounds, clip, 6.0, tokens.surface);
-        if focused {
-            self.scene
-                .rounded_stroke(bounds, clip, 6.0, 2.0, tokens.focus);
-        }
+        let chrome = self.theme.chrome();
+        let radius = self.theme.metrics().control_radius + 3.;
+        self.scene
+            .rounded_fill(bounds, clip, radius, tokens.surface);
+        self.scene.rounded_stroke(
+            bounds,
+            clip,
+            radius,
+            if focused { 2. } else { 1. },
+            if focused {
+                tokens.focus
+            } else {
+                chrome.surface_border
+            },
+        );
         let Some(plot) = plot(model, bounds) else {
             text(
                 self.scene,
@@ -175,7 +222,22 @@ impl ChartPainter<'_> {
             .unwrap_or(Rect::new(plot.x, plot.y, 0.0, 0.0));
         let spark = model.settings().view == ChartView::Sparkline;
         if !spark {
-            for value in &geometry.y_ticks {
+            let mut rows = geometry.y_ticks.clone();
+            let yr = model.y_range();
+            if model.family().is_none()
+                && model.settings().y_scale == ChartScale::Linear
+                && yr.minimum < 0.
+                && yr.maximum > 0.
+                && !rows.contains(&0.)
+            {
+                let separation = (yr.maximum - yr.minimum) * 22. / f64::from(plot.height);
+                if yr.minimum.abs().min(yr.maximum) >= separation {
+                    rows.retain(|v| v.abs() >= separation);
+                    rows.push(0.);
+                    rows.sort_by(f64::total_cmp);
+                }
+            }
+            for value in &rows {
                 let fraction = model
                     .y_fraction(*value)
                     .map_err(|e| ControlError::Invalid(e.to_string()))?;
@@ -187,7 +249,11 @@ impl ChartPainter<'_> {
                     }],
                     clip,
                     1.0,
-                    tokens.border,
+                    if *value == 0. {
+                        chrome.control_border
+                    } else {
+                        chrome.divider
+                    },
                 );
                 text(
                     self.scene,
@@ -202,14 +268,21 @@ impl ChartPainter<'_> {
                     TextAlign::End,
                 )?;
             }
-            for value in &geometry.x_ticks {
-                let width = if model.settings().x_scale == ChartScale::UtcMilliseconds {
-                    100.0
-                } else {
-                    72.0
-                };
+            let default_width = if model.settings().x_scale == ChartScale::UtcMilliseconds {
+                100.
+            } else {
+                72.
+            };
+            let labels = bar_labels(model, plot).unwrap_or_else(|| {
+                geometry
+                    .x_ticks
+                    .iter()
+                    .map(|x| (*x, default_width))
+                    .collect()
+            });
+            for (value, width) in labels {
                 let fraction = model
-                    .x_fraction(*value)
+                    .x_fraction(value)
                     .map_err(|e| ControlError::Invalid(e.to_string()))?;
                 let x = plot.x + fraction as f32 * plot.width;
                 self.scene.stroke_path(
@@ -225,7 +298,7 @@ impl ChartPainter<'_> {
                     self.scene,
                     self.engine,
                     &model
-                        .x_tick_label(*value)
+                        .x_tick_label(value)
                         .map_err(|e| ControlError::Invalid(e.to_string()))?,
                     Rect::new(
                         (x - width / 2.0)
@@ -244,7 +317,7 @@ impl ChartPainter<'_> {
                 self.scene,
                 self.engine,
                 &model.axis_titles()[1],
-                Rect::new(plot.x, bounds.y + 4.0, plot.width, 24.0),
+                Rect::new(bounds.x + 16., bounds.y + 5.0, bounds.width - 32., 24.0),
                 clip,
                 tokens.text,
                 14.0,
@@ -254,28 +327,44 @@ impl ChartPainter<'_> {
                 self.scene,
                 self.engine,
                 &model.axis_titles()[0],
-                Rect::new(plot.x, plot.y + plot.height + 28.0, plot.width, 22.0),
+                Rect::new(plot.x, plot.y + plot.height + 26.0, plot.width, 22.0),
                 clip,
                 tokens.text,
                 13.0,
                 TextAlign::Center,
             )?;
             if model.settings().legend {
-                let width = (bounds.width - 32.0) / 4.0;
-                for (i, label) in model.legend_labels().iter().enumerate() {
+                let labels = model.legend_labels();
+                let width = ((bounds.width - 32.) / labels.len().clamp(1, 4) as f32).min(186.);
+                for (i, label) in labels.iter().enumerate() {
                     let x = bounds.x + 16.0 + (i % 4) as f32 * width;
-                    let y = bounds.y + 30.0 + (i / 4) as f32 * 26.0;
-                    self.scene.rounded_fill(
-                        Rect::new(x, y + 8.0, 12.0, 12.0),
-                        clip,
-                        3.0,
-                        color(self.theme, i),
-                    );
+                    let y = bounds.y + 28. + (i / 4) as f32 * 26.;
+                    let ink = color(self.theme, i);
+                    if matches!(
+                        model.settings().view,
+                        ChartView::Line | ChartView::Area | ChartView::StackedArea
+                    ) {
+                        self.scene
+                            .rounded_fill(Rect::new(x, y + 12., 20., 2.), clip, 1., ink);
+                        self.scene
+                            .rounded_fill(Rect::new(x + 6., y + 9., 8., 8.), clip, 4., ink);
+                    } else {
+                        self.scene.rounded_fill(
+                            Rect::new(x + 2., y + 7., 12., 12.),
+                            clip,
+                            if model.settings().view == ChartView::Bar {
+                                3.
+                            } else {
+                                6.
+                            },
+                            ink,
+                        );
+                    }
                     text(
                         self.scene,
                         self.engine,
                         label,
-                        Rect::new(x + 18.0, y, width - 24.0, 26.0),
+                        Rect::new(x + 26., y, width - 32., 26.),
                         clip,
                         tokens.text,
                         13.0,
@@ -283,6 +372,17 @@ impl ChartPainter<'_> {
                     )?;
                 }
             }
+            self.scene.rounded_fill(
+                Rect::new(
+                    bounds.x + 14.,
+                    bounds.y + bounds.height - 31.,
+                    bounds.width - 28.,
+                    1.,
+                ),
+                clip,
+                0.,
+                chrome.divider,
+            );
             text(
                 self.scene,
                 self.engine,
@@ -353,8 +453,44 @@ impl ChartPainter<'_> {
         // Otherwise a later segment can cover the marker on their shared edge.
         for (i, series) in model.series().iter().enumerate() {
             for bar in geometry.bars.iter().filter(|v| v.key.series == series.id) {
-                self.scene
-                    .rounded_fill(bar.bounds, plot_clip, 1.0, color(self.theme, i));
+                self.scene.rounded_fill(
+                    bar.bounds,
+                    plot_clip,
+                    if model.settings().view == ChartView::Bar {
+                        3.
+                    } else {
+                        0.
+                    },
+                    color(self.theme, i),
+                );
+            }
+        }
+        let selected = geometry
+            .points
+            .iter()
+            .find(|p| Some(p.key) == model.selected());
+        if let Some(p) = selected
+            && !spark
+        {
+            let ink = if self.theme.is_high_contrast() {
+                tokens.text
+            } else {
+                Color {
+                    a: 0.65,
+                    ..tokens.muted
+                }
+            };
+            let dashes: Vec<_> = (0..((plot.height / 9.).ceil() as usize).min(1024))
+                .map(|index| {
+                    let y = plot.y + index as f32 * 9.;
+                    StrokeSegment {
+                        start: Point::new(p.position.x, y),
+                        end: Point::new(p.position.x, y + 3.),
+                    }
+                })
+                .collect();
+            for chunk in dashes.chunks(rust_desktop_ui_core::MAX_STROKE_SEGMENTS) {
+                self.scene.stroke_path(chunk, plot_clip, 1., ink);
             }
         }
         for (i, s) in model.series().iter().enumerate() {
@@ -369,37 +505,44 @@ impl ChartPainter<'_> {
                 })
                 .collect();
             for chunk in lines.chunks(rust_desktop_ui_core::MAX_STROKE_SEGMENTS) {
-                self.scene.stroke_path(chunk, plot_clip, 2.0, color)
+                self.scene
+                    .stroke_path(chunk, plot_clip, if spark { 2. } else { 2.6 }, color)
             }
-            for p in geometry.points.iter().filter(|v| v.key.series == s.id) {
-                let selected = model.selected() == Some(p.key);
-                if selected {
-                    self.scene.rounded_fill(
-                        Rect::new(p.position.x - 7.0, p.position.y - 7.0, 14.0, 14.0),
-                        clip,
-                        7.0,
-                        tokens.text,
-                    );
-                    self.scene.rounded_fill(
-                        Rect::new(p.position.x - 5.0, p.position.y - 5.0, 10.0, 10.0),
-                        clip,
-                        5.0,
-                        tokens.surface,
-                    );
-                }
-                if !matches!(
-                    model.settings().view,
-                    ChartView::Bar | ChartView::StackedBar
-                ) || selected
-                {
-                    self.scene.rounded_fill(
-                        Rect::new(p.position.x - 3.0, p.position.y - 3.0, 6.0, 6.0),
-                        clip,
-                        3.0,
-                        color,
-                    );
-                }
+        }
+        // Paint selected points last, including when observations coincide.
+        let bars = matches!(
+            model.settings().view,
+            ChartView::Bar | ChartView::StackedBar
+        );
+        let roomy =
+            !spark && geometry.points.len() as f32 * 7. < plot.width * model.series().len() as f32;
+        for mark in geometry
+            .points
+            .iter()
+            .filter(|p| Some(p.key) != model.selected() && !bars)
+            .chain(selected)
+        {
+            let Some(i) = model.series().iter().position(|s| s.id == mark.key.series) else {
+                continue;
+            };
+            let ink = color(self.theme, i);
+            let p = mark.position;
+            let circle = |radius| Rect::new(p.x - radius, p.y - radius, radius * 2., radius * 2.);
+            if Some(mark.key) == model.selected() {
+                self.scene.rounded_fill(circle(7.), clip, 7., tokens.text);
+                self.scene
+                    .rounded_fill(circle(5.5), clip, 5.5, tokens.surface);
+            } else if roomy {
+                self.scene.ellipse(circle(5.), clip, None, tokens.surface);
             }
+            let radius = if roomy || bars {
+                3.6
+            } else if spark {
+                2.4
+            } else {
+                3.
+            };
+            self.scene.rounded_fill(circle(radius), clip, radius, ink);
         }
         Ok(true)
     }
@@ -416,6 +559,12 @@ fn paint_regions(
     let tokens = theme.tokens();
     let Some(plot_clip) = clip.intersection(geometry.plot) else {
         return Ok(());
+    };
+    let pie = match model.family() {
+        Some(ChartFamily::Pie(slices)) => {
+            Some((slices, slices.iter().map(|s| s.value).sum::<f64>()))
+        }
+        _ => None,
     };
     for region in &geometry.regions {
         let mut brush = color(theme, region.color_index);
@@ -464,12 +613,7 @@ fn paint_regions(
                         bounds.width - 6.0,
                         22.0,
                     );
-                    // Select black or white from the actual solid background.
-                    let ink = if brush.r * 0.2126 + brush.g * 0.7152 + brush.b * 0.0722 > 0.5 {
-                        Color::rgb(0, 0, 0)
-                    } else {
-                        Color::rgb(255, 255, 255)
-                    };
+                    let ink = Theme::on_fill(brush);
                     text(
                         scene,
                         engine,
@@ -486,6 +630,29 @@ fn paint_regions(
                 scene
                     .fill_path(region.path(points, plot_clip, brush))
                     .map_err(|e| ControlError::Invalid(e.into()))?;
+                if let Some((slices, total)) = pie {
+                    // Label only sectors that can contain the complete percentage.
+                    let share = slices[region.color_index].value / total;
+                    let p = region.anchor;
+                    if share >= 0.08
+                        && [(-24., -12.), (24., -12.), (24., 12.), (-24., 12.)]
+                            .into_iter()
+                            .all(|(dx, dy)| {
+                                region.contains(Point::new(p.x + dx, p.y + dy), geometry.plot)
+                            })
+                    {
+                        text(
+                            scene,
+                            engine,
+                            &format!("{:.0} %", share * 100.),
+                            Rect::new(p.x - 24., p.y - 12., 48., 24.),
+                            plot_clip,
+                            Theme::on_fill(brush),
+                            14.,
+                            TextAlign::Center,
+                        )?;
+                    }
+                }
                 if matches!(model.settings().view, ChartView::Sunburst | ChartView::Pie) {
                     let edges: Vec<_> = points
                         .iter()
@@ -508,7 +675,12 @@ fn paint_regions(
         if let ChartRegionShape::Rectangle(bounds) = region.shape {
             scene.rounded_stroke(bounds, plot_clip, 0.0, 2.0, tokens.text);
         } else {
-            let p = region.anchor;
+            let mut p = region.anchor;
+            if pie.is_some() {
+                let plot = geometry.plot;
+                p.x += (p.x - plot.x - plot.width * 0.5) * 0.68;
+                p.y += (p.y - plot.y - plot.height * 0.5) * 0.68;
+            }
             scene.rounded_fill(
                 Rect::new(p.x - 7.0, p.y - 7.0, 14.0, 14.0),
                 plot_clip,
@@ -534,6 +706,22 @@ fn paint_regions(
             let lo = cells.iter().filter_map(|c| c.value).reduce(f64::min);
             let hi = cells.iter().filter_map(|c| c.value).reduce(f64::max);
             if let (Some(lo), Some(hi)) = (lo, hi) {
+                let base = color(theme, 0);
+                for i in 0..8 {
+                    let mix = 0.12 + 0.88 * i as f32 / 7.;
+                    let swatch = Color {
+                        r: tokens.surface.r + (base.r - tokens.surface.r) * mix,
+                        g: tokens.surface.g + (base.g - tokens.surface.g) * mix,
+                        b: tokens.surface.b + (base.b - tokens.surface.b) * mix,
+                        a: 1.,
+                    };
+                    scene.rounded_fill(
+                        Rect::new(p.x + i as f32 * 12., p.y - 22., 11., 11.),
+                        clip,
+                        2.,
+                        swatch,
+                    );
+                }
                 text(
                     scene,
                     engine,
@@ -542,7 +730,7 @@ fn paint_regions(
                         ChartModel::format_number(lo),
                         ChartModel::format_number(hi)
                     ),
-                    Rect::new(p.x, p.y - 28.0, p.width, 22.0),
+                    Rect::new(p.x + 106., p.y - 28.0, p.width - 106., 22.0),
                     clip,
                     tokens.text,
                     13.0,

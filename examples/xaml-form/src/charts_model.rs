@@ -1,8 +1,9 @@
 use crate::form::Form;
 use rust_desktop_ui_controls::{
-    ChartModel, ChartRange, ChartScale, ChartSeries, ChartSettings, ChartView,
+    ButtonChrome, ButtonContentLayout, ButtonStyle, ChartModel, ChartRange, ChartScale,
+    ChartSeries, ChartSettings, ChartView,
 };
-use rust_desktop_ui_core::{LayoutStyle, Length, Size, WidgetId};
+use rust_desktop_ui_core::{Edges, LayoutStyle, Length, Size, WidgetId};
 use rust_desktop_ui_platform_winit::{DesktopApp, EventResponse, PlatformEvent, accesskit};
 use rust_desktop_ui_xaml::WindowDefinition;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -138,7 +139,10 @@ impl ChartsDemo {
             .set_automation_name(spark, "Компактный график")
             .map_err(error)?;
         let actions = Rc::new(RefCell::new(VecDeque::new()));
-        let host = form.find_name("ChartActions").unwrap();
+        let style = ButtonStyle {
+            padding: Some(Edges::all(7.)),
+            ..Default::default()
+        };
         for (index, (name, label)) in [
             ("ChartLine", "Линии"),
             ("ChartScatter", "Точки"),
@@ -158,6 +162,7 @@ impl ChartsDemo {
             ("ChartLog", "Логарифм"),
             ("ChartTime", "Время UTC"),
             ("ChartCalendar", "Календарь UTC"),
+            ("ChartLinear", "Линейная"),
         ]
         .into_iter()
         .enumerate()
@@ -170,6 +175,30 @@ impl ChartsDemo {
                     q.push_back(index as u8)
                 }
             });
+            let group = match index {
+                4..=6 => "ChartActions",
+                7..=11 => "ChartFamilies",
+                15..=18 => "ChartScales",
+                _ => "ChartViews",
+            };
+            let host = form.find_name(group).unwrap();
+            let command = group == "ChartActions";
+            let width = if command {
+                116.
+            } else {
+                form.ui
+                    .measure_button_content(
+                        label,
+                        &style,
+                        None,
+                        ButtonContentLayout::Leading,
+                        2048.,
+                    )
+                    .map_err(error)?
+                    .width
+                    .ceil()
+                    + 8.
+            };
             let id = form
                 .ui
                 .button(
@@ -177,15 +206,26 @@ impl ChartsDemo {
                     label,
                     Some(name.into()),
                     LayoutStyle {
-                        width: Length::Px(160.0),
-                        height: Length::Px(36.0),
+                        width: Length::Px(width),
+                        height: Length::Px(if command { 36. } else { 32. }),
                         ..Default::default()
+                    },
+                )
+                .map_err(error)?;
+            form.ui.set_button_style(id, style).map_err(error)?;
+            form.ui
+                .set_button_chrome(
+                    id,
+                    match index {
+                        4 => ButtonChrome::Primary,
+                        5 | 6 => ButtonChrome::Standard,
+                        _ => ButtonChrome::Tab,
                     },
                 )
                 .map_err(error)?;
             form.view.names.insert(name.into(), id);
         }
-        Ok(Self {
+        let mut demo = Self {
             form,
             chart,
             spark,
@@ -194,7 +234,49 @@ impl ChartsDemo {
             time_calendar: false,
             diagnostics,
             last: String::new(),
-        })
+        };
+        demo.update_modes();
+        Ok(demo)
+    }
+    fn update_modes(&mut self) {
+        let model = self.form.ui.chart_model(self.chart).unwrap();
+        let settings = model.settings();
+        let cartesian = model.family().is_none();
+        let scale = settings.x_scale;
+        let view = settings.view;
+        let range = cartesian && (settings.x_range.is_some() || settings.y_range.is_some());
+        let registry = self.form.ui.commands_mut();
+        for (name, mode) in [
+            ("ChartLine", ChartView::Line),
+            ("ChartScatter", ChartView::Scatter),
+            ("ChartBar", ChartView::Bar),
+            ("ChartSparkline", ChartView::Sparkline),
+            ("ChartStackedBar", ChartView::StackedBar),
+            ("ChartArea", ChartView::Area),
+            ("ChartStackedArea", ChartView::StackedArea),
+            ("ChartPie", ChartView::Pie),
+            ("ChartHeatmap", ChartView::Heatmap),
+            ("ChartTreemap", ChartView::Treemap),
+            ("ChartSunburst", ChartView::Sunburst),
+            ("ChartSankey", ChartView::Sankey),
+        ] {
+            registry.set_checked(&name.into(), Some(mode == view));
+        }
+        for (name, on) in [
+            ("ChartLinear", cartesian && scale == ChartScale::Linear),
+            ("ChartLog", scale == ChartScale::Log10),
+            (
+                "ChartTime",
+                scale == ChartScale::UtcMilliseconds && !self.time_calendar,
+            ),
+            (
+                "ChartCalendar",
+                scale == ChartScale::UtcMilliseconds && self.time_calendar,
+            ),
+            ("ChartRange", range),
+        ] {
+            registry.set_checked(&name.into(), Some(on));
+        }
     }
     fn refresh(&mut self) -> Result<(), String> {
         let actions = self.actions.borrow_mut().drain(..).collect::<Vec<_>>();
@@ -259,6 +341,13 @@ impl ChartsDemo {
                     s.x_scale = ChartScale::Log10;
                     s.y_scale = ChartScale::Log10;
                 }
+                18 => {
+                    s = settings(if m.family().is_some() {
+                        ChartView::Line
+                    } else {
+                        s.view
+                    });
+                }
                 16 | 17 => {
                     self.time_calendar = action == 17;
                     s = settings(ChartView::Line);
@@ -306,16 +395,8 @@ impl ChartsDemo {
             }
             let cartesian = m.family().is_none();
             self.form.ui.set_chart_model(self.chart, m).map_err(error)?;
-            let summary = self
-                .form
-                .ui
-                .chart_semantic_value(self.chart)
-                .unwrap()
-                .to_owned();
-            self.form
-                .ui
-                .set_label(self.form.find_name("ChartResult").unwrap(), &summary)
-                .map_err(error)?;
+            self.update_modes();
+            self.update_hint(self.chart)?;
             self.form
                 .ui
                 .commands_mut()
@@ -329,20 +410,35 @@ impl ChartsDemo {
                 .set_chart_model(self.spark, spark)
                 .map_err(error)?;
         }
-        let events = self.form.ui.take_chart_selection_changes();
-        if let Some(event) = events.last() {
-            let text = self
-                .form
-                .ui
-                .chart_semantic_value(event.control)
-                .unwrap()
-                .to_owned();
-            self.form
-                .ui
-                .set_label(self.form.find_name("ChartResult").unwrap(), &text)
-                .map_err(error)?;
+        if let Some(event) = self.form.ui.take_chart_selection_changes().last() {
+            self.update_hint(event.control)?;
+        }
+        // Navigation can change the range without executing a toolbar command.
+        let settings = self.form.ui.chart_model(self.chart).unwrap().settings();
+        let range = settings.x_range.is_some() || settings.y_range.is_some();
+        let id = "ChartRange".into();
+        if self.form.ui.commands().checked(&id) != Some(range) {
+            self.form.ui.commands_mut().set_checked(&id, Some(range));
         }
         Ok(())
+    }
+    fn update_hint(&mut self, source: WidgetId) -> Result<(), String> {
+        let ui = &self.form.ui;
+        let model = ui.chart_model(source).unwrap();
+        // Full charts already show the selected value. A sparkline has no caption.
+        let hint = if model.settings().view == ChartView::Sparkline && model.selected().is_some() {
+            ui.chart_semantic_value(source).unwrap()
+        } else if model.family().is_some() {
+            "Выберите элемент диаграммы мышью или стрелками. Escape отменяет жест."
+        } else if model.settings().x_scale == ChartScale::Linear {
+            "За период 3 нет данных. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает исходный вид."
+        } else {
+            "Ctrl + колесо меняет масштаб, Ctrl + стрелки сдвигают область, Ctrl + 0 возвращает исходный вид."
+        }.to_owned();
+        self.form
+            .ui
+            .set_label(self.form.find_name("ChartResult").unwrap(), hint)
+            .map_err(error)
     }
     fn diagnostic(&mut self) {
         if !self.diagnostics {
@@ -425,6 +521,133 @@ impl DesktopApp for ChartsDemo {
 mod tests {
     use super::*;
     use rust_desktop_ui_core::{InputEvent, PointerButton};
+    #[test]
+    #[ignore = "requires a hardware GPU adapter"]
+    fn render_analytics_visual_states() {
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("analytics"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for state in [
+                "form",
+                "selected",
+                "bars",
+                "pie",
+                "heatmap",
+                "layers",
+                "gauges",
+                "warning",
+                "danger",
+                "dashboard",
+                "filtered",
+                "designer",
+            ] {
+                let size = match state {
+                    "bars" => Size::new(760., 900.),
+                    "gauges" | "danger" => Size::new(1000., 820.),
+                    "warning" => Size::new(760., 820.),
+                    "dashboard" | "filtered" => Size::new(1280., 900.),
+                    "designer" => Size::new(885., 596.),
+                    _ => Size::new(1100., 900.),
+                };
+                let mut app: Box<dyn DesktopApp> = match state {
+                    "dashboard" | "filtered" | "designer" => {
+                        Box::new(crate::composition_app::CompositionDemo::dashboard_frame(
+                            theme, state, size,
+                        ))
+                    }
+                    "gauges" | "warning" | "danger" => {
+                        let mut window = crate::generated_gauge::window_definition();
+                        window.theme = theme;
+                        let mut app = Form::new_with_model(window, false, None).unwrap();
+                        app.ui.set_visual_transitions(false);
+                        let mut model = crate::gauge_model::State::install(&mut app.ui, &app.view)
+                            .unwrap()
+                            .unwrap();
+                        let name = match state {
+                            "danger" => "GaugeHigh",
+                            "warning" => "GaugeWarning",
+                            _ => "GaugeLow",
+                        };
+                        assert!(model.command(&mut app.ui, name).unwrap());
+                        Box::new(app)
+                    }
+                    _ => {
+                        let mut window = crate::generated_charts::window_definition();
+                        window.theme = theme;
+                        let mut app = ChartsDemo::new(window, false).unwrap();
+                        app.form.ui.set_visual_transitions(false);
+                        if let Some(command) = match state {
+                            "bars" => Some("ChartBar"),
+                            "pie" => Some("ChartPie"),
+                            "heatmap" => Some("ChartHeatmap"),
+                            "layers" => Some("ChartStackedArea"),
+                            _ => None,
+                        } {
+                            assert!(app.form.ui.commands_mut().execute(&command.into()));
+                        }
+                        app.update(size, 1.).unwrap();
+                        if state == "selected" {
+                            let p = app
+                                .form
+                                .ui
+                                .chart_geometry(app.chart)
+                                .unwrap()
+                                .unwrap()
+                                .points[4];
+                            for event in [
+                                InputEvent::PointerDown {
+                                    position: p.position,
+                                    button: PointerButton::Primary,
+                                    modifiers: Default::default(),
+                                },
+                                InputEvent::PointerUp {
+                                    position: p.position,
+                                    button: PointerButton::Primary,
+                                    modifiers: Default::default(),
+                                },
+                            ] {
+                                app.event(PlatformEvent::Input(event)).unwrap();
+                            }
+                            assert_eq!(
+                                app.form.ui.chart_model(app.chart).unwrap().selected(),
+                                Some(p.key)
+                            );
+                        }
+                        Box::new(app)
+                    }
+                };
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn charts_compiled_form_all_modes_have_full_real_geometry_and_live_selection() {
         let mut app = ChartsDemo::new(crate::generated_charts::window_definition(), false).unwrap();
@@ -535,9 +758,24 @@ mod tests {
                     .into_iter()
                     .find(|node| node.id == app.form.find_name("ChartResult").unwrap())
                     .unwrap();
+                app.update(Size::new(width, 900.0), 1.0).unwrap();
+                let ui = &app.form.ui;
+                let description = ui.chart_semantic_value(app.chart).unwrap();
                 assert_eq!(
-                    Some(result.label.as_str()),
-                    app.form.ui.chart_semantic_value(app.chart)
+                    description,
+                    ui.chart_model(app.chart).unwrap().describe(p.key).unwrap()
+                );
+                assert_eq!(
+                    result.label == description,
+                    ui.chart_model(app.chart).unwrap().settings().view == ChartView::Sparkline
+                );
+                assert_eq!(
+                    ui.scene()
+                        .texts
+                        .iter()
+                        .filter(|run| run.text == description)
+                        .count(),
+                    1
                 );
                 app.form.ui.commands_mut().execute(&"ChartUpdate".into());
                 app.update(Size::new(width, 900.0), 1.0).unwrap();

@@ -1,6 +1,6 @@
 //! Explicit application updates for four read-only measurement views.
 use crate::view::MountedView;
-use rust_desktop_ui_controls::Controls;
+use rust_desktop_ui_controls::{ButtonChrome, Controls};
 use rust_desktop_ui_core::{Length, Mutation, WidgetId};
 pub(crate) fn register(ui: &mut Controls) {
     for (id, label) in [
@@ -31,6 +31,25 @@ impl State {
                     .ok_or_else(|| format!("Missing {name}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        for name in [
+            "GaugeLow",
+            "GaugeWarning",
+            "GaugeHigh",
+            "GaugeCompact",
+            "GaugeRestore",
+            "GaugeLight",
+            "GaugeDark",
+        ] {
+            let id = view
+                .find_name(name)
+                .ok_or_else(|| format!("Missing {name}"))?;
+            let chrome = match name {
+                "GaugeLow" | "GaugeWarning" | "GaugeHigh" => ButtonChrome::Tab,
+                _ => ButtonChrome::Flat,
+            };
+            ui.set_button_chrome(id, chrome)
+                .map_err(|e| e.to_string())?;
+        }
         let mut state = Self {
             ids,
             status: view.find_name("GaugeStatus").ok_or("Missing GaugeStatus")?,
@@ -78,7 +97,7 @@ impl State {
                     style.height = Length::Px(if command == "GaugeCompact" {
                         52.0
                     } else {
-                        [260.0, 180.0, 140.0, 140.0][index]
+                        [260.0, 260.0, 140.0, 140.0][index]
                     });
                     ui.runtime
                         .apply(Mutation::SetStyle { node: *id, style })
@@ -92,6 +111,14 @@ impl State {
         Ok(true)
     }
     pub(crate) fn refresh(&mut self, ui: &mut Controls) -> Result<(), String> {
+        let current = ui.gauge_value(self.ids[0]);
+        for (command, value) in [("GaugeLow", 35.), ("GaugeWarning", 70.), ("GaugeHigh", 85.)] {
+            let command = command.into();
+            let checked = Some(current == Some(value));
+            if ui.commands().checked(&command) != checked {
+                ui.commands_mut().set_checked(&command, checked);
+            }
+        }
         ui.set_label(
             self.status,
             format!(

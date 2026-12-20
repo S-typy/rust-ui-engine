@@ -2,7 +2,9 @@ use crate::{
     form::Form,
     output_app::{atomic_save, read_bounded},
 };
-use rust_desktop_ui_controls::{dashboard::*, media::*, report_designer::*, reports::*};
+use rust_desktop_ui_controls::{
+    ButtonIcon, IconSymbol, dashboard::*, media::*, report_designer::*, reports::*,
+};
 use rust_desktop_ui_core::*;
 use rust_desktop_ui_data::*;
 use rust_desktop_ui_platform_winit::{self as platform, accesskit, *};
@@ -126,23 +128,55 @@ impl CompositionDemo {
                 title,
                 match mode {
                     CompositionMode::ReportDesigner => "Дизайнер отчётов",
-                    CompositionMode::Dashboard => "Dashboard · связанные данные",
+                    CompositionMode::Dashboard => "Аналитическая панель",
                     CompositionMode::Media => "Медиа · воспроизведение и кадры",
                 },
             )
             .map_err(err)?;
         let parent = form.find_name("OutputActions").unwrap();
-        let toolbar = form
-            .ui
-            .transparent_panel(
-                parent,
-                LayoutStyle {
-                    kind: LayoutKind::Wrap(Axis::Horizontal),
-                    gap: 6.0,
-                    ..Default::default()
-                },
-            )
-            .map_err(err)?;
+        let toolbar = if let View::Dashboard(panel) = &view {
+            // The dashboard already owns a wrapping command strip. Reuse its
+            // line and give the output host the space of the unused file row.
+            let mut props = form.ui.runtime.tree().node(parent).unwrap().props.clone();
+            props.visible = false;
+            props.collapsed = true;
+            form.ui
+                .runtime
+                .apply(Mutation::SetProps {
+                    node: parent,
+                    props,
+                })
+                .map_err(err)?;
+            let mut style = form
+                .ui
+                .runtime
+                .tree()
+                .node(host)
+                .unwrap()
+                .props
+                .style
+                .clone();
+            style.grid_row = GridPlacement {
+                start: Some(2),
+                span: 2,
+            };
+            form.ui
+                .runtime
+                .apply(Mutation::SetStyle { node: host, style })
+                .map_err(err)?;
+            panel.toolbar
+        } else {
+            form.ui
+                .transparent_panel(
+                    parent,
+                    LayoutStyle {
+                        kind: LayoutKind::Wrap(Axis::Horizontal),
+                        gap: 6.0,
+                        ..Default::default()
+                    },
+                )
+                .map_err(err)?
+        };
         let mut actions = Vec::new();
         for (label, action) in [
             ("Открыть", "open"),
@@ -152,12 +186,22 @@ impl CompositionDemo {
             ("Следующий файл", "next"),
             ("Отмена операции", "cancel"),
         ] {
+            let icon = if matches!(mode, CompositionMode::Dashboard) {
+                match action {
+                    "pdf" | "previous" | "next" => continue,
+                    "open" => Some(ButtonIcon::new(IconSymbol::FolderOpen)),
+                    "save" => Some(ButtonIcon::new(IconSymbol::Save)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let measured = form
                 .ui
                 .measure_button_content(
                     label,
                     &rust_desktop_ui_controls::ButtonStyle::default(),
-                    None,
+                    icon,
                     rust_desktop_ui_controls::ButtonContentLayout::Leading,
                     2048.0,
                 )
@@ -175,6 +219,9 @@ impl CompositionDemo {
                     },
                 )
                 .map_err(err)?;
+            if icon.is_some() {
+                form.ui.set_button_icon(id, icon).map_err(err)?;
+            }
             let media = matches!(mode, CompositionMode::Media);
             form.ui
                 .set_enabled(
@@ -192,7 +239,11 @@ impl CompositionDemo {
         let playlist_label = form
             .ui
             .label(
-                toolbar,
+                if matches!(mode, CompositionMode::Dashboard) {
+                    parent
+                } else {
+                    toolbar
+                },
                 "",
                 LayoutStyle {
                     height: Length::Px(30.0),
@@ -221,9 +272,11 @@ impl CompositionDemo {
             export: None,
             capture: None,
         };
-        result.message(
-            "Изменения принимаются после проверки. Файлы сохраняются только по команде.",
-        )?;
+        result.message(if matches!(mode, CompositionMode::Dashboard) {
+            "Открытие и сохранение работают с описанием панели. Фильтры действуют только в текущем сеансе."
+        } else {
+            "Изменения принимаются после проверки. Файлы сохраняются только по команде."
+        })?;
         Ok(result)
     }
     fn message(&mut self, s: impl AsRef<str>) -> Result<(), String> {
@@ -433,6 +486,29 @@ impl DesktopApp for CompositionDemo {
     }
     fn update(&mut self, size: Size, scale: f32) -> Result<(), String> {
         self.completed()?;
+        if matches!(self.view, View::Dashboard(_)) {
+            for &(id, action) in &self.actions {
+                let enabled = if action == "cancel" {
+                    let props = &self.form.ui.runtime.tree().node(id).unwrap().props;
+                    if props.visible != self.busy {
+                        let mut props = props.clone();
+                        props.visible = self.busy;
+                        props.collapsed = !self.busy;
+                        self.form
+                            .ui
+                            .runtime
+                            .apply(Mutation::SetProps { node: id, props })
+                            .map_err(err)?;
+                    }
+                    self.busy
+                } else {
+                    !self.busy
+                };
+                if self.form.ui.is_enabled(id) != enabled {
+                    self.form.ui.set_enabled(id, enabled).map_err(err)?;
+                }
+            }
+        }
         self.form.update(size, scale)?;
         match &mut self.view {
             View::Report(v) => v.refresh(&mut self.form.ui).map_err(err)?,
@@ -717,11 +793,15 @@ impl DesktopApp for CompositionDemo {
 }
 
 fn data() -> Result<DataTable, String> {
+    let field = |key: &str, title: &str, kind| FieldSchema {
+        title: title.into(),
+        ..FieldSchema::new(key, kind)
+    };
     DataTable::new(
         TableSchema::new(vec![
-            FieldSchema::new("month", FieldType::Integer),
-            FieldSchema::new("region", FieldType::Text),
-            FieldSchema::new("amount", FieldType::Integer),
+            field("month", "Месяц", FieldType::Integer),
+            field("region", "Регион", FieldType::Text),
+            field("amount", "Сумма, ₽", FieldType::Integer),
         ])
         .map_err(err)?,
         (1..=12)
@@ -851,7 +931,7 @@ fn dashboard_sample() -> Result<DashboardSession, String> {
                 ),
                 widget(
                     "total",
-                    "Сумма выбранных данных",
+                    "Сумма продаж, ₽",
                     DashboardWidget::Metric { aggregate: 0 },
                     0,
                     2,
@@ -859,7 +939,7 @@ fn dashboard_sample() -> Result<DashboardSession, String> {
                 ),
                 widget(
                     "table",
-                    "Детализация · выберите строку",
+                    "Продажи по регионам",
                     DashboardWidget::Grid,
                     1,
                     0,
@@ -903,6 +983,176 @@ fn sequence() -> Result<MediaFactory, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl CompositionDemo {
+        pub(crate) fn dashboard_frame(
+            theme: rust_desktop_ui_xaml::Theme,
+            state: &str,
+            size: Size,
+        ) -> Self {
+            let mut window = crate::generated_output::window_definition();
+            window.theme = theme;
+            let mut app = Self::new(
+                window,
+                false,
+                CompositionMode::Dashboard,
+                state == "designer",
+                None,
+            )
+            .unwrap();
+            app.form.ui.set_visual_transitions(false);
+            app.update(size, 1.).unwrap();
+            if state == "filtered" {
+                app.select_june(size);
+            }
+            app
+        }
+        fn select_june(&mut self, size: Size) {
+            let app = self;
+            use rust_desktop_ui_core::{InputEvent, PointerButton};
+            let View::Dashboard(view) = &app.view else {
+                unreachable!()
+            };
+            let chart = view.widget("chart").unwrap();
+            let point = app.form.ui.chart_geometry(chart).unwrap().unwrap().points[5];
+            for input in [
+                InputEvent::PointerDown {
+                    position: point.position,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+                InputEvent::PointerUp {
+                    position: point.position,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default(),
+                },
+            ] {
+                app.event(PlatformEvent::Input(input)).unwrap();
+            }
+            app.update(size, 1.).unwrap();
+            assert_eq!(
+                app.form.ui.chart_model(chart).unwrap().selected(),
+                Some(point.key)
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_filter_reset_repeats_and_manual_columns_survive_resize() {
+        let size = Size::new(1280., 900.);
+        let mut app =
+            CompositionDemo::dashboard_frame(rust_desktop_ui_xaml::Theme::Light, "filtered", size);
+        for _ in 0..2 {
+            let View::Dashboard(view) = &mut app.view else {
+                unreachable!()
+            };
+            let ui = &mut app.form.ui;
+            assert_eq!(
+                view.session().results()["total"].totals,
+                vec![CellValue::Integer(1250)]
+            );
+            assert_eq!(view.session().results()["table"].rows, vec![6]);
+            assert!(
+                ui.scene()
+                    .texts
+                    .iter()
+                    .any(|r| r.text == "Записей в выборке · 1 из 12")
+            );
+            assert!(
+                ui.runtime
+                    .tree()
+                    .node(view.title_editor)
+                    .unwrap()
+                    .props
+                    .collapsed
+            );
+            let progress = ui
+                .semantics()
+                .iter()
+                .find(|node| node.label.contains("Доля записей"))
+                .map(|s| s.id)
+                .unwrap();
+            let track = ui.runtime.bounds(progress).unwrap();
+            let card = ui
+                .runtime
+                .bounds(ui.runtime.tree().parent(progress).unwrap())
+                .unwrap();
+            assert!(
+                track.x > card.x
+                    && track.x + track.width < card.x + card.width
+                    && track.width > card.width * 0.8
+            );
+            assert!((ui.progress_value(progress).unwrap() - 100. / 12.).abs() < 1e-6);
+            let clear = ui
+                .semantics()
+                .iter()
+                .find(|node| node.label == "Сброс фильтров")
+                .unwrap()
+                .id;
+            assert!(ui.is_enabled(clear));
+            assert!(view.activate(ui, clear).unwrap());
+            let chart = view.widget("chart").unwrap();
+            app.update(size, 1.).unwrap();
+            let View::Dashboard(view) = &app.view else {
+                unreachable!()
+            };
+            assert_eq!(
+                view.session().results()["total"].totals,
+                vec![CellValue::Integer(17910)]
+            );
+            assert_eq!(view.session().results()["table"].rows.len(), 12);
+            assert!(!app.form.ui.is_enabled(clear));
+            assert!(app.form.ui.chart_model(chart).unwrap().selected().is_none());
+            app.select_june(size);
+        }
+        let View::Dashboard(view) = &mut app.view else {
+            unreachable!()
+        };
+        let table = view.widget("table").unwrap();
+        let bounds = app.form.ui.runtime.bounds(table).unwrap();
+        assert!(
+            bounds.height > 300.,
+            "table should fill the dashboard: {bounds:?}"
+        );
+        let mut arrangement = app.form.ui.grid_arrangement(table).unwrap();
+        assert!(arrangement.iter().all(|c| c.width > 300.));
+        arrangement[0].width = 119.;
+        app.form
+            .ui
+            .arrange_grid_columns(table, arrangement.clone())
+            .unwrap();
+        view.set_designer(true);
+        app.update(Size::new(885., 596.), 1.).unwrap();
+        assert_eq!(app.form.ui.grid_arrangement(table), Some(arrangement));
+        let compact = app.form.ui.runtime.bounds(table).unwrap();
+        assert!(
+            compact.height >= 240. && compact.height < bounds.height,
+            "{compact:?}"
+        );
+        let View::Dashboard(view) = &mut app.view else {
+            unreachable!()
+        };
+        let ui = &mut app.form.ui;
+        let heading = ui
+            .semantics()
+            .iter()
+            .find(|node| node.label == "Сумма продаж, ₽")
+            .unwrap()
+            .id;
+        assert!(view.activate(ui, heading).unwrap());
+        view.refresh(ui).unwrap();
+        assert!(ui.is_enabled(view.title_editor));
+        view.set_designer(false);
+        view.refresh(ui).unwrap();
+        assert!(
+            ui.runtime
+                .tree()
+                .node(view.title_editor)
+                .unwrap()
+                .props
+                .collapsed
+        );
+    }
+
     #[test]
     fn delayed_report_restore_does_not_overwrite_newer_edit() {
         let mut app = CompositionDemo::new(
@@ -947,7 +1197,20 @@ mod tests {
             .unwrap();
             app.update(Size::new(1280.0, 900.0), 1.5).unwrap();
             app.update(Size::new(885.0, 596.0), 1.5).unwrap();
-            for (id, _) in &app.actions {
+            for (id, action) in &app.actions {
+                if matches!(mode, CompositionMode::Dashboard) && *action == "cancel" {
+                    assert!(
+                        app.form
+                            .ui
+                            .runtime
+                            .tree()
+                            .node(*id)
+                            .unwrap()
+                            .props
+                            .collapsed
+                    );
+                    continue;
+                }
                 let b = app.form.ui.runtime.bounds(*id).unwrap();
                 assert!(b.width >= 50.0 && b.height >= 34.0, "{b:?}");
             }
