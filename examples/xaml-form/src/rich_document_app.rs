@@ -64,7 +64,7 @@ impl RichDocumentDemo {
         let host = form
             .find_name("RichDocumentHost")
             .ok_or("Rich document host missing")?;
-        let editor = RichEditor::mount(
+        let mut editor = RichEditor::mount(
             &mut form.ui,
             host,
             crate::rich_document_model::sample_document().map_err(err)?,
@@ -75,28 +75,84 @@ impl RichDocumentDemo {
             },
         )
         .map_err(err)?;
+        editor.set_fit_width(&mut form.ui, true).map_err(err)?;
         let actions = form
             .find_name("RichFileActions")
             .ok_or("Rich action host missing")?;
-        let mut button = |label: &str| {
-            form.ui
+        use rust_desktop_ui_controls::{ButtonChrome, ButtonIcon, ButtonStyle, IconSymbol};
+        use rust_desktop_ui_core::{Axis, Edges, LayoutKind};
+        let bar = form
+            .ui
+            .transparent_panel(
+                actions,
+                LayoutStyle {
+                    kind: LayoutKind::Wrap(Axis::Horizontal),
+                    width: Length::Percent(1.),
+                    height: Length::Auto,
+                    gap: 5.,
+                    ..Default::default()
+                },
+            )
+            .map_err(err)?;
+        let mut button = |label: &str,
+                          icon: IconSymbol,
+                          chrome: ButtonChrome,
+                          width: f32|
+         -> Result<WidgetId, String> {
+            let id = form
+                .ui
                 .button(
-                    actions,
+                    bar,
                     label,
                     None,
                     LayoutStyle {
-                        width: Length::Px(160.0),
-                        height: Length::Px(36.0),
+                        width: Length::Px(width),
+                        height: Length::Px(34.),
                         ..Default::default()
                     },
                 )
-                .map_err(err)
+                .map_err(err)?;
+            form.ui
+                .set_button_style(
+                    id,
+                    ButtonStyle {
+                        padding: Some(Edges::all(5.)),
+                        ..Default::default()
+                    },
+                )
+                .map_err(err)?;
+            form.ui.set_button_chrome(id, chrome).map_err(err)?;
+            form.ui
+                .set_button_icon(id, Some(ButtonIcon::new(icon)))
+                .map_err(err)?;
+            Ok(id)
         };
-        let open = button("Открыть DOCX")?;
-        let save = button("Сохранить DOCX")?;
-        let paragraph = button("Добавить абзац")?;
-        let table = button("Добавить таблицу")?;
-        let image = button("Пример изображения")?;
+        let open = button(
+            "Открыть DOCX",
+            IconSymbol::FolderOpen,
+            ButtonChrome::Standard,
+            143.,
+        )?;
+        let save = button(
+            "Сохранить DOCX",
+            IconSymbol::Save,
+            ButtonChrome::Primary,
+            158.,
+        )?;
+        let paragraph = button("Абзац", IconSymbol::Add, ButtonChrome::Flat, 94.)?;
+        let table = button("Таблица", IconSymbol::Add, ButtonChrome::Flat, 108.)?;
+        let image = button(
+            "Пример изображения",
+            IconSymbol::Add,
+            ButtonChrome::Flat,
+            192.,
+        )?;
+        form.ui
+            .set_automation_name(paragraph, "Добавить абзац")
+            .map_err(err)?;
+        form.ui
+            .set_automation_name(table, "Добавить таблицу")
+            .map_err(err)?;
         for (name, id) in [
             ("RichOpen", open),
             ("RichSave", save),
@@ -138,6 +194,38 @@ impl RichDocumentDemo {
             last: String::new(),
             clipboard: Default::default(),
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn visual_sample(&mut self, state: &str) {
+        let ui = &mut self.form.ui;
+        let editor = &mut self.editor;
+        match state {
+            "format" => {
+                editor.select_paragraph(ui, 1).unwrap();
+                ui.set_editor_selection(editor.parts.editor, 0, "Выделите".len())
+                    .unwrap();
+                editor.activate(ui, editor.parts.bold).unwrap();
+                editor.activate(ui, editor.parts.italic).unwrap();
+            }
+            "table" => editor.select_paragraph(ui, 6).unwrap(),
+            "code" => {
+                editor.activate(ui, editor.parts.code).unwrap();
+            }
+            "page" => {
+                let mut document = editor.document().clone();
+                for n in 1..=42 {
+                    document
+                        .blocks
+                        .push(RichBlock::Paragraph(Paragraph::text(format!(
+                            "Раздел {n}. Подготовка документа и проверка форматирования."
+                        ))));
+                }
+                editor.replace_document(ui, document).unwrap();
+                assert!(editor.page_count() > 1);
+                editor.activate(ui, editor.parts.next_page).unwrap();
+            }
+            _ => {}
+        }
     }
     fn result(&mut self, message: &str) -> Result<(), String> {
         let text: String = message.chars().take(1500).collect();

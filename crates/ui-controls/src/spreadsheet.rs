@@ -1,6 +1,10 @@
 //! Virtual spreadsheet viewport and retained formula editor over Workbook.
-use crate::{ClipboardRequest, ControlError, Controls};
+use crate::{
+    ButtonChrome, ButtonIcon, ButtonStyle, ClipboardRequest, ControlError, Controls, IconSymbol,
+    SurfaceKind, TextStyle,
+};
 use rust_desktop_ui_core::*;
+use rust_desktop_ui_data::CellValue;
 use rust_desktop_ui_data::{
     spreadsheet::{SheetClipboard, SpreadsheetSession},
     workbook::*,
@@ -20,6 +24,7 @@ mod semantics;
 use geometry::SheetGeometry;
 pub use semantics::{SpreadsheetCell, SpreadsheetHeader, SpreadsheetSemantics};
 
+const TAB_WIDTH: f32 = 106.;
 const HEADER: f32 = 28.0;
 const ROW_HEADER: f32 = 60.0;
 fn err(e: impl ToString) -> ControlError {
@@ -101,6 +106,8 @@ pub struct Spreadsheet {
     pub parts: SpreadsheetParts,
     session: SpreadsheetSession,
     actions: Vec<(WidgetId, &'static str)>,
+    tab_host: WidgetId,
+    tabs: Vec<(WidgetId, Option<usize>)>,
     clipboard: Option<SheetClipboard>,
     requests: Vec<ClipboardRequest>,
     pending_paste: Option<(u64, usize, CellAddress)>,
@@ -123,7 +130,7 @@ impl Spreadsheet {
         workbook: Workbook,
         style: LayoutStyle,
     ) -> Result<Self, ControlError> {
-        let root = ui.panel(
+        let root = ui.transparent_panel(
             parent,
             LayoutStyle {
                 kind: LayoutKind::Grid,
@@ -131,9 +138,9 @@ impl Spreadsheet {
                 grid_rows: vec![
                     GridTrack::Auto,
                     GridTrack::Px(36.0),
-                    GridTrack::Px(78.0),
+                    GridTrack::Auto,
                     GridTrack::Fr(1.0),
-                    GridTrack::Px(28.0),
+                    GridTrack::Px(36.0),
                 ],
                 gap: 4.0,
                 ..style
@@ -150,48 +157,28 @@ impl Spreadsheet {
             let toolbar = ui.transparent_panel(
                 root,
                 LayoutStyle {
-                    kind: LayoutKind::Grid,
-                    grid_columns: vec![GridTrack::Fr(1.0); 6],
-                    grid_rows: vec![GridTrack::Auto; 2],
-                    gap: 3.0,
+                    kind: LayoutKind::Wrap(Axis::Horizontal),
+                    width: Length::Percent(1.0),
+                    padding: Edges::all(4.0),
+                    gap: 2.0,
                     ..row(1)
                 },
             )?;
+            ui.set_surface(toolbar, SurfaceKind::Card)?;
             let mut actions = Vec::new();
-            for (n, (title, action)) in [
-                ("Undo", "undo"),
-                ("Redo", "redo"),
-                ("Merge", "merge"),
-                ("Unmerge", "unmerge"),
-                ("Fill ↓", "down"),
-                ("Fill →", "right"),
-                ("Copy", "copy"),
-                ("Paste", "paste"),
-                ("Sheet −", "previous"),
-                ("Sheet +", "next"),
-                ("Автоширина", "auto-columns"),
-                ("Автовысота", "auto-rows"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let id = ui.button(
-                    toolbar,
-                    title,
-                    None,
-                    LayoutStyle {
-                        grid_column: GridPlacement {
-                            start: Some(n as u16 % 6 + 1),
-                            span: 1,
-                        },
-                        grid_row: GridPlacement {
-                            start: Some(n as u16 / 6 + 1),
-                            span: 1,
-                        },
-                        height: Length::Px(32.0),
-                        ..Default::default()
-                    },
-                )?;
+            for (title, action, icon) in [
+                ("Отменить", "undo", None),
+                ("Повторить", "redo", None),
+                ("Объединить", "merge", None),
+                ("Разделить", "unmerge", None),
+                ("Заполнить ↓", "down", None),
+                ("Заполнить →", "right", None),
+                ("Копировать", "copy", Some(IconSymbol::Copy)),
+                ("Вставить", "paste", None),
+                ("Автоширина", "auto-columns", None),
+                ("Автовысота", "auto-rows", None),
+            ] {
+                let id = ui.editing_tool(toolbar, title, icon, ButtonChrome::Flat, false)?;
                 if action == "auto-columns" {
                     ui.set_automation_name(id, "Автоподбор ширины столбцов")?;
                 }
@@ -205,14 +192,22 @@ impl Spreadsheet {
                 LayoutStyle {
                     kind: LayoutKind::Grid,
                     grid_columns: vec![
-                        GridTrack::Px(100.0),
+                        GridTrack::Px(82.0),
+                        GridTrack::Px(32.0),
                         GridTrack::Fr(1.0),
-                        GridTrack::Px(76.0),
+                        GridTrack::Px(126.0),
                     ],
                     gap: 6.0,
                     ..row(2)
                 },
             )?;
+            let caption = LayoutStyle {
+                margin: Edges {
+                    top: 8.,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
             let address = ui.label(
                 entry,
                 "A1",
@@ -221,15 +216,34 @@ impl Spreadsheet {
                         start: Some(1),
                         span: 1,
                     },
-                    ..Default::default()
+                    ..caption.clone()
                 },
             )?;
+            let heading = TextStyle {
+                font_weight: Some(600),
+                font_size: Some(13.),
+                wrap: false,
+                ..Default::default()
+            };
+            ui.set_text_style(address, heading)?;
+            let fx = ui.label(
+                entry,
+                "ƒx",
+                LayoutStyle {
+                    grid_column: GridPlacement {
+                        start: Some(2),
+                        span: 1,
+                    },
+                    ..caption.clone()
+                },
+            )?;
+            ui.set_text_style(fx, heading)?;
             let formula_host = ui.transparent_panel(
                 entry,
                 LayoutStyle {
                     kind: LayoutKind::Overlay,
                     grid_column: GridPlacement {
-                        start: Some(2),
+                        start: Some(3),
                         span: 1,
                     },
                     ..Default::default()
@@ -268,32 +282,39 @@ impl Spreadsheet {
             actions.push((formula_mirror, "formula"));
             let apply = ui.button(
                 entry,
-                "Apply",
+                "Применить",
                 None,
                 LayoutStyle {
                     grid_column: GridPlacement {
-                        start: Some(3),
+                        start: Some(4),
                         span: 1,
                     },
                     ..Default::default()
                 },
             )?;
+            ui.set_button_icon(apply, Some(ButtonIcon::new(IconSymbol::Check)))?;
             actions.push((apply, "apply"));
-            let formats = ui.transparent_panel(
+            let format_row = ui.transparent_panel(
                 root,
                 LayoutStyle {
-                    kind: LayoutKind::Grid,
-                    grid_columns: vec![
-                        GridTrack::Px(100.0),
-                        GridTrack::Fr(1.0),
-                        GridTrack::Px(100.0),
-                    ],
-                    grid_rows: vec![GridTrack::Px(36.0); 2],
+                    kind: LayoutKind::Wrap(Axis::Horizontal),
+                    width: Length::Percent(1.0),
                     gap: 6.0,
                     ..row(3)
                 },
             )?;
-            ui.label(formats, "Формат", LayoutStyle::default())?;
+            let group = LayoutStyle {
+                kind: LayoutKind::Grid,
+                width: Length::Percent(0.49),
+                flex_grow: 1.,
+                min_size: Size::new(392., 36.),
+                grid_columns: vec![GridTrack::Px(82.), GridTrack::Fr(1.0), GridTrack::Px(112.)],
+                grid_rows: vec![GridTrack::Px(36.)],
+                gap: 4.,
+                ..Default::default()
+            };
+            let formats = ui.transparent_panel(format_row, group.clone())?;
+            ui.label(formats, "Формат", caption.clone())?;
             let format = ui
                 .combo_box(
                     formats,
@@ -308,7 +329,8 @@ impl Spreadsheet {
                 .container;
             let format_apply = ui.button(formats, "Применить", None, LayoutStyle::default())?;
             actions.push((format_apply, "format"));
-            ui.label(formats, "Код", LayoutStyle::default())?;
+            let formats = ui.transparent_panel(format_row, group)?;
+            ui.label(formats, "Код", caption.clone())?;
             let format_code = ui.text_box(
                 formats,
                 "Код числового формата",
@@ -320,6 +342,8 @@ impl Spreadsheet {
             )?;
             let format_code_apply =
                 ui.button(formats, "Применить", None, LayoutStyle::default())?;
+            ui.set_button_chrome(format_apply, ButtonChrome::Flat)?;
+            ui.set_button_chrome(format_code_apply, ButtonChrome::Flat)?;
             ui.set_automation_name(format_code_apply, "Применить код формата")?;
             actions.push((format_code_apply, "format-code"));
             let viewport = ui.transparent_panel(
@@ -339,7 +363,72 @@ impl Spreadsheet {
                     ..Default::default()
                 },
             )?;
-            let status = ui.label(root, "", row(5))?;
+            let footer = ui.transparent_panel(
+                root,
+                LayoutStyle {
+                    kind: LayoutKind::Grid,
+                    grid_columns: vec![
+                        GridTrack::Px(32.),
+                        GridTrack::Px(32.),
+                        GridTrack::Fr(1.),
+                        GridTrack::Fr(0.52),
+                    ],
+                    gap: 3.,
+                    ..row(5)
+                },
+            )?;
+            ui.set_surface(footer, SurfaceKind::Content)?;
+            for (symbol, action, title) in [
+                (IconSymbol::ChevronLeft, "previous", "Предыдущий лист"),
+                (IconSymbol::ChevronRight, "next", "Следующий лист"),
+            ] {
+                let button =
+                    ui.editing_tool(footer, "", Some(symbol), ButtonChrome::Flat, false)?;
+                ui.set_automation_name(button, title)?;
+                ui.set_tooltip(button, title)?;
+                actions.push((button, action));
+            }
+            let tab_host = ui.transparent_panel(
+                footer,
+                LayoutStyle {
+                    kind: LayoutKind::Stack(Axis::Horizontal),
+                    gap: 2.,
+                    ..Default::default()
+                },
+            )?;
+            let mut tabs = Vec::new();
+            for _ in 0..5 {
+                let tab = ui.toggle(
+                    tab_host,
+                    "",
+                    None,
+                    false,
+                    LayoutStyle {
+                        width: Length::Px(TAB_WIDTH),
+                        height: Length::Px(32.),
+                        ..Default::default()
+                    },
+                )?;
+                ui.set_button_style(
+                    tab,
+                    ButtonStyle {
+                        padding: Some(Edges::all(4.)),
+                        ..Default::default()
+                    },
+                )?;
+                ui.set_button_chrome(tab, ButtonChrome::Tab)?;
+                ui.edit_props(tab, |p| p.collapsed = true)?;
+                tabs.push((tab, None));
+            }
+            let status = ui.label(footer, "", caption)?;
+            ui.set_text_style(
+                status,
+                TextStyle {
+                    wrap: false,
+                    font_size: Some(13.),
+                    ..Default::default()
+                },
+            )?;
             let session = SpreadsheetSession::new(workbook);
             let mut value = Self {
                 parts: SpreadsheetParts {
@@ -366,6 +455,8 @@ impl Spreadsheet {
                 anchor: session.active(),
                 session,
                 actions,
+                tab_host,
+                tabs,
                 clipboard: None,
                 requests: Vec::new(),
                 pending_paste: None,
@@ -477,6 +568,7 @@ impl Spreadsheet {
         self.cancel_interaction(ui)?;
         self.return_editor(ui)?;
         self.session = SpreadsheetSession::new(workbook);
+        self.refresh_tabs(ui)?;
         self.pending_paste = None;
         self.first_row = 0;
         self.first_column = 0;
@@ -541,7 +633,64 @@ impl Spreadsheet {
         self.load_format(ui)?;
         Ok(())
     }
+    // Keep a bounded set of controls even for workbooks with many worksheets.
+    fn refresh_tabs(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
+        let width = ui.runtime.bounds(self.tab_host).map_or(0., |b| b.width);
+        let capacity =
+            (((width + 2.) / (TAB_WIDTH + 2.)).floor() as usize).clamp(1, self.tabs.len());
+        let sheets = self.session.workbook().sheets();
+        let current = self.session.sheet();
+        let start = current
+            .saturating_sub(capacity / 2)
+            .min(sheets.len().saturating_sub(capacity));
+        for (i, (tab, index)) in self.tabs.iter_mut().enumerate() {
+            let next = (i < capacity && start + i < sheets.len()).then_some(start + i);
+            if index.is_some() != next.is_some() {
+                ui.edit_props(*tab, |p| p.collapsed = next.is_none())?;
+            }
+            *index = next;
+            if ui.checked(*tab) != Some(next == Some(current)) {
+                ui.set_checked(*tab, next == Some(current))?;
+            }
+            if let Some(n) = next {
+                let name = sheets[n].name();
+                let mut title = TextRun::new(
+                    name,
+                    Rect::new(0., 0., TAB_WIDTH - 14., 32.),
+                    ui.theme().tokens().text,
+                    14.,
+                );
+                title.weight = 600;
+                title.wrap = false;
+                let fitted = ui.fit_scene_line(&title)?;
+                ui.set_label(*tab, fitted.text)?;
+                ui.set_tooltip(*tab, name)?;
+                ui.set_automation_name(*tab, name)?;
+            }
+        }
+        Ok(())
+    }
+    fn switch_sheet(&mut self, ui: &mut Controls, index: usize) -> Result<(), ControlError> {
+        if self.session.sheet() == index {
+            return Ok(());
+        }
+        self.commit(ui)?;
+        self.session.select_sheet(index).map_err(err)?;
+        self.first_row = 0;
+        self.first_column = 0;
+        self.anchor = self.session.active();
+        self.load_entry(ui)
+    }
     pub fn activate(&mut self, ui: &mut Controls, id: WidgetId) -> Result<bool, ControlError> {
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .find_map(|&(tab, index)| (id == tab).then_some(index).flatten())
+        {
+            let result = self.switch_sheet(ui, index);
+            self.refresh_tabs(ui)?;
+            return result.map(|()| true);
+        }
         if id == self.parts.canvas {
             return Ok(true);
         }
@@ -586,6 +735,12 @@ impl Spreadsheet {
         if action == "formula" {
             return self.edit_formula(ui);
         }
+        if matches!(action, "previous" | "next") {
+            let count = self.session.workbook().sheets().len();
+            let index =
+                (self.session.sheet() + if action == "next" { 1 } else { count - 1 }) % count;
+            return self.switch_sheet(ui, index);
+        }
         self.cancel_interaction(ui)?;
         self.commit(ui)?;
         match action {
@@ -621,17 +776,6 @@ impl Spreadsheet {
                         .paste(payload, self.session.active())
                         .map_err(err)?;
                 }
-            }
-            "previous" | "next" => {
-                let count = self.session.workbook().sheets().len();
-                let index = if action == "next" {
-                    (self.session.sheet() + 1) % count
-                } else {
-                    (self.session.sheet() + count - 1) % count
-                };
-                self.session.select_sheet(index).map_err(err)?;
-                self.first_row = 0;
-                self.first_column = 0;
             }
             _ => return Ok(()),
         }
@@ -806,6 +950,7 @@ impl Spreadsheet {
     pub fn refresh(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
         self.validate_interaction(ui)?;
         self.position_editor(ui)?;
+        self.refresh_tabs(ui)?;
         let Some(bounds) = ui.runtime.bounds(self.parts.canvas) else {
             return Ok(());
         };
@@ -814,41 +959,94 @@ impl Spreadsheet {
         scene.fill(bounds, tokens.surface);
         let geometry = self.geometry(bounds)?;
         let body = geometry.body;
-        let text = |scene: &mut Scene, label: String, rect: Rect, color: Color| {
-            if let Some(clip) = rect.intersection(bounds) {
+        let range = self.session.selection();
+        let mix = |a: Color, b: Color, f: f32| Color {
+            r: a.r + (b.r - a.r) * f,
+            g: a.g + (b.g - a.g) * f,
+            b: a.b + (b.b - a.b) * f,
+            a: 1.,
+        };
+        let contrast = ui.theme().is_high_contrast();
+        let edge = if contrast {
+            tokens.border
+        } else {
+            mix(tokens.surface, tokens.text, 0.19)
+        };
+        let rule = |scene: &mut Scene, rect: Rect, clip: Rect| {
+            scene.rounded_fill(
+                Rect::new(rect.x + rect.width - 1., rect.y, 1., rect.height),
+                clip,
+                0.,
+                edge,
+            );
+            scene.rounded_fill(
+                Rect::new(rect.x, rect.y + rect.height - 1., rect.width, 1.),
+                clip,
+                0.,
+                edge,
+            );
+        };
+        let header =
+            |scene: &mut Scene, label: String, rect: Rect, selected: bool, column: bool| {
+                let Some(clip) = rect.intersection(bounds) else {
+                    return;
+                };
+                scene.fill(
+                    clip,
+                    if selected {
+                        tokens.selected
+                    } else {
+                        tokens.canvas
+                    },
+                );
+                rule(scene, rect, bounds);
+                if selected {
+                    let accent = if column {
+                        Rect::new(rect.x, rect.y + rect.height - 2., rect.width, 2.)
+                    } else {
+                        Rect::new(rect.x + rect.width - 2., rect.y, 2., rect.height)
+                    };
+                    scene.rounded_fill(accent, clip, 0., tokens.focus);
+                }
                 let mut run = TextRun::new(
                     label,
-                    Rect::new(
-                        rect.x + 6.0,
-                        rect.y + 5.0,
-                        (rect.width - 12.0).max(1.0),
-                        22.0,
-                    ),
-                    color,
-                    14.0,
+                    Rect::new(rect.x, rect.y + (rect.height - 18.) * 0.5, rect.width, 18.),
+                    if selected { tokens.text } else { tokens.muted },
+                    13.,
                 );
                 run.clip = clip;
+                run.weight = if selected { 600 } else { 400 };
+                run.align = TextAlign::Center;
+                run.wrap = false;
                 scene.text(run);
-            }
-        };
+            };
+        header(
+            &mut scene,
+            String::new(),
+            Rect::new(bounds.x, bounds.y, ROW_HEADER, HEADER),
+            false,
+            false,
+        );
         for col in geometry.visible_columns.clone() {
             let a = CellAddress::new(0, col).map_err(err)?.a1();
-            text(
+            header(
                 &mut scene,
                 a.trim_end_matches('1').into(),
                 geometry.column_header(col),
-                tokens.muted,
+                (range.start().column()..=range.end().column()).contains(&col),
+                true,
             );
         }
         let sheet = &self.session.workbook().sheets()[self.session.sheet()];
         let mut painted = BTreeSet::new();
         let mut diagnostics = BTreeSet::new();
         for row in geometry.visible_rows.clone() {
-            text(
+            header(
                 &mut scene,
                 (row + 1).to_string(),
                 geometry.row_header(row),
-                tokens.muted,
+                (range.start().row()..=range.end().row()).contains(&row),
+                false,
             );
             for col in geometry.visible_columns.clone() {
                 let a = CellAddress::new(row, col).map_err(err)?;
@@ -866,29 +1064,21 @@ impl Spreadsheet {
                 let Some(clip) = rect.intersection(body) else {
                     continue;
                 };
-                if self.session.selection().intersects(range) {
-                    scene.fill(clip, tokens.selected);
-                } else if let Some(color) = sheet.cell(anchor).and_then(|c| c.style.background) {
-                    scene.fill(
-                        clip,
-                        Color::rgb((color >> 16) as u8, (color >> 8) as u8, color as u8),
-                    );
+                let background = sheet
+                    .cell(anchor)
+                    .and_then(|c| c.style.background)
+                    .map(|color| Color::rgb((color >> 16) as u8, (color >> 8) as u8, color as u8));
+                if self.session.selection().intersects(range) && anchor != self.session.active() {
+                    let tint = match background {
+                        Some(color) if !contrast => mix(color, tokens.focus, 0.22),
+                        _ if contrast => tokens.selected,
+                        _ => mix(tokens.surface, tokens.selected, 0.6),
+                    };
+                    scene.fill(clip, tint);
+                } else if let Some(color) = background {
+                    scene.fill(clip, color);
                 }
-                scene.rounded_stroke(
-                    rect,
-                    body,
-                    0.0,
-                    if anchor == self.session.active() {
-                        2.0
-                    } else {
-                        0.5
-                    },
-                    if anchor == self.session.active() {
-                        tokens.focus
-                    } else {
-                        tokens.border
-                    },
-                );
+                rule(&mut scene, rect, body);
                 let display = format_cell(
                     self.session.workbook(),
                     self.session.sheet(),
@@ -898,7 +1088,25 @@ impl Spreadsheet {
                 if let Some(message) = display.diagnostic {
                     diagnostics.insert(message);
                 }
-                let run = cell_text_run(display.text, rect, clip, tokens.text, 1.0);
+                let mut run = cell_text_run(display.text, rect, clip, tokens.text, 1.0);
+                if !run.text.is_empty() {
+                    run.align = match self
+                        .session
+                        .workbook()
+                        .value(self.session.sheet(), anchor)
+                        .map_err(err)?
+                    {
+                        WorkbookValue::Scalar(
+                            CellValue::Integer(_)
+                            | CellValue::Real(_)
+                            | CellValue::Decimal(_)
+                            | CellValue::Date(_)
+                            | CellValue::Time(_),
+                        ) => TextAlign::End,
+                        WorkbookValue::Scalar(CellValue::Bool(_)) => TextAlign::Center,
+                        _ => TextAlign::Start,
+                    };
+                }
                 let mut style = sheet
                     .cell(anchor)
                     .map(|c| c.style.clone())
@@ -909,6 +1117,8 @@ impl Spreadsheet {
                 paint_cell_text(&mut scene, run, Some(&style))?;
             }
         }
+        scene.rounded_stroke(bounds, bounds, 0., 1., edge);
+        scene.rounded_stroke(geometry.range(range), body, 0., 2., tokens.focus);
         if let Some(Drag {
             kind: DragKind::Fill { target, .. },
             ..
@@ -920,17 +1130,20 @@ impl Spreadsheet {
             && let Some(clip) = handle.intersection(body)
         {
             scene.fill(clip, tokens.focus);
+            scene.rounded_stroke(handle, body, 0., 1., tokens.surface);
         }
-        let range = self.session.selection();
         ui.set_label(
             self.parts.status,
-            format!(
-                "{} · {}:{} · {} cells · Enter/F2: edit · Shift+arrows: range",
-                sheet.name(),
-                range.start().a1(),
-                range.end().a1(),
-                range.len()
-            ),
+            if range.len() == 1 {
+                format!("{}  ·  {}", sheet.name(), range.start().a1())
+            } else {
+                format!(
+                    "{}:{}   ·   Ячеек {}",
+                    range.start().a1(),
+                    range.end().a1(),
+                    range.len()
+                )
+            },
         )?;
         if let Some(message) = diagnostics.iter().next() {
             ui.set_label(
@@ -957,6 +1170,9 @@ impl Spreadsheet {
         )?;
         ui.set_custom_scene(self.parts.canvas, scene)?;
         for (id, action) in &self.actions {
+            if matches!(*action, "previous" | "next") {
+                ui.set_enabled(*id, self.session.workbook().sheets().len() > 1)?;
+            }
             if *action == "undo" {
                 ui.set_enabled(*id, self.session.can_undo())?;
             }
@@ -965,5 +1181,106 @@ impl Spreadsheet {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+    fn mount() -> (Controls, Spreadsheet) {
+        let mut book = Workbook::new("One").unwrap();
+        let edits = (2..=10)
+            .map(|n| WorkbookEdit::AddSheet {
+                name: format!("Sheet {n}"),
+            })
+            .collect::<Vec<_>>();
+        book.apply(&edits).unwrap();
+        let mut ui = Controls::new(crate::Theme::FluentLight).unwrap();
+        let root = ui.root();
+        let mut sheet = Spreadsheet::mount(
+            &mut ui,
+            root,
+            book,
+            LayoutStyle {
+                width: Length::Percent(1.),
+                height: Length::Percent(1.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let size = Size::new(780., 620.);
+        ui.update(size).unwrap();
+        sheet.refresh(&mut ui).unwrap();
+        ui.update(size).unwrap();
+        (ui, sheet)
+    }
+    #[test]
+    fn worksheet_tabs_follow_selection_and_cannot_abandon_an_invalid_entry() {
+        let (mut ui, mut sheet) = mount();
+        let first = sheet.tabs[0].0;
+        let second = sheet.tabs[1].0;
+        let formula = sheet.parts.formula;
+        assert_eq!(sheet.tabs[1].1, Some(1));
+        assert_eq!(ui.checked(first), Some(true));
+        ui.set_editor_value(formula, "=1+").unwrap();
+        ui.set_checked(second, true).unwrap();
+        assert!(sheet.activate(&mut ui, second).is_err());
+        assert_eq!(sheet.session.sheet(), 0);
+        assert_eq!(ui.checked(second), Some(false));
+        assert_eq!(ui.document(formula).unwrap().text(), "=1+");
+        ui.set_editor_value(formula, "=2+3").unwrap();
+        assert!(sheet.activate(&mut ui, second).unwrap());
+        assert_eq!(sheet.session.sheet(), 1);
+        assert_eq!(ui.checked(second), Some(true));
+        assert_eq!(sheet.parts.formula, formula);
+        sheet.command(&mut ui, "previous").unwrap();
+        assert_eq!(sheet.session.entry(), "=2+3");
+        sheet.command(&mut ui, "previous").unwrap();
+        sheet.refresh(&mut ui).unwrap();
+        assert_eq!(sheet.session.sheet(), 9);
+        let last = sheet.tabs.iter().find(|(_, i)| *i == Some(9)).unwrap().0;
+        assert_eq!(ui.checked(last), Some(true));
+        sheet
+            .replace_workbook(&mut ui, Workbook::new("Only").unwrap())
+            .unwrap();
+        sheet.refresh(&mut ui).unwrap();
+        assert_eq!(sheet.tabs.iter().filter(|(_, i)| i.is_some()).count(), 1);
+        assert!(!sheet.activate(&mut ui, last).unwrap());
+        assert!(
+            sheet
+                .actions
+                .iter()
+                .filter(|(_, a)| matches!(*a, "next" | "previous"))
+                .all(|(id, _)| !ui.is_enabled(*id))
+        );
+    }
+    #[test]
+    fn workbook_headers_and_numeric_values_have_distinct_alignment() {
+        let (mut ui, mut sheet) = mount();
+        ui.set_editor_value(sheet.parts.formula, "=100+23").unwrap();
+        sheet.commit(&mut ui).unwrap();
+        sheet
+            .session
+            .select(
+                CellAddress::parse("A1").unwrap(),
+                CellAddress::parse("C3").unwrap(),
+            )
+            .unwrap();
+        sheet.refresh(&mut ui).unwrap();
+        ui.update(Size::new(780., 620.)).unwrap();
+        let runs = &ui.scene().texts;
+        assert!(
+            runs.iter()
+                .any(|r| r.text == "C" && r.align == TextAlign::Center && r.weight == 600)
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.text == "D" && r.align == TextAlign::Center && r.weight == 400)
+        );
+        assert!(
+            runs.iter()
+                .any(|r| r.text == "123" && r.align == TextAlign::End)
+        );
+        assert!(runs.iter().any(|r| r.text.contains("A1:C3")));
     }
 }

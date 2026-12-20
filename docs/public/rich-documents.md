@@ -55,8 +55,15 @@ cargo run -p rust-desktop-ui-controls --example rich_document_codec -- roundtrip
 ## RichEditor and Code view
 
 `rich_editor::RichEditor::mount` creates an editable paragraph surface alongside
-a paginated formatted preview. Previous/next navigation includes table cells.
-The preview is read-only; it is not an inline multi-page editing canvas.
+a paginated preview. The outline lists text paragraphs and table cells in reading
+order. Selecting a row, using the previous and next buttons or pressing a
+fragment on the page loads it into the same editor. The preview marks the
+current paragraph or outlines its cell. A press selects the whole fragment for
+navigation. Text selection and caret movement take place in the editor.
+
+The B, I and U buttons reflect the typing style at the caret or the style at
+the start of the selected range. Code view uses the full height of the text
+pane and hides the outline until the user applies or discards the JSON draft.
 Formatting commands retain the selection and the other attributes of each run.
 Undo/redo stores document content, formatting and selection together, with a
 64-entry/64-MiB history budget.
@@ -73,10 +80,14 @@ Apply discards the code draft. Code text uses the existing 1-MiB editor limit.
 Document mutation and document undo/redo are blocked while Code is open; ordinary
 Code text undo remains available. Formatting and document-history toolbar actions
 return keyboard focus to the editor. Preview page navigation keeps its own focus.
-The formatted preview shrinks to fit its area and never enlarges above 1:1.
+The default preview fits the page inside the available space.
+`RichEditor::set_fit_width(ui, true)` fits the width and allows vertical wheel
+scrolling within the page. Both modes cap the scale at 100%. The example
+starts in width mode. The buttons next to the page number browse without
+changing the editor's active fragment.
 
 Applications forward `handle_event` before normal input dispatch, pass activated
-widget IDs to `activate`, call `sync` after text changes, and call `refresh` after
+widget IDs to `activate`, call `sync` after text or list selection changes, and call `refresh` after
 layout or resize. Shared event queues are never drained by the component. DOCX
 file dialogs, file access and save policy belong to the application.
 

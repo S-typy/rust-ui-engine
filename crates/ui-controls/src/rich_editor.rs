@@ -4,12 +4,15 @@
 //! operations use validated fragments and versioned asynchronous destinations.
 mod clipboard;
 use crate::rich_document::*;
-use crate::{ControlError, Controls};
+use crate::{
+    ButtonChrome, ControlError, Controls, IconSymbol, SelectionItem, SurfaceKind, TextStyle,
+};
 pub use clipboard::RichClipboardTarget;
 use rust_desktop_ui_core::{
     Axis, DrawCommand, GridPlacement, GridTrack, InputEvent, Key, LayoutKind, LayoutStyle, Length,
     Point, Rect, Scene, WidgetId,
 };
+use rust_desktop_ui_core::{Color, Edges, Mutation, PointerButton, SurfaceShadow};
 use rust_desktop_ui_text::{Selection, TextDocument, TextEngine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +50,7 @@ struct Snapshot {
     paragraph: usize,
     selection: Selection,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Address {
     Body(usize),
     Cell(usize, usize, usize),
@@ -67,6 +70,16 @@ pub struct RichEditor {
     preview_page: usize,
     engine: TextEngine,
     revision: u64,
+    outline: WidgetId,
+    outline_panel: WidgetId,
+    outline_revision: Option<u64>,
+    targets: Vec<Vec<(usize, Rect)>>,
+    caption: WidgetId,
+    page_caption: WidgetId,
+    fit: WidgetId,
+    fit_width: bool,
+    scroll_y: f32,
+    reveal_pending: bool,
 }
 impl RichEditor {
     pub fn mount(
@@ -81,93 +94,239 @@ impl RichEditor {
                 "editor needs an editable paragraph".into(),
             )));
         }
-        let container = ui.panel(
+        let container = ui.transparent_panel(
             parent,
             LayoutStyle {
                 kind: LayoutKind::Grid,
                 grid_columns: vec![GridTrack::Fr(1.0)],
-                grid_rows: vec![GridTrack::Px(42.0), GridTrack::Fr(1.0), GridTrack::Px(32.0)],
+                grid_rows: vec![GridTrack::Auto, GridTrack::Fr(1.0), GridTrack::Px(26.0)],
                 gap: 8.0,
                 ..style
             },
         )?;
         let result = (|| {
+            let row = |start| GridPlacement {
+                start: Some(start),
+                span: 1,
+            };
             let toolbar = ui.transparent_panel(
                 container,
                 LayoutStyle {
-                    kind: LayoutKind::Stack(Axis::Horizontal),
-                    gap: 4.0,
-                    grid_row: GridPlacement {
-                        start: Some(1),
-                        span: 1,
-                    },
+                    kind: LayoutKind::Wrap(Axis::Horizontal),
+                    width: Length::Percent(1.),
+                    height: Length::Auto,
+                    gap: 3.,
+                    padding: Edges::all(5.),
+                    grid_row: row(1),
                     ..Default::default()
                 },
             )?;
-            let mut button = |label: &str, width: f32| {
-                ui.button(
-                    toolbar,
-                    label,
-                    None,
-                    LayoutStyle {
-                        width: Length::Px(width),
-                        height: Length::Px(36.0),
-                        ..Default::default()
-                    },
-                )
-            };
-            let previous = button("←", 34.0)?;
-            let next = button("→", 34.0)?;
-            let bold = button("B", 34.0)?;
-            let italic = button("I", 34.0)?;
-            let underline = button("U", 34.0)?;
-            let undo = button("Undo", 64.0)?;
-            let redo = button("Redo", 64.0)?;
-            let code = button("Code", 64.0)?;
-            let apply = button("Apply", 64.0)?;
-            let previous_page = button("Page −", 74.0)?;
-            let next_page = button("Page +", 74.0)?;
+            ui.set_surface(toolbar, SurfaceKind::Card)?;
+            let previous = ui.editing_tool(
+                toolbar,
+                "",
+                Some(IconSymbol::ChevronLeft),
+                ButtonChrome::Flat,
+                false,
+            )?;
+            let next = ui.editing_tool(
+                toolbar,
+                "",
+                Some(IconSymbol::ChevronRight),
+                ButtonChrome::Flat,
+                false,
+            )?;
+            let bold = ui.editing_tool(toolbar, "B", None, ButtonChrome::Flat, true)?;
+            let italic = ui.editing_tool(toolbar, "I", None, ButtonChrome::Flat, true)?;
+            let underline = ui.editing_tool(toolbar, "U", None, ButtonChrome::Flat, true)?;
+            let undo = ui.editing_tool(toolbar, "Отменить", None, ButtonChrome::Flat, false)?;
+            let redo = ui.editing_tool(toolbar, "Повторить", None, ButtonChrome::Flat, false)?;
+            let code = ui.editing_tool(toolbar, "Код JSON", None, ButtonChrome::Flat, true)?;
+            let apply = ui.editing_tool(
+                toolbar,
+                "Применить",
+                Some(IconSymbol::Check),
+                ButtonChrome::Primary,
+                false,
+            )?;
+            let fit = ui.editing_tool(toolbar, "По ширине", None, ButtonChrome::Flat, true)?;
             let body = ui.transparent_panel(
                 container,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
-                    grid_columns: vec![GridTrack::Fr(0.42), GridTrack::Fr(0.58)],
-                    grid_rows: vec![GridTrack::Fr(1.0)],
-                    gap: 12.0,
-                    grid_row: GridPlacement {
-                        start: Some(2),
-                        span: 1,
-                    },
+                    grid_columns: vec![GridTrack::Fr(0.36), GridTrack::Fr(0.64)],
+                    grid_rows: vec![GridTrack::Fr(1.)],
+                    gap: 12.,
+                    grid_row: row(2),
                     ..Default::default()
                 },
             )?;
-            let editor = ui.text_box(
+            let pane = ui.transparent_panel(
                 body,
+                LayoutStyle {
+                    kind: LayoutKind::Grid,
+                    grid_column: row(1),
+                    grid_columns: vec![GridTrack::Fr(1.)],
+                    grid_rows: vec![GridTrack::Px(26.), GridTrack::Fr(0.43), GridTrack::Fr(0.57)],
+                    padding: Edges::all(10.),
+                    gap: 6.,
+                    ..Default::default()
+                },
+            )?;
+            ui.set_surface(pane, SurfaceKind::Card)?;
+            let caption = ui.label(
+                pane,
+                "Абзац",
+                LayoutStyle {
+                    grid_row: row(1),
+                    ..Default::default()
+                },
+            )?;
+            let heading = TextStyle {
+                font_size: Some(14.),
+                font_weight: Some(600),
+                wrap: false,
+                ..Default::default()
+            };
+            ui.set_text_style(caption, heading)?;
+            let editor = ui.text_box(
+                pane,
                 "Document paragraph",
                 paragraph_at(&document, 0).unwrap().plain_text(),
                 LayoutStyle {
-                    width: Length::Percent(1.0),
-                    height: Length::Percent(1.0),
-                    grid_column: GridPlacement {
-                        start: Some(1),
-                        span: 1,
-                    },
+                    width: Length::Percent(1.),
+                    height: Length::Percent(1.),
+                    grid_row: row(2),
                     ..Default::default()
                 },
             )?;
-            let preview = ui.panel(
+            ui.set_edit_box_style(
+                editor,
+                crate::EditBoxStyle {
+                    padding: Some(Edges::all(10.)),
+                    font_size: Some(15.),
+                    ..Default::default()
+                },
+            )?;
+            let outline_panel = ui.transparent_panel(
+                pane,
+                LayoutStyle {
+                    kind: LayoutKind::Grid,
+                    grid_columns: vec![GridTrack::Fr(1.)],
+                    grid_rows: vec![GridTrack::Px(28.), GridTrack::Fr(1.)],
+                    gap: 4.,
+                    grid_row: row(3),
+                    ..Default::default()
+                },
+            )?;
+            let outline_header = ui.label(
+                outline_panel,
+                "Содержание",
+                LayoutStyle {
+                    grid_row: row(1),
+                    ..Default::default()
+                },
+            )?;
+            ui.set_text_style(outline_header, heading)?;
+            let outline = ui
+                .list_box(
+                    outline_panel,
+                    "Содержание документа",
+                    vec![],
+                    Default::default(),
+                    LayoutStyle {
+                        width: Length::Percent(1.),
+                        height: Length::Percent(1.),
+                        grid_row: row(2),
+                        ..Default::default()
+                    },
+                )?
+                .container;
+            ui.set_list_item_template(
+                outline,
+                Some(crate::ListItemTemplate {
+                    root: crate::ListTemplateNode {
+                        layout: LayoutStyle {
+                            width: Length::Percent(1.),
+                            height: Length::Percent(1.),
+                            padding: Edges {
+                                left: 6.,
+                                right: 12.,
+                                top: 5.,
+                                bottom: 0.,
+                            },
+                            ..Default::default()
+                        },
+                        kind: crate::ListTemplateKind::Text {
+                            source: crate::ListItemTextSource::Text,
+                            style: TextStyle {
+                                wrap: false,
+                                ..Default::default()
+                            },
+                        },
+                    },
+                }),
+            )?;
+            let right = ui.transparent_panel(
                 body,
                 LayoutStyle {
-                    width: Length::Percent(1.0),
-                    height: Length::Percent(1.0),
-                    grid_column: GridPlacement {
-                        start: Some(2),
-                        span: 1,
-                    },
+                    kind: LayoutKind::Grid,
+                    grid_column: row(2),
+                    grid_columns: vec![GridTrack::Fr(1.)],
+                    grid_rows: vec![GridTrack::Px(34.), GridTrack::Fr(1.)],
+                    gap: 4.,
+                    ..Default::default()
+                },
+            )?;
+            let nav = ui.transparent_panel(
+                right,
+                LayoutStyle {
+                    kind: LayoutKind::Grid,
+                    grid_columns: vec![GridTrack::Fr(1.), GridTrack::Px(32.), GridTrack::Px(32.)],
+                    gap: 4.,
+                    grid_row: row(1),
+                    ..Default::default()
+                },
+            )?;
+            let page_caption = ui.label(nav, "Страница", LayoutStyle::default())?;
+            ui.set_text_style(page_caption, heading)?;
+            let previous_page = ui.editing_tool(
+                nav,
+                "",
+                Some(IconSymbol::ChevronLeft),
+                ButtonChrome::Flat,
+                false,
+            )?;
+            let next_page = ui.editing_tool(
+                nav,
+                "",
+                Some(IconSymbol::ChevronRight),
+                ButtonChrome::Flat,
+                false,
+            )?;
+            let preview = ui.panel(
+                right,
+                LayoutStyle {
+                    width: Length::Percent(1.),
+                    height: Length::Percent(1.),
+                    grid_row: row(2),
                     ..Default::default()
                 },
             )?;
             ui.set_automation_name(preview, "Formatted document preview")?;
+            for (id, label) in [
+                (previous_page, "Предыдущая страница"),
+                (next_page, "Следующая страница"),
+                (previous, "Предыдущий абзац"),
+                (next, "Следующий абзац"),
+                (bold, "Полужирный · Ctrl+B"),
+                (italic, "Курсив · Ctrl+I"),
+                (underline, "Подчёркнутый · Ctrl+U"),
+                (fit, "Подогнать страницу по ширине"),
+            ] {
+                ui.set_tooltip(id, label)?;
+                ui.set_automation_name(id, label)?;
+            }
             let status = ui.label(
                 container,
                 "",
@@ -229,6 +388,16 @@ impl RichEditor {
                 preview_page: 0,
                 engine,
                 revision: 0,
+                outline,
+                outline_panel,
+                caption,
+                page_caption,
+                fit,
+                fit_width: false,
+                scroll_y: 0.,
+                reveal_pending: true,
+                outline_revision: None,
+                targets: Vec::new(),
             };
             value.refresh(ui)?;
             Ok(value)
@@ -293,6 +462,21 @@ impl RichEditor {
     /// Observe text committed by the native editor. Preedit never changes the
     /// model. Formatting outside the changed grapheme range remains intact.
     pub fn sync(&mut self, ui: &mut Controls) -> Result<bool, ControlError> {
+        let requested = ui
+            .selected_keys(self.outline)
+            .and_then(|keys| keys.first())
+            .and_then(|k| k.parse::<usize>().ok())
+            .filter(|i| *i != self.paragraph);
+        let changed = self.sync_text(ui)?;
+        if let Some(index) = requested
+            && self.view == RichEditorView::Document
+        {
+            self.require_committed(ui)?;
+            self.navigate(ui, index)?;
+        }
+        Ok(changed)
+    }
+    fn sync_text(&mut self, ui: &mut Controls) -> Result<bool, ControlError> {
         let host = ui
             .document(self.parts.editor)
             .ok_or_else(|| ControlError::Invalid("Missing document editor".into()))?;
@@ -378,6 +562,9 @@ impl RichEditor {
                 "Apply or cancel code view first".into(),
             ));
         }
+        self.navigate(ui, index)
+    }
+    fn navigate(&mut self, ui: &mut Controls, index: usize) -> Result<(), ControlError> {
         if paragraph_at(&self.document, index).is_none() {
             return Err(ControlError::Invalid("Paragraph index".into()));
         }
@@ -497,6 +684,7 @@ impl RichEditor {
         self.load_host(ui)
     }
     fn load_host(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
+        self.reveal_pending = true;
         self.last_text = paragraph_at(&self.document, self.paragraph)
             .unwrap()
             .plain_text();
@@ -521,6 +709,46 @@ impl RichEditor {
         ui: &mut Controls,
         event: &InputEvent,
     ) -> Result<bool, ControlError> {
+        if ui.runtime.captured().is_none()
+            && ui.is_enabled(self.parts.preview)
+            && let Some(bounds) = ui.runtime.bounds(self.parts.preview)
+        {
+            let frame = self.page_frame(bounds);
+            match event {
+                InputEvent::Wheel {
+                    position, delta, ..
+                } if frame.max_scroll > 0.
+                    && delta.y.is_finite()
+                    && ui.runtime.hit_test(*position) == Some(self.parts.preview) =>
+                {
+                    self.scroll_y = (self.scroll_y + delta.y).clamp(0., frame.max_scroll);
+                    self.refresh(ui)?;
+                    return Ok(true);
+                }
+                InputEvent::PointerDown {
+                    position,
+                    button: PointerButton::Primary,
+                    ..
+                } if self.view == RichEditorView::Document
+                    && ui.is_enabled(self.parts.editor)
+                    && ui.runtime.hit_test(*position) == Some(self.parts.preview) =>
+                {
+                    if let Some((index, _)) = self
+                        .targets
+                        .get(self.preview_page)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .find(|(_, b)| frame.project(*b).contains(position.x, position.y))
+                    {
+                        self.select_paragraph(ui, index)?;
+                        ui.runtime.apply(Mutation::Focus(Some(self.parts.editor)))?;
+                        return Ok(true);
+                    }
+                }
+                _ => {}
+            }
+        }
         if ui.runtime.focused() != Some(self.parts.editor) {
             return Ok(false);
         }
@@ -582,6 +810,10 @@ impl RichEditor {
             p.code,
             p.apply,
         ];
+        if id == self.fit {
+            self.set_fit_width(ui, !self.fit_width)?;
+            return Ok(true);
+        }
         if !edits.contains(&id) && id != p.previous_page && id != p.next_page {
             return Ok(false);
         }
@@ -616,9 +848,13 @@ impl RichEditor {
                 self.apply_code(ui)?;
             } else if id == p.previous_page {
                 self.preview_page = self.preview_page.saturating_sub(1);
+                self.scroll_y = 0.;
+                self.reveal_pending = false;
                 self.refresh(ui)?;
             } else if id == p.next_page {
                 self.preview_page = (self.preview_page + 1).min(self.layout.pages.len() - 1);
+                self.scroll_y = 0.;
+                self.reveal_pending = false;
                 self.refresh(ui)?;
             }
             Ok(())
@@ -641,63 +877,378 @@ impl RichEditor {
         }
         Ok(())
     }
+    /// Fit the page to the available width. A tall page scrolls within its preview.
+    pub fn set_fit_width(&mut self, ui: &mut Controls, enabled: bool) -> Result<(), ControlError> {
+        if self.fit_width != enabled {
+            self.fit_width = enabled;
+            self.scroll_y = 0.;
+        }
+        self.refresh(ui)
+    }
+
+    fn page_frame(&self, bounds: Rect) -> PageFrame {
+        let page = &self.document.page;
+        let mut scale = ((bounds.width - 32.) / page.width).clamp(0.01, 1.);
+        if !self.fit_width {
+            scale = scale.min(((bounds.height - 32.) / page.height).max(0.01));
+        }
+        let width = page.width * scale;
+        let height = page.height * scale;
+        let max_scroll = (height + 32. - bounds.height).max(0.);
+        PageFrame {
+            scale,
+            max_scroll,
+            paper: Rect::new(
+                bounds.x + (bounds.width - width) * 0.5,
+                bounds.y + 16. - self.scroll_y.min(max_scroll),
+                width,
+                height,
+            ),
+        }
+    }
+
+    fn refresh_outline(
+        &mut self,
+        ui: &mut Controls,
+        items: &[Address],
+    ) -> Result<(), ControlError> {
+        if self.outline_revision != Some(self.revision) {
+            let mut rows = Vec::with_capacity(items.len());
+            for (i, &address) in items.iter().enumerate() {
+                let (prefix, paragraph) = match address {
+                    Address::Body(b) => {
+                        let RichBlock::Paragraph(p) = &self.document.blocks[b] else {
+                            unreachable!()
+                        };
+                        (format!("{}", i + 1), p)
+                    }
+                    Address::Cell(b, r, c) => {
+                        let RichBlock::Table(t) = &self.document.blocks[b] else {
+                            unreachable!()
+                        };
+                        (format!("{} × {}", r + 1, c + 1), &t.rows[r][c])
+                    }
+                };
+                let text = paragraph.plain_text();
+                let mut summary = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if summary.is_empty() {
+                    summary = "Пустая строка".into();
+                }
+                if let Some((end, _)) = summary.char_indices().nth(80) {
+                    summary.truncate(end);
+                    summary.push('…');
+                }
+                rows.push(SelectionItem::new(
+                    i.to_string(),
+                    format!("{prefix}    {summary}"),
+                ));
+            }
+            ui.set_selection_items(self.outline, rows)?;
+            self.targets = page_targets(&self.document, &self.layout);
+            self.outline_revision = Some(self.revision);
+        }
+        let key = self.paragraph.to_string();
+        if ui.selected_keys(self.outline).and_then(|v| v.first()) != Some(&key) {
+            ui.set_selected_keys(self.outline, &[key])?;
+            ui.virtual_ensure_selection_visible(self.outline, self.paragraph)?;
+        }
+        // Only realized labels need shaping. The list retains its searchable text.
+        if let Some(stats) = ui.list_virtualization_stats(self.outline) {
+            for i in stats.range.materialized {
+                // The template host clips its single TextBlock.
+                if let Some(host) = ui.list_item_content(self.outline, &i.to_string())
+                    && let Some(&[label]) = ui.runtime.tree().children(host)
+                    && ui
+                        .text_display(label)
+                        .is_some_and(|s| s.max_lines != Some(1))
+                {
+                    ui.set_label_inset(label, 14.)?;
+                    ui.set_text_display(
+                        label,
+                        crate::TextDisplaySettings {
+                            trimming: crate::TextTrimming::CharacterEllipsis,
+                            max_lines: Some(1),
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Refresh after the normal layout pass so preview geometry follows resize.
     pub fn refresh(&mut self, ui: &mut Controls) -> Result<(), ControlError> {
         self.preview_page = self.preview_page.min(self.layout.pages.len() - 1);
-        ui.set_label(
-            self.parts.status,
-            format!(
-                "Paragraph {}/{} · page {}/{} · {} · {} missing glyphs",
-                self.paragraph + 1,
-                addresses(&self.document).len(),
-                self.preview_page + 1,
-                self.layout.pages.len(),
-                if self.view == RichEditorView::Code {
-                    "JSON draft"
-                } else {
-                    "Document"
-                },
-                self.layout.missing_glyphs
-            ),
-        )?;
+        let items = addresses(&self.document);
+        self.refresh_outline(ui, &items)?;
         let document_view = self.view == RichEditorView::Document;
+        let caption = match items[self.paragraph] {
+            _ if !document_view => "Код документа · JSON".to_owned(),
+            Address::Body(_) => format!("Абзац {} из {}", self.paragraph + 1, items.len()),
+            Address::Cell(_, r, c) => format!("Таблица · строка {}, столбец {}", r + 1, c + 1),
+        };
+        ui.set_label(self.caption, caption)?;
+        if ui
+            .runtime
+            .tree()
+            .node(self.outline_panel)
+            .is_some_and(|node| node.props.collapsed == document_view)
+        {
+            ui.edit_props(self.outline_panel, |p| p.collapsed = !document_view)?;
+            ui.edit_props(self.parts.editor, |p| {
+                p.style.grid_row.span = if document_view { 1 } else { 2 }
+            })?;
+        }
+        let p = self.parts;
+        let style = if self.last_selection.is_empty() {
+            self.typing_style.clone()
+        } else {
+            paragraph_at(&self.document, self.paragraph)
+                .unwrap()
+                .style_at(self.last_selection.range().start)
+        };
+        for (id, on) in [
+            (p.bold, document_view && style.bold),
+            (p.italic, document_view && style.italic),
+            (p.underline, document_view && style.underline),
+            (p.code, !document_view),
+            (self.fit, self.fit_width),
+        ] {
+            if ui.checked(id) != Some(on) {
+                ui.set_checked(id, on)?;
+            }
+        }
         ui.set_label(
-            self.parts.code,
-            if document_view { "Code" } else { "Cancel" },
+            p.code,
+            if document_view {
+                "Код JSON"
+            } else {
+                "К тексту"
+            },
         )?;
         ui.set_automation_name(
-            self.parts.code,
+            p.code,
             if document_view {
                 "Open document code view"
             } else {
                 "Cancel code draft and return to document"
             },
         )?;
-        ui.set_enabled(self.parts.undo, document_view && !self.undo.is_empty())?;
-        ui.set_enabled(self.parts.redo, document_view && !self.redo.is_empty())?;
-        for id in [
-            self.parts.bold,
-            self.parts.italic,
-            self.parts.underline,
-            self.parts.previous,
-            self.parts.next,
+        ui.set_tooltip(
+            p.code,
+            if document_view {
+                "Редактировать JSON"
+            } else {
+                "Вернуться без применения изменений"
+            },
+        )?;
+        for (id, enabled) in [
+            (p.undo, document_view && self.can_undo()),
+            (p.redo, document_view && self.can_redo()),
+            (p.bold, document_view),
+            (p.italic, document_view),
+            (p.underline, document_view),
+            (p.previous, document_view && self.paragraph > 0),
+            (p.next, document_view && self.paragraph + 1 < items.len()),
+            (p.apply, !document_view),
         ] {
-            ui.set_enabled(id, document_view)?;
+            ui.set_enabled(id, enabled)?;
         }
-        ui.set_enabled(self.parts.apply, self.view == RichEditorView::Code)?;
-        if let Some(bounds) = ui.runtime.bounds(self.parts.preview) {
-            let scale = ((bounds.width - 12.0) / self.document.page.width)
-                .min((bounds.height - 12.0) / self.document.page.height)
-                .clamp(0.01, 1.0);
-            let x = bounds.x + (bounds.width - self.document.page.width * scale) * 0.5;
-            let y = bounds.y + 6.0;
-            ui.set_custom_scene(
-                self.parts.preview,
-                transform_scene(&self.layout.pages[self.preview_page].scene, scale, x, y)?,
+        let mut status = if document_view {
+            format!(
+                "Фрагмент {} из {}   ·   Размер шрифта {:.0} px",
+                self.paragraph + 1,
+                items.len(),
+                style.size
+            )
+        } else {
+            "Черновик JSON   ·   «К тексту» отменяет изменения кода".into()
+        };
+        if self.layout.missing_glyphs > 0 {
+            status.push_str(&format!(
+                "   ·   Отсутствующих глифов {}",
+                self.layout.missing_glyphs
+            ));
+        }
+        ui.set_label(p.status, status)?;
+        ui.set_text_style(
+            p.status,
+            TextStyle {
+                tone: crate::TextTone::Secondary,
+                font_size: Some(13.),
+                wrap: false,
+                ..Default::default()
+            },
+        )?;
+        if let Some(bounds) = ui.runtime.bounds(p.preview) {
+            if self.reveal_pending {
+                let target = self.targets.iter().enumerate().find_map(|(page, targets)| {
+                    targets
+                        .iter()
+                        .find(|(i, _)| *i == self.paragraph)
+                        .map(|(_, b)| (page, *b))
+                });
+                if let Some((page, b)) = target {
+                    if page != self.preview_page {
+                        self.preview_page = page;
+                        self.scroll_y = 0.;
+                    }
+                    let frame = self.page_frame(bounds);
+                    let target = frame.project(b);
+                    if target.y < bounds.y + 8.
+                        || target.y + target.height > bounds.y + bounds.height - 8.
+                    {
+                        self.scroll_y = (b.y * frame.scale - 24.).clamp(0., frame.max_scroll);
+                    }
+                }
+                self.reveal_pending = false;
+            }
+            let frame = self.page_frame(bounds);
+            self.scroll_y = self.scroll_y.min(frame.max_scroll);
+            ui.set_label(
+                self.page_caption,
+                format!(
+                    "Страница {} из {}   ·   {:.0}%",
+                    self.preview_page + 1,
+                    self.page_count(),
+                    frame.scale * 100.
+                ),
             )?;
+            let tokens = ui.theme().tokens();
+            let mut preview = Scene::default();
+            let paper = frame.paper;
+            preview.rounded_fill(
+                bounds,
+                bounds,
+                7.,
+                if ui.theme().is_high_contrast() {
+                    tokens.surface
+                } else if ui.theme().is_dark() {
+                    Color::rgb(38, 39, 42)
+                } else {
+                    Color::rgb(228, 232, 238)
+                },
+            );
+            preview.rounded_surface(
+                paper,
+                bounds,
+                1.,
+                Color::rgb(255, 255, 255),
+                Some(SurfaceShadow {
+                    offset: Point::new(0., 2.),
+                    blur: 8.,
+                    opacity: 0.18,
+                }),
+            );
+            let content = transform_scene(
+                &self.layout.pages[self.preview_page].scene,
+                frame.scale,
+                paper.x,
+                paper.y,
+            )?;
+            preview
+                .append_view(&content, Point::ZERO, bounds)
+                .map_err(|e| ControlError::Invalid(e.to_string()))?;
+            preview.rounded_stroke(paper, bounds, 1., 1., tokens.border);
+            if document_view
+                && let Some((_, b)) = self
+                    .targets
+                    .get(self.preview_page)
+                    .into_iter()
+                    .flatten()
+                    .find(|(i, _)| *i == self.paragraph)
+            {
+                let active = frame.project(*b);
+                preview.rounded_fill(
+                    Rect::new(active.x - 6., active.y, 3., active.height),
+                    bounds,
+                    1.,
+                    tokens.focus,
+                );
+                if matches!(items[self.paragraph], Address::Cell(..)) {
+                    preview.rounded_stroke(active, bounds, 0., 1.5, tokens.focus);
+                }
+            }
+            if frame.max_scroll > 0. && bounds.height > 28. {
+                let track = bounds.height - 12.;
+                let thumb = (track * bounds.height / (bounds.height + frame.max_scroll)).max(16.);
+                preview.rounded_fill(
+                    Rect::new(
+                        bounds.x + bounds.width - 9.,
+                        bounds.y + 6. + (track - thumb) * self.scroll_y / frame.max_scroll,
+                        4.,
+                        thumb,
+                    ),
+                    bounds,
+                    2.,
+                    tokens.muted,
+                );
+            }
+            ui.set_custom_scene(p.preview, preview)?;
         }
+        ui.set_enabled(p.previous_page, self.preview_page > 0)?;
+        ui.set_enabled(p.next_page, self.preview_page + 1 < self.page_count())?;
         Ok(())
     }
+}
+
+struct PageFrame {
+    scale: f32,
+    paper: Rect,
+    max_scroll: f32,
+}
+impl PageFrame {
+    fn project(&self, b: Rect) -> Rect {
+        Rect::new(
+            self.paper.x + b.x * self.scale,
+            self.paper.y + b.y * self.scale,
+            b.width * self.scale,
+            b.height * self.scale,
+        )
+    }
+}
+
+/// Project the same paragraph fragments and indivisible table rows as pagination.
+/// Table rows can be on different pages, so their counters span the entire layout.
+fn page_targets(document: &RichDocument, layout: &DocumentLayout) -> Vec<Vec<(usize, Rect)>> {
+    let mut next = 0;
+    let mut offsets = document
+        .blocks
+        .iter()
+        .map(|block| {
+            let first = next;
+            next += match block {
+                RichBlock::Paragraph(_) => 1,
+                RichBlock::Table(t) => t.rows.len() * t.columns.len(),
+                RichBlock::Image(_) => 0,
+            };
+            first
+        })
+        .collect::<Vec<_>>();
+    layout
+        .pages
+        .iter()
+        .map(|page| {
+            let mut targets = Vec::new();
+            for placement in &page.placements {
+                let i = &mut offsets[placement.block];
+                match &document.blocks[placement.block] {
+                    RichBlock::Paragraph(_) => targets.push((*i, placement.bounds)),
+                    RichBlock::Table(table) => {
+                        let mut b = placement.bounds;
+                        for &width in &table.columns {
+                            b.width = width;
+                            targets.push((*i, b));
+                            b.x += width;
+                            *i += 1;
+                        }
+                    }
+                    RichBlock::Image(_) => {}
+                }
+            }
+            targets
+        })
+        .collect()
 }
 fn control_error(e: DocumentError) -> ControlError {
     ControlError::Invalid(e.to_string())

@@ -794,6 +794,9 @@ impl Controls {
             NodeProps {
                 style: LayoutStyle {
                     kind: LayoutKind::Flex(Axis::Vertical),
+                    // The overlay's auto-width child can grow to its unwrapped
+                    // content width. Constrain the host before measuring wrap rows.
+                    width: Length::Percent(1.0),
                     padding: Edges::all(8.0),
                     gap: 8.0,
                     ..Default::default()
@@ -1902,6 +1905,44 @@ impl Controls {
         self.scene_dirty = true;
         Ok(())
     }
+    /// A compact action sized from its actual caption and optional symbol.
+    pub(crate) fn editing_tool(
+        &mut self,
+        parent: WidgetId,
+        label: &str,
+        icon: Option<IconSymbol>,
+        chrome: ButtonChrome,
+        toggle: bool,
+    ) -> Result<WidgetId, ControlError> {
+        let icon = icon.map(ButtonIcon::new);
+        let style = ButtonStyle {
+            padding: Some(Edges {
+                left: 8.,
+                right: 8.,
+                top: 4.,
+                bottom: 4.,
+            }),
+            font_size: Some(13.),
+            ..Default::default()
+        };
+        let dim =
+            self.measure_button_content(label, &style, icon, ButtonContentLayout::Leading, 2048.)?;
+        let layout = LayoutStyle {
+            width: Length::Px((dim.width.ceil() + 5.).max(32.)),
+            height: Length::Px(32.),
+            ..Default::default()
+        };
+        let id = if toggle {
+            self.toggle(parent, label, None, false, layout)?
+        } else {
+            self.button(parent, label, None, layout)?
+        };
+        self.set_button_style(id, style)?;
+        self.set_button_chrome(id, chrome)?;
+        self.set_button_icon(id, icon)?;
+        Ok(id)
+    }
+
     /// Fit a retained scene caption with the same shaping and grapheme limits as labels.
     pub(crate) fn fit_scene_line(&mut self, run: &TextRun) -> Result<TextRun, ControlError> {
         let mut line = self
@@ -2286,7 +2327,7 @@ impl Controls {
         self.scene_dirty = true;
         Ok(())
     }
-    fn edit_props(
+    pub(crate) fn edit_props(
         &mut self,
         id: WidgetId,
         edit: impl FnOnce(&mut NodeProps),

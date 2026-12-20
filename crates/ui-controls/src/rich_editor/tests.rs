@@ -545,3 +545,94 @@ fn small_valid_page_still_paints_large_font_in_a_large_viewport() {
         "invalid oversized typography must return an error rather than silently dropping text"
     );
 }
+
+#[test]
+fn outline_and_paper_choose_the_same_retained_cell_across_pages() {
+    let (mut ui, mut editor) = mount();
+    let mut doc = editor.document().clone();
+    doc.blocks.push(RichBlock::Table(RichTable {
+        columns: vec![150., 180.],
+        rows: (0..48)
+            .map(|i| {
+                vec![
+                    Paragraph::text("Row"),
+                    Paragraph::text(format!("Value {i}")),
+                ]
+            })
+            .collect(),
+    }));
+    editor.replace_document(&mut ui, doc).unwrap();
+    let host = editor.parts.editor;
+    editor.set_fit_width(&mut ui, true).unwrap();
+    ui.set_selected_keys(editor.outline, &["97".into()])
+        .unwrap();
+    editor.sync(&mut ui).unwrap();
+    assert_eq!(editor.paragraph_index(), 97);
+    assert_eq!(ui.document(host).unwrap().text(), "Value 47");
+    assert!(editor.preview_page > 0);
+    ui.update(Size::new(1100., 700.)).unwrap();
+    let bounds = ui.runtime.bounds(editor.parts.preview).unwrap();
+    let (_, cell) = editor.targets[editor.preview_page]
+        .iter()
+        .find(|(i, _)| *i == 96)
+        .unwrap();
+    let rect = editor.page_frame(bounds).project(*cell);
+    let position = Point::new(rect.x + rect.width / 2., rect.y + rect.height / 2.);
+    assert!(bounds.contains(position.x, position.y));
+    assert!(
+        editor
+            .handle_event(
+                &mut ui,
+                &InputEvent::PointerDown {
+                    position,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default()
+                }
+            )
+            .unwrap()
+    );
+    assert_eq!(ui.runtime.focused(), Some(host));
+    assert_eq!(ui.document(host).unwrap().text(), "Row");
+    assert_eq!(ui.selected_keys(editor.outline).unwrap()[0], "96");
+    assert_eq!(editor.parts.editor, host);
+    editor.undo(&mut ui).unwrap();
+    assert_eq!(editor.preview_page, 0);
+    assert_eq!(editor.targets[0].len(), 2);
+}
+
+#[test]
+fn document_outline_respects_composition_and_code_draft() {
+    let (mut ui, mut editor) = mount();
+    let host = editor.parts.editor;
+    editor.refresh(&mut ui).unwrap();
+    ui.runtime.apply(Mutation::Focus(Some(host))).unwrap();
+    ui.ime_preedit("候補", None).unwrap();
+    assert!(editor.select_paragraph(&mut ui, 1).is_err());
+    assert_eq!(editor.paragraph_index(), 0);
+    assert!(ui.document(host).unwrap().composition().is_some());
+    ui.cancel_preedit();
+    editor.set_view(&mut ui, RichEditorView::Code).unwrap();
+    assert!(
+        ui.runtime
+            .tree()
+            .node(editor.outline_panel)
+            .unwrap()
+            .props
+            .collapsed
+    );
+    ui.set_editor_value(host, "{").unwrap();
+    assert!(editor.apply_code(&mut ui).is_err());
+    assert_eq!(ui.document(host).unwrap().text(), "{");
+    editor.set_view(&mut ui, RichEditorView::Document).unwrap();
+    assert!(
+        !ui.runtime
+            .tree()
+            .node(editor.outline_panel)
+            .unwrap()
+            .props
+            .collapsed
+    );
+    assert_eq!(ui.document(host).unwrap().text(), "alpha beta");
+    editor.format(&mut ui, RichFormat::Bold).unwrap();
+    assert_eq!(ui.checked(editor.parts.bold), Some(true));
+}

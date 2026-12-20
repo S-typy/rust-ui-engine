@@ -156,7 +156,7 @@ fn custom_code_draft_is_explicit_and_escape_restores_the_workbook_format() {
     let undo = ui
         .semantics()
         .into_iter()
-        .find(|n| n.label == "Undo")
+        .find(|n| n.label == "Отменить")
         .unwrap()
         .id;
     sheet.activate(&mut ui, undo).unwrap();

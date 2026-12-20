@@ -120,6 +120,7 @@ impl OutputDemo {
             )
             .map_err(err)?;
         let preview = matches!(mode, OutputMode::Preview | OutputMode::Report);
+        let spreadsheet = matches!(mode, OutputMode::Spreadsheet);
         let omitted = if preview { 2 } else { 0 };
         let parent = form.find_name("OutputActions").unwrap();
         let toolbar = form
@@ -128,15 +129,27 @@ impl OutputDemo {
                 parent,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
-                    grid_columns: [
-                        GridTrack::Px(110.),
-                        GridTrack::Px(110.),
-                        GridTrack::Px(132.),
-                        GridTrack::Px(110.0),
-                        GridTrack::Fr(1.0),
-                        GridTrack::Px(110.0),
-                        GridTrack::Px(90.0),
-                    ]
+                    grid_columns: if spreadsheet {
+                        [
+                            GridTrack::Px(94.),
+                            GridTrack::Px(104.),
+                            GridTrack::Px(120.),
+                            GridTrack::Px(92.),
+                            GridTrack::Fr(1.),
+                            GridTrack::Px(92.),
+                            GridTrack::Px(82.),
+                        ]
+                    } else {
+                        [
+                            GridTrack::Px(110.),
+                            GridTrack::Px(110.),
+                            GridTrack::Px(132.),
+                            GridTrack::Px(110.0),
+                            GridTrack::Fr(1.0),
+                            GridTrack::Px(110.0),
+                            GridTrack::Px(90.0),
+                        ]
+                    }
                     .into_iter()
                     .skip(usize::from(omitted))
                     .collect(),
@@ -174,6 +187,23 @@ impl OutputDemo {
                 )
                 .map_err(err)?;
             actions.push((id, action));
+            if spreadsheet {
+                use rust_desktop_ui_controls::{ButtonChrome, ButtonStyle};
+                form.ui
+                    .set_button_style(
+                        id,
+                        ButtonStyle {
+                            padding: Some(Edges::all(4.)),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(err)?;
+                if matches!(action, "printers" | "cancel" | "export") {
+                    form.ui
+                        .set_button_chrome(id, ButtonChrome::Flat)
+                        .map_err(err)?;
+                }
+            }
             if action == "export" {
                 form.ui
                     .set_button_icon(
@@ -214,6 +244,8 @@ impl OutputDemo {
             .map_err(err)?;
         match &view {
             View::Sheet(s) => {
+                let footer = form.find_name("OutputResult").unwrap();
+                form.ui.set_label(footer,"Enter или F2 — изменить ячейку     ·     Shift и стрелки — выделить диапазон").map_err(err)?;
                 form.view
                     .names
                     .insert("SpreadsheetCanvas".into(), s.parts.canvas);
@@ -812,28 +844,56 @@ pub(crate) fn atomic_save(path: &Path, bytes: &[u8], cancelled: &AtomicBool) -> 
 fn sample_workbook() -> Result<Workbook, String> {
     let mut book = Workbook::new("Продажи").map_err(err)?;
     let mut edits = Vec::new();
-    for (column, title) in ["Товар", "Количество", "Цена", "Стоимость"]
+    for (column, width) in [178., 112., 114., 142., 142.].into_iter().enumerate() {
+        edits.push(WorkbookEdit::ColumnWidth {
+            sheet: 0,
+            column: column as u32,
+            width: Some(width),
+        });
+    }
+    for (column, title) in ["Товар", "Количество", "Цена", "Стоимость", "Категория"]
         .iter()
         .enumerate()
     {
         let mut cell = WorkbookCell::value(CellValue::Text((*title).into()));
         cell.style.bold = true;
+        cell.style.background = Some(0x12665F);
+        cell.style.foreground = Some(0xFFFFFF);
         edits.push(WorkbookEdit::Set {
             sheet: 0,
             address: CellAddress::new(0, column as u32).map_err(err)?,
             cell,
         });
     }
+    let products = [
+        ("Блокнот А5", "Канцтовары", 125),
+        ("Папка для бумаг", "Канцтовары", 125),
+        ("Лампа настольная", "Освещение", 3690),
+        ("Кресло офисное", "Мебель", 12800),
+        ("Клавиатура", "Техника", 4350),
+        ("Маркер для доски", "Канцтовары", 165),
+        ("Стол письменный", "Мебель", 14900),
+        ("Органайзер", "Хранение", 740),
+        ("Веб-камера", "Техника", 5990),
+        ("Стеллаж", "Хранение", 6300),
+        ("Торшер", "Освещение", 7860),
+        ("Конверт А4", "Канцтовары", 28),
+    ];
     for row in 1..=60 {
-        for (column, cell) in [
-            WorkbookCell::value(CellValue::Text(format!("Позиция {row}"))),
+        let (product, category, price) = products[(row as usize - 1) % products.len()];
+        for (column, mut cell) in [
+            WorkbookCell::value(CellValue::Text(product.into())),
             WorkbookCell::value(CellValue::Integer(i64::from(row))),
-            WorkbookCell::value(CellValue::Integer(125)),
+            WorkbookCell::value(CellValue::Integer(price)),
             WorkbookCell::formula(format!("=B{}*C{}", row + 1, row + 1)),
+            WorkbookCell::value(CellValue::Text(category.into())),
         ]
         .into_iter()
         .enumerate()
         {
+            if column == 2 || column == 3 {
+                cell.style.number_format = "#,##0.00 \"₽\"".into();
+            }
             edits.push(WorkbookEdit::Set {
                 sheet: 0,
                 address: CellAddress::new(row, column as u32).map_err(err)?,
@@ -1216,6 +1276,131 @@ mod tests {
 
     #[test]
     #[ignore = "requires a hardware GPU adapter"]
+    fn render_office_visual_states() {
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("office"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for state in [
+                "form", "format", "table", "code", "page", "compact", "sheet", "range", "formula",
+                "merged", "currency", "small",
+            ] {
+                let rich = matches!(
+                    state,
+                    "form" | "format" | "table" | "code" | "page" | "compact"
+                );
+                let size = if matches!(state, "compact" | "small") {
+                    Size::new(780., 620.)
+                } else if rich {
+                    Size::new(1240., 840.)
+                } else {
+                    Size::new(1280., 900.)
+                };
+                let mut app: Box<dyn DesktopApp> = if rich {
+                    let mut window = crate::generated_rich_document::window_definition();
+                    window.theme = theme;
+                    let mut app =
+                        crate::rich_document_app::RichDocumentDemo::new(window, false).unwrap();
+                    app.form.ui.set_visual_transitions(false);
+                    app.update(size, 1.).unwrap();
+                    app.visual_sample(state);
+                    Box::new(app)
+                } else {
+                    let mut window = crate::generated_output::window_definition();
+                    window.theme = theme;
+                    let mut app = OutputDemo::new(window, false, OutputMode::Spreadsheet).unwrap();
+                    app.form.ui.set_visual_transitions(false);
+                    app.update(size, 1.).unwrap();
+                    let View::Sheet(sheet) = &mut app.view else {
+                        unreachable!()
+                    };
+                    let ui = &mut app.form.ui;
+                    let at = |s| CellAddress::parse(s).unwrap();
+                    if state == "merged" {
+                        let mut book = sample_workbook().unwrap();
+                        book.apply(&[
+                            WorkbookEdit::Set {
+                                sheet: 0,
+                                address: at("F3"),
+                                cell: WorkbookCell::value(CellValue::Text("Резерв отдела".into())),
+                            },
+                            WorkbookEdit::Merge {
+                                sheet: 0,
+                                range: CellRange::new(at("F3"), at("H4")).unwrap(),
+                            },
+                        ])
+                        .unwrap();
+                        sheet.replace_workbook(ui, book).unwrap();
+                        sheet.refresh(ui).unwrap();
+                    }
+                    if state != "sheet" {
+                        let start = match state {
+                            "merged" => "F3",
+                            "range" => "B2",
+                            _ => "D3",
+                        };
+                        assert!(sheet.select_accessible_cell(ui, at(start)).unwrap());
+                        if matches!(state, "range" | "currency") {
+                            let key = |key| InputEvent::KeyDown {
+                                key,
+                                modifiers: Modifiers {
+                                    shift: true,
+                                    ..Default::default()
+                                },
+                                repeat: false,
+                            };
+                            if state == "range" {
+                                for _ in 0..2 {
+                                    assert!(sheet.input(ui, &key(Key::ArrowRight)).unwrap());
+                                }
+                            }
+                            for _ in 0..4 {
+                                assert!(sheet.input(ui, &key(Key::ArrowDown)).unwrap());
+                            }
+                            if state == "currency" {
+                                sheet.set_number_format(ui, "#,##0.00").unwrap();
+                            }
+                        }
+                        if state == "formula" {
+                            sheet.begin_cell_edit(ui).unwrap();
+                            ui.set_text(sheet.parts.formula, "=B3*C3+15").unwrap();
+                        }
+                    }
+                    Box::new(app)
+                };
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a hardware GPU adapter"]
     fn render_output_visual_states() {
         use rust_desktop_ui_images::encode_bitmap_png;
         use rust_desktop_ui_render_wgpu::OffscreenRenderer;
@@ -1375,7 +1560,19 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"after");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         std::fs::remove_file(&path).unwrap();
-        std::fs::remove_dir(&directory).unwrap();
+        // A Windows delete can remain pending while another handle closes.
+        // Retry only directory cleanup, preserving all file-content assertions.
+        let mut removed = std::fs::remove_dir(&directory);
+        for _ in 0..20 {
+            if !cfg!(windows)
+                || !matches!(&removed, Err(e) if e.kind()==std::io::ErrorKind::DirectoryNotEmpty)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            removed = std::fs::remove_dir(&directory);
+        }
+        removed.unwrap();
     }
     #[test]
     fn spreadsheet_resize_preserves_formula_draft_and_cancel_changes_no_cell() {

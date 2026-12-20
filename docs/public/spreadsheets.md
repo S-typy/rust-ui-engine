@@ -8,6 +8,22 @@ routes `input`, `text_input`, `activate` and clipboard requests, then calls
 while `needs_interaction_tick` is true and call `cancel_interaction` on capture
 loss. Run the example with `cargo run --locked -p xaml-form -- --spreadsheet`.
 
+The command bar wraps to fit the available width. The format picker and
+custom code share a row when space permits. The example's «Продажи» sheet
+uses a styled header, explicit column widths and ruble formats on the price
+and formula columns. The workbook owns those styles.
+
+The tabs below the viewport show up to five sheet names around the active
+sheet. Use the arrows to cycle through all sheets. A switch first commits the
+cell draft. Invalid input keeps the current sheet, its selection and the
+draft. Selecting the current tab leaves the editor in place.
+
+Column letters and row numbers highlight the selected range. A single outline
+encloses its cells, including merged regions. The active cell keeps its fill
+and the handle at the lower right uses the same range as the fill gesture.
+The viewport aligns numbers, dates and times to the right, and centers Boolean
+values. These display defaults do not change the stored values or print layout.
+
 The formula bar accepts typed values and formulas. Enter/F2 or a double click
 moves its retained TextBox into the active cell. Typing on the focused worksheet
 starts a replacement draft. Enter/Apply commits; Escape restores the selected

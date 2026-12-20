@@ -496,7 +496,7 @@ impl Controls {
         self.scroll_to(id, scroll as f32)?;
         self.materialize_list_rows(id)
     }
-    pub(super) fn virtual_ensure_selection_visible(
+    pub(crate) fn virtual_ensure_selection_visible(
         &mut self,
         id: WidgetId,
         index: usize,
