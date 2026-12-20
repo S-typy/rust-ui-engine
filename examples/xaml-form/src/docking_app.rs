@@ -660,12 +660,12 @@ impl DockWindow {
             ("DocTabbed", "Вкладки"),
             ("DocMdi", "MDI"),
             ("DocWindowed", "Окна"),
-            ("DocSave", "Сохранить документ"),
+            ("DocSave", "Сохранить"),
             ("DocClose", "Закрыть документ"),
             ("DocCloseGroup", "Закрыть группу"),
             ("DocCloseAll", "Закрыть все"),
             ("DocOpenAll", "Открыть снова"),
-            ("DocFailSave", "Ошибка сохранения"),
+            ("DocFailSave", "Сбой записи"),
             ("DocCascade", "Каскад"),
             ("DocTile", "Плитка"),
             ("DockFloat", "Отдельное окно"),
@@ -679,6 +679,7 @@ impl DockWindow {
         ] {
             ui.commands_mut().register(command, label);
         }
+        state.borrow().sync_document_commands(&mut ui);
         ui.update(Size::new(1200.0, 800.0)).map_err(err)?;
         let ribbon = if let Some(definition) = ribbon_definition {
             let mut ribbon = build_ribbon(&ui, &definition)?;
@@ -704,7 +705,8 @@ impl DockWindow {
         chrome.mount_title(&mut ui, title)?;
         let root = ui.root();
         let dock = DockView::new(&mut ui, root, id).map_err(err)?;
-        let mdi = DockMdiView::new(&mut ui, root, id).map_err(err)?;
+        let mut mdi = DockMdiView::new(&mut ui, root, id).map_err(err)?;
+        mdi.set_document_strip_visible(state.borrow().documents.is_some());
         let layout_status = ui.label(root, "", LayoutStyle::default()).map_err(err)?;
         ui.set_text_style(
             layout_status,
@@ -809,6 +811,7 @@ impl DesktopApp for DockWindow {
         }
         state.refresh_documents()?;
         self.ui.set_theme(state.theme).map_err(err)?;
+        state.sync_document_commands(&mut self.ui);
         self.ui
             .commands_mut()
             .set_enabled(&"DockFloat".into(), !state.layout.is_closed(&state.active));
@@ -910,13 +913,17 @@ impl DesktopApp for DockWindow {
                 .apply(Mutation::SetProps { node, props })
                 .map_err(err)?;
         }
+        if mdi_mode {
+            state.prepare_mdi(self.mdi.workspace_bounds(bounds))?;
+            state.sync_document_commands(&mut self.ui);
+        }
+        let display = state.document_layout()?;
+        let layout = display.as_ref().unwrap_or(&state.layout);
         let geometry = if mdi_mode {
-            let layout = state.layout.clone();
-            let doc = state.documents.as_mut().unwrap();
-            doc.mdi.synchronize(&layout, self.id).map_err(err)?;
+            let doc = state.documents.as_ref().unwrap();
             let geometry = self
                 .mdi
-                .update(&mut self.ui, &layout, &doc.mdi, bounds)
+                .update(&mut self.ui, layout, &doc.mdi, bounds)
                 .map_err(err)?;
             let result = geometry.as_dock_geometry();
             self.mdi_geometry = Some(geometry);
@@ -933,7 +940,7 @@ impl DesktopApp for DockWindow {
             };
             self.dock.set_current_pane(Some(current));
             self.dock
-                .update(&mut self.ui, &state.layout, bounds)
+                .update(&mut self.ui, layout, bounds)
                 .map_err(err)?
         };
         let popup_open = self.ui.popup_open()
@@ -962,6 +969,13 @@ impl DesktopApp for DockWindow {
         }
         self.ui.update(viewport).map_err(err)?;
         self.scene = self.ui.base_scene().clone();
+        if self.id == DockWindowId::MAIN
+            && state.documents.is_some()
+            && geometry.groups.is_empty()
+            && geometry.auto_hide_rails.is_empty()
+        {
+            state.paint_document_placeholder(&mut self.scene, geometry.bounds);
+        }
         for (pane, bounds) in geometry.visible_panes() {
             if bounds.width <= 0.0 || bounds.height <= 0.0 {
                 continue;
@@ -978,8 +992,12 @@ impl DesktopApp for DockWindow {
             // border or the flyout shadow with a second opaque window canvas.
             let root = form.ui.root();
             let theme = form.ui.theme();
-            let background =
-                (mdi_mode || !self.dock.paints_pane_surface()).then(|| theme.tokens().canvas);
+            let framed = if mdi_mode {
+                self.mdi.paints_frame_surface()
+            } else {
+                self.dock.paints_pane_surface()
+            };
+            let background = (!framed).then(|| theme.tokens().canvas);
             let mut paint = form
                 .ui
                 .runtime

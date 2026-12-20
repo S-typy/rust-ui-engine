@@ -8,6 +8,7 @@ pub(crate) enum DockPart {
     Tab { current: bool },
     Rail,
     Divider(Axis),
+    WindowSize { restore: bool },
     Reveal,
 }
 
@@ -91,6 +92,41 @@ impl Controls {
                 chrome.subtle_hover
             };
             editor_fill(&mut self.scene, pad(1., 2.), clip, 4., fill);
+        }
+        if let DockPart::WindowSize { restore } = part {
+            let x = b.x + (b.width - 12.) * 0.5;
+            let y = b.y + (b.height - 12.) * 0.5;
+            let color = if state.enabled {
+                tokens.text
+            } else {
+                chrome.disabled_text
+            };
+            if restore {
+                let lines = [
+                    (0., 3., 0., 12.),
+                    (0., 12., 9., 12.),
+                    (9., 12., 9., 3.),
+                    (9., 3., 0., 3.),
+                    (3., 3., 3., 0.),
+                    (3., 0., 12., 0.),
+                    (12., 0., 12., 9.),
+                    (12., 9., 9., 9.),
+                ]
+                .map(|(a, b, c, d)| rust_desktop_ui_core::StrokeSegment {
+                    start: Point::new(x + a, y + b),
+                    end: Point::new(x + c, y + d),
+                });
+                self.scene.stroke_path(&lines, clip, 1.15, color);
+            } else {
+                shape_border(
+                    &mut self.scene,
+                    Rect::new(x, y, 12., 12.),
+                    clip,
+                    1.75,
+                    1.25,
+                    color,
+                );
+            }
         }
         if caption && current {
             let height = 16f32.min(b.height);

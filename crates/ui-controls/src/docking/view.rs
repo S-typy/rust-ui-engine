@@ -1077,7 +1077,7 @@ impl DockView {
 
 /// Frame the pane once, including its body. The host composites its retained
 /// content over this surface, with a transparent canvas.
-fn paint_group_surface(
+pub(super) fn paint_group_surface(
     scene: &mut Scene,
     theme: crate::Theme,
     b: Rect,
@@ -1292,7 +1292,7 @@ fn measure_title(ui: &mut Controls, title: &str, selected: bool) -> Result<f32, 
     .map(|size| size.width)
 }
 
-fn fit_title(
+pub(super) fn fit_title(
     ui: &mut Controls,
     title: &str,
     width: f32,

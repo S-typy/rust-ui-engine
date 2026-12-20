@@ -218,7 +218,14 @@ impl DockWindow {
             && !modifiers.super_key
         {
             self.suppress_text = true;
-            if !repeat && !self.dock.is_interacting() {
+            if !repeat
+                && !self.dock.is_interacting()
+                && !self.mdi.is_interacting()
+                && self.ui.runtime.captured().is_none()
+            {
+                if self.state.borrow().documents.is_some() {
+                    return self.cycle_document(modifiers.shift, response);
+                }
                 let panes = self.live_panes();
                 if !panes.is_empty() {
                     let current = self
@@ -266,6 +273,17 @@ impl DockWindow {
         }
 
         let mdi_mode = self.state.borrow().mdi_mode() && self.id == DockWindowId::MAIN;
+        if mdi_mode
+            && self
+                .state
+                .borrow()
+                .documents
+                .as_ref()
+                .is_some_and(|d| d.controller.close_pending())
+        {
+            self.mdi.cancel(&mut self.ui).map_err(err)?;
+            return Ok(());
+        }
         let (consumed, requests) = if mdi_mode {
             let mut state = self.state.borrow_mut();
             let layout = state.layout.clone();
@@ -330,6 +348,75 @@ impl DockWindow {
         } else {
             self.ui.dispatch(input).map_err(err)?;
         }
+        Ok(())
+    }
+
+    // The geometry contains only visible frames and is sorted by z order.
+    // Use stable catalog order, including tabs hidden behind a maximized frame.
+    fn cycle_document(
+        &mut self,
+        backward: bool,
+        response: &mut EventResponse,
+    ) -> Result<(), String> {
+        let mut state = self.state.borrow_mut();
+        if state.check_document_transfer().is_err()
+            || state
+                .documents
+                .as_ref()
+                .is_some_and(|d| d.controller.close_pending())
+        {
+            return Ok(());
+        }
+        let ids = state
+            .layout
+            .panes()
+            .iter()
+            .filter(|p| state.layout.window_for(&p.id) == Some(self.id))
+            .map(|p| p.id.clone())
+            .collect::<Vec<_>>();
+        let count = ids.len();
+        if count == 0 {
+            return Ok(());
+        }
+        let index = ids.iter().position(|p| *p == state.active).map_or(
+            if backward { count - 1 } else { 0 },
+            |i| {
+                if backward {
+                    (i + count - 1) % count
+                } else {
+                    (i + 1) % count
+                }
+            },
+        );
+        let key = &ids[index];
+        if state.mdi_mode() && self.id == DockWindowId::MAIN {
+            let layout = state.layout.clone();
+            let mdi = &mut state.documents.as_mut().unwrap().mdi;
+            mdi.synchronize(&layout, self.id).map_err(err)?;
+            mdi.activate(key).map_err(err)?;
+        }
+        state.focus_pane(self.id, Some(key.clone()))?;
+        self.ui.runtime.apply(Mutation::Focus(None)).map_err(err)?;
+        // Focus is independent of the previous frame's clipped rectangles.
+        let form = state.panes.get_mut(key).ok_or("Missing document")?;
+        merge(
+            response,
+            form.event(PlatformEvent::Input(InputEvent::WindowFocused(true)))?,
+        );
+        if form.ui.runtime.focused().is_none() {
+            merge(
+                response,
+                form.event(PlatformEvent::Input(InputEvent::KeyDown {
+                    key: Key::Tab,
+                    modifiers: Modifiers {
+                        shift: backward,
+                        ..Default::default()
+                    },
+                    repeat: false,
+                }))?,
+            );
+        }
+        response.redraw = true;
         Ok(())
     }
 
@@ -521,6 +608,16 @@ impl DockWindow {
         };
         if self.state.borrow().mdi_mode() && self.id == DockWindowId::MAIN {
             let mut state = self.state.borrow_mut();
+            if state.check_document_transfer().is_err()
+                || state
+                    .documents
+                    .as_ref()
+                    .is_some_and(|d| d.controller.close_pending())
+            {
+                // Do not replay a rejected ribbon command after composition or a close prompt.
+                self.ui.commands_mut().drain_invocations();
+                return Ok(());
+            }
             let requests = self
                 .mdi
                 .process_activated(

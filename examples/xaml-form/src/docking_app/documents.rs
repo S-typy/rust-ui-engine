@@ -8,6 +8,7 @@ type Contents = BTreeMap<String, String>;
 pub(super) struct DocumentHost {
     pub controller: DocumentWorkspace,
     pub mdi: DockMdiLayout,
+    pub(super) extent: Option<Size>,
     observed: BTreeMap<DocumentId, Contents>,
     saved: BTreeMap<DocumentId, Contents>,
     owner: DockWindowId,
@@ -38,6 +39,7 @@ impl DocumentHost {
         Ok(Self {
             controller: DocumentWorkspace::new(&state.layout).map_err(err)?,
             mdi: DockMdiLayout::new(),
+            extent: None,
             saved: BTreeMap::new(),
             observed,
             owner: DockWindowId::MAIN,
@@ -215,7 +217,12 @@ impl DocumentHost {
         state.placement_revision = revision;
         state.drag = None;
         state.drop_targets.clear();
-        state.layout_status = format!("Представление {view:?}; документы и редакторы сохранены.");
+        state.layout_status = match view {
+            DocumentPresentation::Tabbed => "Вкладки",
+            DocumentPresentation::Mdi => "Окна внутри рабочей области",
+            DocumentPresentation::Windowed => "Отдельные окна",
+        }
+        .into();
         Ok(())
     }
     fn command(
@@ -270,7 +277,7 @@ impl DocumentHost {
             }
             "DocOpenAll" => {
                 state.check_document_transfer()?;
-                for id in state.layout.snapshot().closed {
+                for (i, id) in state.layout.snapshot().closed.into_iter().enumerate() {
                     let geometry = state
                         .layout
                         .arrange(DockWindowId::MAIN, Rect::new(0., 0., 1000., 600.))
@@ -288,9 +295,26 @@ impl DocumentHost {
                     self.controller
                         .open(&mut state.layout, &id, placement)
                         .map_err(err)?;
+                    if self.controller.presentation() == DocumentPresentation::Windowed {
+                        state
+                            .layout
+                            .float_pane(
+                                &id,
+                                Rect::new(100. + 36. * i as f32, 100. + 36. * i as f32, 640., 440.),
+                            )
+                            .map_err(err)?;
+                    }
                 }
                 if let Some(active) = self.controller.active() {
                     state.active = active.clone();
+                    if self.controller.presentation() == DocumentPresentation::Mdi {
+                        self.mdi
+                            .synchronize(&state.layout, DockWindowId::MAIN)
+                            .map_err(err)?;
+                        if self.mdi.order().contains(active) {
+                            self.mdi.activate(active).map_err(err)?;
+                        }
+                    }
                 }
                 state.layout_status = "Документы снова открыты с прежними редакторами.".into();
             }
@@ -299,19 +323,18 @@ impl DocumentHost {
                 if self.controller.presentation() != DocumentPresentation::Mdi {
                     return Err("Сначала включите MDI".into());
                 }
-                let size = state.native_geometry.get(&DockWindowId::MAIN).map_or(
-                    Size::new(1100., 650.),
-                    |g| {
-                        Size::new(
-                            (g.client_size.width - 16.).max(1.),
-                            (g.client_size.height - 240.).max(1.),
-                        )
-                    },
-                );
+                self.mdi
+                    .synchronize(&state.layout, DockWindowId::MAIN)
+                    .map_err(err)?;
+                let size = self.extent.ok_or("Рабочая область ещё не измерена")?;
                 if command == "DocCascade" {
                     self.mdi.cascade(&state.layout, size).map_err(err)?;
                 } else {
-                    self.mdi.tile(&state.layout, size).map_err(err)?;
+                    if self.mdi.tile_with_gap(&state.layout, size, 8.).is_err() {
+                        self.mdi
+                            .tile(&state.layout, size)
+                            .map_err(|_| "Недостаточно места для всех документов".to_owned())?;
+                    }
                 }
             }
             _ => return Ok(false),
@@ -326,17 +349,149 @@ impl Workspace {
             .is_some_and(|d| d.controller.presentation() == DocumentPresentation::Mdi)
     }
     pub(super) fn pane_visible(&self, id: &DockPaneId) -> bool {
-        if self.mdi_mode() && self.layout.window_for(id) == Some(DockWindowId::MAIN) {
-            self.documents
-                .as_ref()
-                .unwrap()
-                .mdi
-                .maximized()
-                .is_none_or(|max| max == id)
+        if self.layout.window_for(id) == Some(DockWindowId::MAIN)
+            && let Some(d) = &self.documents
+            && d.controller.presentation() == DocumentPresentation::Mdi
+        {
+            !d.mdi.is_minimized(id) && d.mdi.maximized().is_none_or(|max| max == id)
         } else {
             self.layout.pane_is_visible(id)
         }
     }
+
+    // Dirty labels are a presentation detail, independent of the catalog,
+    // serialized placement and the revision checked by a pending prompt.
+    pub(super) fn document_layout(&self) -> Result<Option<DockLayout>, String> {
+        let Some(doc) = &self.documents else {
+            return Ok(None);
+        };
+        let mut layout = self.layout.clone();
+        for entry in doc.controller.documents().filter(|e| e.dirty()) {
+            let pane = self.layout.pane(&entry.id).ok_or("Unknown document")?;
+            let title = if pane.title.is_empty() {
+                entry.id.as_str()
+            } else {
+                pane.title.as_str()
+            };
+            if title.len() <= 4096 - "• ".len() {
+                layout
+                    .set_pane_title(&entry.id, format!("• {title}"))
+                    .map_err(err)?;
+            }
+        }
+        Ok(Some(layout))
+    }
+
+    pub(super) fn paint_document_placeholder(&self, scene: &mut Scene, b: Rect) {
+        use rust_desktop_ui_core::{TextAlign, TextRun};
+        if b.width < 160. || b.height < 88. {
+            return;
+        }
+        let (heading, caption) = if self
+            .layout
+            .panes()
+            .iter()
+            .all(|p| self.layout.is_closed(&p.id))
+        {
+            ("Все документы закрыты", "Нажмите «Открыть снова» на ленте.")
+        } else if self.mdi_mode()
+            && self
+                .documents
+                .as_ref()
+                .is_some_and(|d| !d.mdi.order().is_empty())
+        {
+            ("Документы свёрнуты", "Выберите документ на нижней панели.")
+        } else {
+            (
+                "Документы в отдельных окнах",
+                "Выберите «Вкладки», чтобы собрать их здесь.",
+            )
+        };
+        let t = self.theme.tokens();
+        let top = b.y + (b.height - 64.) * 0.5;
+        for (text, size, y, color, weight) in [
+            (heading, 20., top, t.text, 600),
+            (caption, 14., top + 34., t.muted, 400),
+        ] {
+            let mut run = TextRun::new(text, Rect::new(b.x, y, b.width, 30.), color, size);
+            run.align = TextAlign::Center;
+            run.weight = weight;
+            run.wrap = false;
+            run.clip = b;
+            scene.text(run);
+        }
+    }
+
+    pub(super) fn sync_document_commands(&self, ui: &mut Controls) {
+        let Some(d) = &self.documents else {
+            return;
+        };
+        let model = &d.controller;
+        let mode = model.presentation();
+        let mdi = mode == DocumentPresentation::Mdi;
+        let ready = !model.close_pending();
+        let current = !self.layout.is_closed(&self.active) && self.pane_visible(&self.active);
+        let mut open = 0;
+        let mut closed = 0;
+        for pane in self.layout.panes() {
+            if self.layout.is_closed(&pane.id) {
+                closed += 1;
+            } else {
+                open += 1;
+            }
+        }
+        let commands = ui.commands_mut();
+        for (command, presentation) in [
+            ("DocTabbed", DocumentPresentation::Tabbed),
+            ("DocMdi", DocumentPresentation::Mdi),
+            ("DocWindowed", DocumentPresentation::Windowed),
+        ] {
+            commands.set_checked(&command.into(), Some(mode == presentation));
+            commands.set_enabled(&command.into(), ready);
+        }
+        for (command, enabled) in [
+            ("DocCascade", mdi && d.mdi.active().is_some()),
+            ("DocTile", mdi && d.mdi.active().is_some()),
+            (
+                "DocSave",
+                current && model.document(&self.active).is_some_and(|d| d.dirty()),
+            ),
+            ("DocClose", current),
+            ("DocCloseGroup", current),
+            ("DocCloseAll", open > 0),
+            ("DocOpenAll", closed > 0),
+            ("DocFailSave", !d.fail_next_save && open > 0),
+        ] {
+            commands.set_enabled(&command.into(), ready && enabled);
+        }
+    }
+
+    pub(super) fn prepare_mdi(&mut self, workspace: Rect) -> Result<(), String> {
+        let doc = self.documents.as_mut().ok_or("Missing document host")?;
+        doc.mdi
+            .synchronize(&self.layout, DockWindowId::MAIN)
+            .map_err(err)?;
+        if workspace.width > 0. && workspace.height > 0. && !doc.mdi.order().is_empty() {
+            let size = Size::new(workspace.width, workspace.height);
+            if doc.extent.is_none() {
+                doc.mdi.cascade(&self.layout, size).map_err(err)?;
+            }
+            doc.extent = Some(size);
+        }
+        if !doc.controller.close_pending()
+            && let Some(key) = doc.mdi.active()
+            && (self.layout.is_closed(&self.active)
+                || self.layout.window_for(&self.active) == Some(DockWindowId::MAIN))
+            && self.active != *key
+        {
+            doc.controller
+                .activate(&mut self.layout, key)
+                .map_err(err)?;
+            self.active = key.clone();
+        }
+        self.reconcile_focus()
+    }
+
     fn with_documents<R>(
         &mut self,
         f: impl FnOnce(&mut DocumentHost, &mut Self) -> Result<R, String>,
@@ -426,19 +581,25 @@ impl DockApplication {
         let mut state = self.state.borrow_mut();
         let host = DocumentHost::new(&state)?;
         state.documents = Some(host);
-        state.layout_status = "Документы готовы. Сохранение выполняется только по команде.".into();
+        state.layout_status = "Сохранение в памяти приложения".into();
         Ok(())
     }
 }
 impl DockWindow {
     pub(super) fn document_dialog(&mut self) -> Option<platform::DialogRequest> {
         let mut state = self.state.borrow_mut();
+        let key = state.documents.as_ref()?.queued.as_ref()?.1.document();
+        let name = state
+            .layout
+            .pane(key)
+            .map(|p| p.title.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| key.to_string());
         let d = state.documents.as_mut()?;
         if d.owner != self.id {
             return None;
         }
         let (id, request) = d.queued.take()?;
-        let name = request.document().to_string();
         d.shown = Some((id, request));
         Some(platform::DialogRequest {
             id,

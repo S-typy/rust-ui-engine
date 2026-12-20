@@ -1,7 +1,7 @@
 //! Bounded client-area child window geometry over existing docking pane identities.
 use super::model::*;
 use rust_desktop_ui_core::{Point, Rect, Size};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 mod tests;
 mod view;
@@ -94,6 +94,7 @@ pub struct DockMdiLayout {
     rects: BTreeMap<DockPaneId, Rect>,
     order: Vec<DockPaneId>,
     maximized: Option<DockPaneId>,
+    minimized: BTreeSet<DockPaneId>,
     revision: u64,
 }
 fn invalid(s: &str) -> DockError {
@@ -126,6 +127,33 @@ impl DockMdiLayout {
     }
     pub fn maximized(&self) -> Option<&DockPaneId> {
         self.maximized.as_ref()
+    }
+    /// Front document with a visible frame. Minimized documents remain open.
+    pub fn active(&self) -> Option<&DockPaneId> {
+        self.maximized.as_ref().or_else(|| {
+            self.order
+                .iter()
+                .rev()
+                .find(|id| !self.minimized.contains(id))
+        })
+    }
+    pub fn is_minimized(&self, id: &DockPaneId) -> bool {
+        self.minimized.contains(id)
+    }
+    /// Hide the frame, keeping its placement for the next activation.
+    pub fn minimize(&mut self, id: &DockPaneId) -> Result<bool, DockError> {
+        if !self.order.contains(id) {
+            return Err(invalid("Unknown open MDI pane"));
+        }
+        if self.is_minimized(id) {
+            return Ok(false);
+        }
+        self.revision = self.next()?;
+        self.minimized.insert(id.clone());
+        if self.maximized.as_ref() == Some(id) {
+            self.maximized = None;
+        }
+        Ok(true)
     }
     fn next(&self) -> Result<u64, DockError> {
         self.revision
@@ -190,6 +218,7 @@ impl DockMdiLayout {
         {
             next.maximized = None;
         }
+        next.minimized.retain(|id| next.order.contains(id));
         next.rects.retain(|id, _| layout.pane(id).is_some());
         next.validate_layout(layout, window)?;
         if next.order != self.order || next.rects != self.rects || next.maximized != self.maximized
@@ -205,10 +234,14 @@ impl DockMdiLayout {
             .iter()
             .position(|v| v == id)
             .ok_or_else(|| invalid("Unknown open MDI pane"))?;
-        if i + 1 == self.order.len() && self.maximized.as_ref().is_none_or(|key| key == id) {
+        if !self.is_minimized(id)
+            && i + 1 == self.order.len()
+            && self.maximized.as_ref().is_none_or(|key| key == id)
+        {
             return Ok(false);
         }
         let revision = self.next()?;
+        self.minimized.remove(id);
         let id = self.order.remove(i);
         self.order.push(id.clone());
         if self.maximized.is_some() {
@@ -233,6 +266,7 @@ impl DockMdiLayout {
         }
         let revision = self.next()?;
         self.rects.insert(id.clone(), bounds);
+        self.minimized.remove(id);
         self.maximized = None;
         self.revision = revision;
         Ok(())
@@ -242,6 +276,7 @@ impl DockMdiLayout {
             return Err(invalid("Unknown open MDI pane"));
         }
         let revision = self.next()?;
+        self.minimized.remove(id);
         self.maximized = if self.maximized.as_ref() == Some(id) {
             None
         } else {
@@ -273,7 +308,7 @@ impl DockMdiLayout {
         }
         let mut frames = Vec::new();
         for id in &self.order {
-            if self.maximized.as_ref().is_some_and(|active| active != id) {
+            if self.is_minimized(id) || self.maximized.as_ref().is_some_and(|active| active != id) {
                 continue;
             }
             let saved = self.rects[id];
@@ -315,14 +350,26 @@ impl DockMdiLayout {
         }
         let mut next = self.clone();
         next.maximized = None;
-        for (i, id) in self.order.iter().enumerate() {
+        let visible = self.order.iter().filter(|id| !self.is_minimized(id));
+        let steps = visible.clone().count().clamp(1, 10) - 1;
+        let step = DOCK_MDI_HEADER_HEIGHT + 4.;
+        let reserve = steps as f32 * step;
+        let inset = 12.;
+        for (i, id) in visible.enumerate() {
             let p = layout.pane(id).ok_or_else(|| invalid("Unknown MDI pane"))?;
-            let offset = (i % 10) as f32 * 24.;
-            let w = (bounds.width - 240.).max(320.).max(p.min_size.width);
-            let h = (bounds.height - 240.)
+            let offset = (i % 10) as f32 * step;
+            let w = (bounds.width - steps as f32 * inset - 56.)
+                .max(320.)
+                .max(p.min_size.width);
+            let h = (bounds.height - reserve - 32.)
                 .max(200.)
                 .max(p.min_size.height + DOCK_MDI_HEADER_HEIGHT);
-            let r = Rect::new(offset, offset, w, h);
+            let r = Rect::new(
+                ((i % 10) as f32 * inset).min(32768. - w),
+                offset.min(32768. - h),
+                w,
+                h,
+            );
             if !valid_rect(r) {
                 return Err(invalid("MDI cascade exceeds geometry limit"));
             }
@@ -333,27 +380,49 @@ impl DockMdiLayout {
         Ok(())
     }
     pub fn tile(&mut self, layout: &DockLayout, bounds: Size) -> Result<(), DockError> {
+        self.tile_with_gap(layout, bounds, 0.)
+    }
+    /// Tile visible frames. A short last row spans the full width.
+    pub fn tile_with_gap(
+        &mut self,
+        layout: &DockLayout,
+        bounds: Size,
+        gap: f32,
+    ) -> Result<(), DockError> {
+        if !gap.is_finite() || !(0. ..=32768.).contains(&gap) {
+            return Err(invalid("Invalid tile gap"));
+        }
         if !bounds.is_valid() || bounds.width > 32768. || bounds.height > 32768. {
             return Err(invalid("Invalid MDI tile extent"));
         }
-        if self.order.is_empty() {
+        let visible = self.order.iter().filter(|id| !self.is_minimized(id));
+        let count = visible.clone().count();
+        if count == 0 {
             return Ok(());
         }
-        let cols = (self.order.len() as f32).sqrt().ceil() as usize;
-        let rows = self.order.len().div_ceil(cols);
-        let w = bounds.width / cols as f32;
-        let h = bounds.height / rows as f32;
+        let cols = (count as f32).sqrt().ceil() as usize;
+        let rows = count.div_ceil(cols);
+        let h = (bounds.height - gap * (rows - 1) as f32) / rows as f32;
         let mut next = self.clone();
         next.maximized = None;
-        for (i, id) in self.order.iter().enumerate() {
+        for (i, id) in visible.enumerate() {
             let p = layout.pane(id).ok_or_else(|| invalid("Unknown MDI pane"))?;
+            let row = i / cols;
+            let n = cols.min(count - row * cols);
+            let w = (bounds.width - gap * (n - 1) as f32) / n as f32;
             if w < p.min_size.width.max(120.) || h < p.min_size.height + DOCK_MDI_HEADER_HEIGHT {
                 return Err(invalid("MDI tile cannot meet document minimum sizes"));
             }
-            next.rects.insert(
-                id.clone(),
-                Rect::new((i % cols) as f32 * w, (i / cols) as f32 * h, w, h),
-            );
+            let x = (i % cols) as f32 * (w + gap);
+            let y = row as f32 * (h + gap);
+            let rect = Rect::new(x, y, w.min(bounds.width - x), h.min(bounds.height - y));
+            if !valid_rect(rect)
+                || rect.width < p.min_size.width.max(120.)
+                || rect.height < p.min_size.height + DOCK_MDI_HEADER_HEIGHT
+            {
+                return Err(invalid("Invalid tile bounds"));
+            }
+            next.rects.insert(id.clone(), rect);
         }
         next.revision = self.next()?;
         *self = next;

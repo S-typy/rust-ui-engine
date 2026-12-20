@@ -244,6 +244,25 @@ impl DockLayout {
         self.panes.iter().find(|pane| &pane.id == id)
     }
 
+    /// Change the display title without replacing the pane or changing its placement.
+    pub fn set_pane_title(
+        &mut self,
+        id: &DockPaneId,
+        title: impl Into<String>,
+    ) -> Result<(), DockError> {
+        let title = title.into();
+        if title.len() > 4096 {
+            return Err(invalid("Dock pane title is too long"));
+        }
+        let pane = self
+            .panes
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| invalid("Unknown docking pane"))?;
+        pane.title = title;
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> DockSnapshot {
         self.snapshot.clone()
     }
