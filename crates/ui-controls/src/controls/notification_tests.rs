@@ -538,3 +538,150 @@ fn loading_invalid_progress_owner_hide_resize_and_part_tampering_are_safe() {
     ui.remove(p.container).unwrap();
     assert!(ui.loading_status(p.container).is_none());
 }
+
+#[test]
+fn toast_actions_reflow_without_replacing_focused_targets_or_restarting_timer() {
+    let (mut ui, center, _) = fixture();
+    let command = CommandId::from("confirm");
+    ui.commands.register(command.clone(), "Action");
+    let mut spec = NotificationSpec::new("Server unavailable", "Review pending changes.");
+    spec.severity = NotificationSeverity::Warning;
+    for label in ["Try again", "Details", "Later"] {
+        spec.actions.push(NotificationAction {
+            label: label.into(),
+            command: command.clone(),
+        });
+    }
+    let id = ui.post_notification(center.container, spec).unwrap();
+    frame(&mut ui);
+    let p = ui.notification_parts(id).unwrap().clone();
+    assert_eq!(ui.button_chrome(p.dismiss), Some(ButtonChrome::Flat));
+    assert_eq!(ui.text_style(p.title).unwrap().font_weight, Some(600));
+    let deadline = ui.notification_deadline().unwrap();
+    ui.runtime
+        .apply(Mutation::Focus(Some(p.actions[1])))
+        .unwrap();
+    for width in [600., 264., 600.] {
+        ui.update(Size::new(width, 480.)).unwrap();
+        let card = ui.runtime.bounds(p.card).unwrap();
+        let targets: Vec<_> = p
+            .actions
+            .iter()
+            .map(|b| ui.runtime.bounds(*b).unwrap())
+            .collect();
+        for pair in targets.windows(2) {
+            if width > 264. {
+                assert_eq!(pair[0].y, pair[1].y);
+                assert!(pair[1].x >= pair[0].x + pair[0].width + 5.9);
+            } else {
+                assert!(pair[1].y >= pair[0].y + pair[0].height + 5.9);
+                assert_eq!(pair[0].width, 216.);
+            }
+        }
+        for (&button, b) in p.actions.iter().zip(targets) {
+            assert_eq!(b.intersection(card), Some(b));
+            assert_eq!(
+                ui.runtime
+                    .hit_test(Point::new(b.x + b.width * 0.5, b.y + 16.)),
+                Some(button)
+            );
+        }
+        assert_eq!(ui.notification_deadline(), Some(deadline));
+        assert_eq!(ui.runtime.focused(), Some(p.actions[1]));
+        assert_eq!(ui.notification_parts(id).unwrap().actions, p.actions);
+    }
+}
+
+#[test]
+fn toast_severity_marks_are_visible_without_color_and_do_not_create_actions() {
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+        Theme::HighContrastDark,
+    ] {
+        let (mut ui, c, editor) = fixture();
+        ui.set_theme(theme).unwrap();
+        let mut fills = Vec::new();
+        for severity in [
+            NotificationSeverity::Information,
+            NotificationSeverity::Success,
+            NotificationSeverity::Warning,
+            NotificationSeverity::Error,
+        ] {
+            let mut spec = NotificationSpec::new("Status", "Short message");
+            spec.severity = severity;
+            let id = ui.post_notification(c.container, spec).unwrap();
+            frame(&mut ui);
+            let p = ui.notification_parts(id).unwrap();
+            let b = ui.runtime.bounds(p.card).unwrap();
+            let mark = Rect::new(b.x + 12., b.y + 16., 20., 20.);
+            let scene = ui.scene();
+            let disc = scene
+                .rounded_rectangles
+                .iter()
+                .find(|r| r.bounds == mark)
+                .unwrap();
+            if theme.is_high_contrast() {
+                assert_eq!(disc.color, theme.tokens().text);
+            } else {
+                assert!(!fills.contains(&disc.color));
+            }
+            fills.push(disc.color);
+            assert!(
+                mark.intersection(ui.runtime.bounds(p.title).unwrap())
+                    .is_none()
+            );
+            assert_eq!(ui.runtime.focused(), Some(editor));
+            assert!(p.actions.is_empty());
+            assert!(ui.dismiss_notification(id).unwrap());
+        }
+    }
+}
+
+#[test]
+fn loading_card_follows_session_controls_and_percent_without_stale_readout() {
+    let (mut ui, p, editor) = loading_fixture();
+    let parent = ui.runtime.tree().parent(p.progress).unwrap();
+    let mut heights = vec![];
+    for cancellable in [false, true] {
+        let token = ui
+            .begin_loading(p.container, "Preparing", cancellable)
+            .unwrap();
+        frame(&mut ui);
+        assert!(ui.progress_indeterminate(p.progress).unwrap());
+        assert_eq!(ui.runtime.bounds(p.cancel).is_some(), cancellable);
+        assert!(
+            !ui.semantics()
+                .iter()
+                .any(|n| n.id == p.cancel && !cancellable)
+        );
+        heights.push(ui.runtime.bounds(parent).unwrap().height);
+        if cancellable {
+            let button = ui.runtime.bounds(p.cancel).unwrap();
+            let progress = ui.runtime.bounds(p.progress).unwrap();
+            assert!(button.width < progress.width);
+            assert!((button.x + button.width - progress.x - progress.width).abs() < 0.1);
+            assert_eq!(ui.runtime.focused(), Some(p.cancel));
+        }
+        for (value, expected) in [(0., "0%"), (0.65, "65%"), (1., "100%")] {
+            assert!(ui.update_loading(token, "Saving", Some(value)).unwrap());
+            frame(&mut ui);
+            assert_eq!(ui.progress_value(p.progress), Some(value));
+            assert!(ui.scene().texts.iter().any(|t| t.text == expected));
+        }
+        ui.update_loading(token, "Checking", None).unwrap();
+        frame(&mut ui);
+        assert!(!ui.scene().texts.iter().any(|t| t.text.ends_with('%')));
+        ui.finish_loading(token, LoadingResult::Succeeded).unwrap();
+        frame(&mut ui);
+        assert_eq!(
+            ui.take_loading_result(p.container),
+            Some(LoadingResult::Succeeded)
+        );
+        assert_eq!(ui.runtime.focused(), Some(editor));
+        assert_eq!(ui.document(editor).unwrap().text(), "draft");
+        assert_eq!(ui.accepted_value(editor), Some("accepted"));
+    }
+    assert!(heights[0] < heights[1]);
+}

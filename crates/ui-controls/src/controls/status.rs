@@ -959,17 +959,18 @@ impl Controls {
             chrome.disabled_text
         };
         if let Some(s) = self.status.progress.get(&id) {
-            // Only a direct child of a registered section gets a label. Its
-            // host remains the same when the section moves to the flyout.
+            // A wait card or a registered status section owns the numeric readout.
+            // Keep the fill in sync with that number during value changes.
             let caption = fluent
                 && bounds.width >= 112.
                 && bounds.height >= 16.
-                && self.runtime.tree().parent(id).is_some_and(|parent| {
-                    self.status
-                        .bars
-                        .values()
-                        .any(|bar| bar.items.iter().any(|item| item.host == parent))
-                });
+                && (self.controls[&id].feedback == Some(appearance::FeedbackPart::LoadingProgress)
+                    || self.runtime.tree().parent(id).is_some_and(|parent| {
+                        self.status
+                            .bars
+                            .values()
+                            .any(|bar| bar.items.iter().any(|item| item.host == parent))
+                    }));
             let fraction = (s.value - s.minimum) / (s.maximum - s.minimum);
             let area = Rect::new(
                 bounds.x,

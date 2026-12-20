@@ -628,6 +628,7 @@ struct Control {
     ribbon_caption: bool,
     surface: Option<SurfaceKind>,
     popup_surface: bool,
+    feedback: Option<appearance::FeedbackPart>,
     text_style: TextStyle,
     column_label: Option<selection::ColumnLabel>,
     text_auto_height: bool,
@@ -1643,6 +1644,7 @@ impl Controls {
                 ribbon_caption: false,
                 surface: None,
                 popup_surface: false,
+                feedback: None,
                 text_style: TextStyle::default(),
                 column_label: None,
                 text_auto_height: false,
@@ -3684,18 +3686,52 @@ impl Controls {
                 continue;
             }
             if let Some(control) = self.controls.get(&id) {
-                if control.popup_surface && self.theme.is_fluent() {
+                use appearance::FeedbackPart;
+                if control.feedback == Some(FeedbackPart::LoadingMask)
+                    && self.theme.uses_fluent_shades()
+                {
+                    let opacity = if self.theme.is_dark() { 0.42 } else { 0.16 };
+                    fill_clipped(
+                        &mut self.scene,
+                        bounds,
+                        clip,
+                        Color {
+                            a: opacity,
+                            ..Color::rgb(0, 0, 0)
+                        },
+                    );
+                    continue;
+                }
+                if control.popup_surface
+                    && (self.theme.is_fluent()
+                        || matches!(control.feedback, Some(FeedbackPart::Toast(_))))
+                {
                     // Each menu level owns a scroll viewport. Grow the rounded
                     // surface and its shadow, clipping only the contents inside.
                     let panel = self.menu_level_anchor(id).and_then(|(anchor, nested)| {
                         popup::reveal_panel(bounds, anchor, nested, self.motion.reveal(id))
                     });
+                    // Wait surfaces belong to one panel. Keep even their shadows inside it.
+                    let surface_clip = if control.feedback == Some(FeedbackPart::LoadingCard) {
+                        clip
+                    } else {
+                        Rect::new(0.0, 0.0, self.viewport.width, self.viewport.height)
+                    };
                     appearance::paint_flyout(
                         &mut self.scene,
                         panel.unwrap_or(bounds),
-                        Rect::new(0.0, 0.0, self.viewport.width, self.viewport.height),
+                        surface_clip,
                         self.theme,
                     );
+                    if let Some(FeedbackPart::Toast(severity)) = control.feedback {
+                        notifications::paint_mark(
+                            &mut self.scene,
+                            self.theme,
+                            bounds,
+                            clip,
+                            severity,
+                        );
+                    }
                     if let Some(panel) = panel {
                         let inner = Rect::new(
                             panel.x + 1.,

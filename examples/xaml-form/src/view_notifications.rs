@@ -6,13 +6,32 @@ impl MountedView {
         ui: &mut Controls,
         parent: WidgetId,
         element: &ElementDefinition,
-        style: LayoutStyle,
+        mut style: LayoutStyle,
         width: f32,
         context: &str,
     ) -> Result<WidgetId, String> {
         let ElementKind::LoadingOverlay(value) = &element.kind else {
             return Err("Expected LoadingOverlay".into());
         };
+        // In a sized grid row a stretched overlay must follow the actual cell.
+        // Leave the default extent to auto-sized rows and stacks.
+        use rust_desktop_ui_core::{Align, GridTrack, LayoutKind};
+        if element.common.height.is_none()
+            && !element.common.bindings.contains_key("Height")
+            && style.vertical_alignment == Some(Align::Stretch)
+            && let Some(host) = ui.runtime.tree().node(parent)
+            && host.props.style.kind == LayoutKind::Grid
+            && host
+                .props
+                .style
+                .grid_rows
+                .iter()
+                .skip(usize::from(element.common.grid_row))
+                .take(usize::from(element.common.grid_row_span))
+                .any(|t| !matches!(t, GridTrack::Auto))
+        {
+            style.height = rust_desktop_ui_core::Length::Auto;
+        }
         let parts = ui
             .loading_overlay(parent, &value.label, style)
             .map_err(err)?;

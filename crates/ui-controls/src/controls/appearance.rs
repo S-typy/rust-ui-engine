@@ -757,3 +757,41 @@ pub(super) fn paint_flyout(scene: &mut Scene, bounds: Rect, viewport: Rect, them
         chrome.flyout_border,
     );
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FeedbackPart {
+    Toast(NotificationSeverity),
+    LoadingMask,
+    LoadingCard,
+    LoadingProgress,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusMark {
+    Good,
+    Danger,
+    Accent,
+    Warning,
+    Neutral,
+}
+
+pub(super) fn state_symbol(scene: &mut Scene, tone: StatusMark, b: Rect, clip: Rect, ink: Color) {
+    match tone {
+        StatusMark::Good | StatusMark::Danger | StatusMark::Neutral => {
+            let symbol = match tone {
+                StatusMark::Good => IconSymbol::Check,
+                StatusMark::Danger => IconSymbol::Close,
+                _ => IconSymbol::Remove,
+            };
+            crate::primitives::paint_icon(scene, symbol, b, clip, ink);
+        }
+        StatusMark::Accent | StatusMark::Warning => {
+            let x = b.x + b.width * 0.5;
+            let info = tone == StatusMark::Accent;
+            let line = Rect::new(x - 1.25, b.y + if info { 8. } else { 3. }, 2.5, 9.);
+            let dot = Rect::new(x - 1.5, b.y + if info { 3. } else { 14. }, 3., 3.);
+            scene.rounded_fill(line, clip, 1.25, ink);
+            scene.rounded_fill(dot, clip, 1.5, ink);
+        }
+    }
+}

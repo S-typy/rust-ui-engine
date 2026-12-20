@@ -1,6 +1,7 @@
 //! Retained in-window toast cards. Showing and pointer actions preserve focus.
 use super::notifications_model::*;
 use super::*;
+use rust_desktop_ui_core::{Align, Justify};
 use std::{collections::VecDeque, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,10 +125,13 @@ impl Controls {
             serial: entry.next,
         };
         // Validate the narrowest supported presentation before creating widgets.
-        // A label reserves eight pixels on each side in addition to the card
-        // padding. Measure the same content width that its TextRun will use.
-        if self.measure_text(&spec.title, 162.0, true)?.height > 60.0
-            || self.measure_text(&spec.message, 200.0, true)?.height > 160.0
+        // A 240 DIP card leaves 216 for text. The mark and dismiss target
+        // share the title row. Use exactly the style and insets of the labels.
+        if self
+            .measure_styled_text(&spec.title, 162.0, title_style())?
+            .height
+            > 60.0
+            || self.measure_text(&spec.message, 216.0, true)?.height > 160.0
         {
             return Err(invalid(
                 "Notification text needs more than the bounded card height",
@@ -169,7 +173,9 @@ impl Controls {
             },
         )?;
         let staged = (|| {
-            self.controls.get_mut(&card).unwrap().popup_surface = true;
+            let surface = self.controls.get_mut(&card).unwrap();
+            surface.popup_surface = true;
+            surface.feedback = Some(appearance::FeedbackPart::Toast(spec.severity));
             self.edit_props(card, |p| {
                 p.visible = false;
                 p.clip = true;
@@ -180,8 +186,12 @@ impl Controls {
                 card,
                 LayoutStyle {
                     kind: LayoutKind::Flex(Axis::Horizontal),
-                    gap: 6.0,
-                    ..row(36.0)
+                    padding: Edges {
+                        left: 26.,
+                        ..Default::default()
+                    },
+                    align: Align::Center,
+                    ..row(28.)
                 },
             )?;
             let title = self.label(
@@ -190,27 +200,45 @@ impl Controls {
                 LayoutStyle {
                     width: Length::Px(0.0),
                     flex_grow: 1.0,
-                    ..row(36.0)
+                    ..row(28.)
                 },
             )?;
+            self.set_label_inset(title, 0.)?;
+            self.set_text_style(title, title_style())?;
             let dismiss = self.button(
                 top,
                 "",
                 None,
                 LayoutStyle {
-                    width: Length::Px(32.0),
-                    ..row(32.0)
+                    width: Length::Px(28.0),
+                    ..row(28.0)
+                },
+            )?;
+            self.set_button_chrome(dismiss, ButtonChrome::Flat)?;
+            self.set_button_style(
+                dismiss,
+                ButtonStyle {
+                    padding: Some(Edges::all(5.)),
+                    ..Default::default()
                 },
             )?;
             self.set_button_icon(dismiss, Some(ButtonIcon::new(IconSymbol::Close)))?;
             self.set_automation_name(dismiss, "Dismiss notification")?;
             let message = self.label(card, &spec.message, row(40.0))?;
+            self.set_label_inset(message, 0.)?;
+            self.set_text_style(
+                message,
+                TextStyle {
+                    tone: TextTone::Secondary,
+                    ..Default::default()
+                },
+            )?;
             let actions_row = self.transparent_panel(
                 card,
                 LayoutStyle {
                     kind: LayoutKind::Flex(Axis::Vertical),
-                    gap: 4.0,
-                    ..row((spec.actions.len() * 36) as f32)
+                    gap: 6.0,
+                    ..row(0.)
                 },
             )?;
             let mut actions = Vec::new();
@@ -348,26 +376,31 @@ impl Controls {
             let mut blocked = false;
             let available = (self.viewport.height - 24.0).max(0.0);
             for (id, spec, parts) in items {
+                if blocked || width < 240. || visible >= max_visible {
+                    self.edit_props(parts.card, |p| p.visible = false)?;
+                    continue;
+                }
+                let content = width - 24.;
                 let message_height = self
-                    .measure_text(&spec.message, (width - 40.0).max(1.0), true)?
+                    .measure_styled_text(
+                        &spec.message,
+                        content,
+                        self.text_style(parts.message).unwrap(),
+                    )?
                     .height
-                    .max(20.0);
-                let title_height = self
-                    .measure_text(&spec.title, (width - 78.0).max(1.0), true)?
-                    .height
-                    .max(32.0);
-                let height = 24.0
-                    + title_height
-                    + 6.0
-                    + message_height
-                    + if spec.actions.is_empty() {
-                        0.0
-                    } else {
-                        6.0 + (spec.actions.len() * 36) as f32
-                    };
-                let show =
-                    !blocked && width >= 240.0 && visible < max_visible && y + height <= available;
-                blocked |= !show;
+                    .max(20.);
+                let text_height = self
+                    .measure_styled_text(
+                        &spec.title,
+                        (content - 54.).max(1.),
+                        self.text_style(parts.title).unwrap(),
+                    )?
+                    .height;
+                let title_height = text_height.max(28.);
+                let footer = self.arrange_actions(&parts, &spec, content)?;
+                let height = 24. + title_height + 6. + message_height + footer;
+                let show = y + height <= available;
+                blocked = !show;
                 self.edit_props(parts.card, |p| {
                     p.visible = show;
                     p.style.width = Length::Px(width);
@@ -379,7 +412,7 @@ impl Controls {
                 })?;
                 let title_parent = self.runtime.tree().parent(parts.title).unwrap();
                 self.edit_props(title_parent, |p| p.style.height = Length::Px(title_height))?;
-                self.edit_props(parts.title, |p| p.style.height = Length::Px(title_height))?;
+                self.edit_props(parts.title, |p| p.style.height = Length::Px(text_height))?;
                 for (button, action) in parts.actions.iter().zip(&spec.actions) {
                     self.set_enabled(*button, self.commands.enabled(&action.command))?;
                 }
@@ -413,6 +446,86 @@ impl Controls {
             })?;
         }
         Ok(())
+    }
+    // Reflow existing targets so that focus, pointer capture and command
+    // identity survive changes in width and density.
+    fn arrange_actions(
+        &mut self,
+        parts: &NotificationParts,
+        spec: &NotificationSpec,
+        available: f32,
+    ) -> Result<f32, ControlError> {
+        let Some(&first) = parts.actions.first() else {
+            return Ok(0.);
+        };
+        let row = self.runtime.tree().parent(first).unwrap();
+        let mut widths = [0.; 3];
+        let count = parts.actions.len();
+        for (index, (action, &button)) in spec.actions.iter().zip(&parts.actions).enumerate() {
+            let natural = self
+                .measure_button_content(
+                    &action.label,
+                    &ButtonStyle::default(),
+                    None,
+                    ButtonContentLayout::Leading,
+                    16_384.,
+                )?
+                .width;
+            let mut width = natural;
+            if index == 0 {
+                let plain = self.measure_text(&action.label, 16_384., false)?.width;
+                let bold = self
+                    .measure_styled_text(
+                        &action.label,
+                        16_384.,
+                        TextStyle {
+                            wrap: false,
+                            ..title_style()
+                        },
+                    )?
+                    .width;
+                let needed = natural + (bold - plain).max(0.);
+                let primary = needed.ceil() <= available;
+                self.set_button_chrome(
+                    button,
+                    if primary {
+                        ButtonChrome::Primary
+                    } else {
+                        ButtonChrome::Standard
+                    },
+                )?;
+                if primary {
+                    width = needed;
+                }
+            }
+            widths[index] = (width.ceil() + 2.).max(80.).min(available.max(0.));
+        }
+        let gaps = (count - 1) as f32 * 6.;
+        let horizontal = widths.iter().sum::<f32>() + gaps <= available;
+        let height = if horizontal {
+            32.
+        } else {
+            32. * count as f32 + gaps
+        };
+        self.edit_props(row, |p| {
+            p.style.kind = LayoutKind::Flex(if horizontal {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            });
+            p.style.justify = Justify::End;
+            p.style.height = Length::Px(height);
+        })?;
+        for (&button, width) in parts.actions.iter().zip(widths) {
+            self.edit_props(button, |p| {
+                p.style.width = if horizontal {
+                    Length::Px(width)
+                } else {
+                    Length::Percent(1.)
+                }
+            })?;
+        }
+        Ok(height + 6.)
     }
     pub fn notification_deadline(&self) -> Option<Instant> {
         self.notifications
@@ -601,6 +714,38 @@ impl Controls {
         Ok(())
     }
 }
+fn title_style() -> TextStyle {
+    TextStyle {
+        font_weight: Some(600),
+        ..Default::default()
+    }
+}
+
+pub(super) fn paint_mark(
+    scene: &mut Scene,
+    theme: Theme,
+    bounds: Rect,
+    clip: Rect,
+    severity: NotificationSeverity,
+) {
+    use appearance::StatusMark;
+    let colors = theme.indicator_colors();
+    let (mark, fill) = match severity {
+        NotificationSeverity::Information => (StatusMark::Accent, theme.tokens().focus),
+        NotificationSeverity::Success => (StatusMark::Good, colors.success),
+        NotificationSeverity::Warning => (StatusMark::Warning, colors.warning),
+        NotificationSeverity::Error => (StatusMark::Danger, colors.danger),
+    };
+    let (fill, ink) = if theme.is_high_contrast() {
+        (theme.tokens().text, theme.tokens().surface)
+    } else {
+        (fill, Theme::on_fill(fill))
+    };
+    let circle = Rect::new(bounds.x + 12., bounds.y + 16., 20., 20.);
+    scene.rounded_fill(circle, clip, 10., fill);
+    appearance::state_symbol(scene, mark, circle, clip, ink);
+}
+
 fn row(height: f32) -> LayoutStyle {
     LayoutStyle {
         width: Length::Percent(1.0),

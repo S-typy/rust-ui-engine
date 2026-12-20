@@ -108,27 +108,6 @@ fn state_caption(
     Ok((run, fitted.measured.width.min(area.width)))
 }
 
-fn state_symbol(scene: &mut Scene, tone: GaugeTone, b: Rect, clip: Rect, ink: Color) {
-    match tone {
-        GaugeTone::Good | GaugeTone::Danger | GaugeTone::Neutral => {
-            let symbol = match tone {
-                GaugeTone::Good => IconSymbol::Check,
-                GaugeTone::Danger => IconSymbol::Close,
-                _ => IconSymbol::Remove,
-            };
-            crate::primitives::paint_icon(scene, symbol, b, clip, ink);
-        }
-        GaugeTone::Accent | GaugeTone::Warning => {
-            let x = b.x + b.width * 0.5;
-            let info = tone == GaugeTone::Accent;
-            let line = Rect::new(x - 1.25, b.y + if info { 8. } else { 3. }, 2.5, 9.);
-            let dot = Rect::new(x - 1.5, b.y + if info { 3. } else { 14. }, 3., 3.);
-            scene.rounded_fill(line, clip, 1.25, ink);
-            scene.rounded_fill(dot, clip, 1.5, ink);
-        }
-    }
-}
-
 impl Controls {
     fn gauge_color(&self, tone: GaugeTone) -> Color {
         if self.theme.is_high_contrast() {
@@ -243,9 +222,16 @@ impl Controls {
                     muted
                 };
                 self.scene.rounded_fill(mark, clip, 18., fill);
-                state_symbol(
+                let symbol = match s.active_range().map_or(GaugeTone::Neutral, |r| r.tone) {
+                    GaugeTone::Neutral => appearance::StatusMark::Neutral,
+                    GaugeTone::Accent => appearance::StatusMark::Accent,
+                    GaugeTone::Good => appearance::StatusMark::Good,
+                    GaugeTone::Warning => appearance::StatusMark::Warning,
+                    GaugeTone::Danger => appearance::StatusMark::Danger,
+                };
+                appearance::state_symbol(
                     &mut self.scene,
-                    s.active_range().map_or(GaugeTone::Neutral, |r| r.tone),
+                    symbol,
                     Rect::new(x + 8., center - 10., 20., 20.),
                     clip,
                     ink,

@@ -41,6 +41,7 @@ struct Entry {
     completion: Option<LoadingResult>,
     focus: Option<WidgetId>,
     content_enabled: bool,
+    cancellable: bool,
 }
 #[derive(Default)]
 pub(super) struct Loadings {
@@ -74,7 +75,10 @@ impl Controls {
                     ..fill
                 },
             )?;
+            self.controls.get_mut(&overlay).unwrap().feedback =
+                Some(appearance::FeedbackPart::LoadingMask);
             self.edit_props(overlay, |p| {
+                p.clip = true;
                 p.visible = false;
                 p.z_index = 20;
             })?;
@@ -84,13 +88,18 @@ impl Controls {
                 overlay,
                 LayoutStyle {
                     kind: LayoutKind::Flex(Axis::Vertical),
-                    padding: Edges::all(12.0),
-                    gap: 8.0,
+                    padding: Edges::all(16.0),
+                    gap: 6.0,
+                    align: rust_desktop_ui_core::Align::End,
                     ..Default::default()
                 },
             )?;
-            self.controls.get_mut(&card).unwrap().popup_surface = true;
+            let surface = self.controls.get_mut(&card).unwrap();
+            surface.popup_surface = true;
+            surface.feedback = Some(appearance::FeedbackPart::LoadingCard);
             let message = self.label(card, "", row(40.0))?;
+            self.set_label_inset(message, 0.)?;
+            self.set_text_style(message, message_style())?;
             let progress = self.progress_bar(
                 card,
                 ProgressBarSettings {
@@ -101,7 +110,17 @@ impl Controls {
                 row(20.0),
             )?;
             self.set_automation_name(progress, "Loading progress")?;
-            let cancel = self.button(card, "Cancel", None, row(36.0))?;
+            self.controls.get_mut(&progress).unwrap().feedback =
+                Some(appearance::FeedbackPart::LoadingProgress);
+            let cancel = self.button(
+                card,
+                "Cancel",
+                None,
+                LayoutStyle {
+                    width: Length::Px(108.),
+                    ..row(32.)
+                },
+            )?;
             let parts = LoadingOverlay {
                 container,
                 content,
@@ -143,6 +162,7 @@ impl Controls {
                 completion: None,
                 focus: None,
                 content_enabled: true,
+                cancellable: false,
             },
         );
         Ok(parts)
@@ -171,10 +191,30 @@ impl Controls {
         Ok(())
     }
     fn validate_loading_message(&mut self, message: &str) -> Result<(), ControlError> {
-        if message.len() > 1024 || self.measure_text(message, 216.0, true)?.height > 80.0 {
+        if message.len() > 1024
+            || self
+                .measure_styled_text(message, 216.0, message_style())?
+                .height
+                > 80.0
+        {
             return Err(invalid("Loading message exceeds the supported card height"));
         }
         Ok(())
+    }
+    // Admission, updates and layout must reserve the same insets and rows.
+    fn loading_geometry(
+        &mut self,
+        message: &str,
+        bounds: Rect,
+        cancellable: bool,
+    ) -> Result<(f32, f32, f32), ControlError> {
+        let width = (bounds.width - 24.).clamp(0., 420.);
+        let label = self
+            .measure_styled_text(message, (width - 32.).max(1.), message_style())?
+            .height
+            .max(20.);
+        let height = 32. + label + 6. + 20. + if cancellable { 6. + 32. } else { 0. };
+        Ok((width, height, label))
     }
     pub fn begin_loading(
         &mut self,
@@ -207,11 +247,8 @@ impl Controls {
             .ok_or_else(|| invalid("Loading identity exhausted"))?;
         let parts = e.parts;
         let bounds = self.runtime.bounds(id).unwrap();
-        let message_height = self
-            .measure_text(&message, (bounds.width - 48.0).clamp(1.0, 396.0), true)?
-            .height
-            .max(20.0);
-        if bounds.height < message_height + 120.0 {
+        let (_, height, _) = self.loading_geometry(&message, bounds, cancellable)?;
+        if bounds.height < height + 24. {
             return Err(invalid(
                 "Loading message does not fit the current owner area",
             ));
@@ -223,6 +260,7 @@ impl Controls {
         let content_enabled = self.controls[&parts.content].enabled;
         self.set_label(parts.message, &message)?;
         self.set_progress_indeterminate(parts.progress, true)?;
+        self.edit_props(parts.cancel, |p| p.collapsed = !cancellable)?;
         self.set_enabled(parts.cancel, cancellable)?;
         if focus.is_some() {
             self.cancel_preedit();
@@ -238,6 +276,7 @@ impl Controls {
         };
         e.focus = focus;
         e.content_enabled = content_enabled;
+        e.cancellable = cancellable;
         // Wait input is explicit; keep a recoverable content focus and never
         // accept an editor merely because this temporary surface appeared.
         if cancellable && focus.is_some() {
@@ -269,11 +308,12 @@ impl Controls {
         }
         let parts = self.loadings.entries[&token.owner].parts;
         if let Some(bounds) = self.runtime.bounds(token.owner) {
-            let height = self
-                .measure_text(&message, (bounds.width - 48.0).clamp(1.0, 396.0), true)?
-                .height
-                .max(20.0);
-            if bounds.height < height + 120.0 {
+            let (_, height, _) = self.loading_geometry(
+                &message,
+                bounds,
+                self.loadings.entries[&token.owner].cancellable,
+            )?;
+            if bounds.height < height + 24. {
                 return Err(invalid(
                     "Loading message does not fit the current owner area",
                 ));
@@ -401,12 +441,8 @@ impl Controls {
                 self.finish_loading_inner(token, LoadingResult::Cancelled, false)?;
                 continue;
             }
-            let width = (bounds.width - 24.0).min(420.0);
-            let message_height = self
-                .measure_text(&message, (width - 24.0).max(1.0), true)?
-                .height
-                .max(20.0);
-            let height = message_height + 96.0;
+            let (width, height, message_height) =
+                self.loading_geometry(&message, bounds, e.cancellable)?;
             if height + 24.0 > bounds.height {
                 self.finish_loading_inner(token, LoadingResult::Cancelled, false)?;
                 continue;
@@ -440,6 +476,13 @@ impl Controls {
             .retain(|id, _| self.runtime.tree().contains(*id));
     }
 }
+fn message_style() -> TextStyle {
+    TextStyle {
+        font_weight: Some(600),
+        ..Default::default()
+    }
+}
+
 fn row(height: f32) -> LayoutStyle {
     LayoutStyle {
         width: Length::Percent(1.0),
