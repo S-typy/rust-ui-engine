@@ -10,6 +10,16 @@ pub(super) struct ProgressAnimation {
     phase: f32,
 }
 
+// Two passes half a cycle apart overlap near the ends. Each pass has
+// zero velocity at entry and exit, including at the phase wrap.
+fn busy_segments(phase: f32) -> [(f32, f32); 2] {
+    fn ease(t: f32) -> f32 {
+        let t = (t / 0.45).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+    [phase, (phase + 0.5) % 1.].map(|t| (ease(t - 0.18), ease(t)))
+}
+
 impl Controls {
     /// Indeterminate mode preserves the stored numeric value for a later return to determinate mode.
     pub fn set_progress_indeterminate(
@@ -101,7 +111,7 @@ impl Controls {
             return false;
         }
         self.progress_animation.phase =
-            (self.progress_animation.phase + elapsed.as_secs_f32().min(0.1) / 1.4) % 1.0;
+            (self.progress_animation.phase + elapsed.as_secs_f32().min(0.1) / 2.0) % 1.0;
         self.progress_animation.last_frame = Some(now);
         self.scene_dirty = true;
         true
@@ -113,6 +123,30 @@ impl Controls {
             .retain(|id| self.runtime.tree().node(*id).is_some());
     }
 
+    pub(super) fn paint_progress_track(&mut self, bounds: Rect, clip: Rect, compact: bool) -> Rect {
+        let height = 4.0_f32.min(bounds.height);
+        let track = Rect::new(
+            bounds.x,
+            bounds.y + (bounds.height - height) * 0.5,
+            bounds.width,
+            height,
+        );
+        let base = if self.theme.uses_fluent_shades() && !compact {
+            height.min(2.)
+        } else {
+            height
+        };
+        let rail = Rect::new(track.x, track.y + (height - base) * 0.5, track.width, base);
+        editor_fill(
+            &mut self.scene,
+            rail,
+            clip,
+            base * 0.5,
+            self.theme.chrome().divider,
+        );
+        track
+    }
+
     pub(super) fn paint_busy_progress(&mut self, id: WidgetId, bounds: Rect, clip: Rect) -> bool {
         if !self.progress_animation.active.contains(&id) {
             return false;
@@ -120,33 +154,29 @@ impl Controls {
         let Some(clip) = bounds.intersection(clip) else {
             return true;
         };
-        let height = 4.0_f32.min(bounds.height);
-        let track = Rect::new(
-            bounds.x,
-            bounds.y + (bounds.height - height) / 2.0,
-            bounds.width,
-            height,
-        );
-        editor_fill(
-            &mut self.scene,
-            track,
-            clip,
-            height / 2.0,
-            self.theme.chrome().divider,
-        );
-        let phase = if self.reduced_motion() {
-            0.5
-        } else {
-            self.progress_animation.phase
-        };
-        let left = (phase * 1.5 - 0.25) * track.width;
-        let busy = Rect::new(track.x + left, track.y, track.width * 0.3, track.height);
-        let color = if self.is_enabled(id) {
+        let track = self.paint_progress_track(bounds, clip, false);
+        let enabled = self.is_enabled(id);
+        let color = if enabled {
             self.theme.tokens().focus
         } else {
             self.theme.chrome().disabled_text
         };
-        editor_fill(&mut self.scene, busy, clip, height / 2.0, color);
+        let segments = if self.reduced_motion() || !enabled {
+            [(0.35, 0.65), (0., 0.)]
+        } else {
+            busy_segments(self.progress_animation.phase)
+        };
+        for (start, end) in segments {
+            if end > start {
+                let busy = Rect::new(
+                    track.x + start * track.width,
+                    track.y,
+                    (end - start) * track.width,
+                    track.height,
+                );
+                editor_fill(&mut self.scene, busy, clip, track.height * 0.5, color);
+            }
+        }
         true
     }
 }
@@ -154,6 +184,22 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn busy_cycle_always_has_visible_ink_and_wraps_continuously() {
+        for frame in 0..=2000 {
+            let segments = busy_segments(frame as f32 / 2000.);
+            let mut coverage = 0.;
+            for (start, end) in segments {
+                assert!(0. <= start && start <= end && end <= 1.);
+                coverage += end - start;
+            }
+            assert!((0.08..0.65).contains(&coverage), "{frame}: {segments:?}");
+        }
+        assert_eq!(busy_segments(0.)[1], busy_segments(1.)[1]);
+        assert_eq!(busy_segments(0.)[0], (0., 0.));
+        assert_eq!(busy_segments(1.)[0], (1., 1.));
+    }
+
     #[test]
     fn busy_value_and_deadlines_follow_visibility_and_motion() {
         let mut ui = Controls::new(Theme::FluentLight).unwrap();

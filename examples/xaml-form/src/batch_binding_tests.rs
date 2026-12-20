@@ -29,6 +29,263 @@ fn mount(content: &str, model: Rc<RefCell<BindingContext>>) -> (Controls, Mounte
     (ui, view)
 }
 
+fn range_sample(vertical: bool) -> rust_desktop_ui_xaml::WindowDefinition {
+    if vertical {
+        return definition(
+            r#"<StackPanel Orientation="Horizontal" Spacing="22" Padding="16">
+            <Slider Value="40" Orientation="Vertical" Width="40" Height="196"/>
+            <RangeSlider LowerValue="20" UpperValue="80" Orientation="Vertical" Width="40" Height="196"/>
+            <Slider Value="70" Orientation="Vertical" IsReversed="True" Width="40" Height="196"/>
+        </StackPanel>"#,
+        );
+    }
+    definition(
+        r#"<StackPanel Spacing="6" Padding="20">
+        <TextBlock Text="Масштаб" FontWeight="SemiBold"/>
+        <Slider x:Name="Scale" Value="40" Step="1" TickFrequency="10" Height="40" Width="460"/>
+        <TextBlock Text="Диапазон" FontWeight="SemiBold"/>
+        <RangeSlider x:Name="Interval" LowerValue="20" UpperValue="80" TickFrequency="5" Height="40" Width="460"/>
+        <TextBlock Text="Выполнение" FontWeight="SemiBold"/>
+        <ProgressBar x:Name="Work" Value="65" Height="18" Width="460"/>
+        <TextBlock Text="Обработка документа"/>
+        <BusyIndicator x:Name="Busy" Height="18" Width="460"/>
+    </StackPanel>"#,
+    )
+}
+
+#[test]
+#[ignore = "requires a hardware GPU adapter"]
+fn render_range_visual_states() {
+    use crate::form::Form;
+    use rust_desktop_ui_core::{InputEvent, Point, PointerButton};
+    use rust_desktop_ui_images::encode_bitmap_png;
+    use rust_desktop_ui_platform_winit::DesktopApp;
+    use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+    use rust_desktop_ui_xaml::Theme as WindowTheme;
+    let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+    eprintln!("GPU {:?}", gpu.adapter_info());
+    let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+        .map(|dir| std::path::PathBuf::from(dir).join("range"));
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (mode, variant) in [(WindowTheme::Light, "light"), (WindowTheme::Dark, "dark")] {
+        for state in [
+            "batch", "idle", "hover", "press", "band", "focus", "disabled", "vertical", "motion",
+            "reduced",
+        ] {
+            let (mut window, model, size) = match state {
+                "batch" => (
+                    crate::generated_batch::window_definition(),
+                    Some(crate::batch_model::model().unwrap()),
+                    Size::new(1120., 724.),
+                ),
+                "vertical" => (range_sample(true), None, Size::new(200., 228.)),
+                _ => (range_sample(false), None, Size::new(500., 284.)),
+            };
+            window.theme = mode;
+            if state != "batch" {
+                window.padding = [0.; 4];
+            }
+            let mut form = Form::new_with_model(window, false, model).unwrap();
+            form.ui.set_visual_transitions(state == "motion");
+            form.ui.dispatch(InputEvent::WindowFocused(true)).unwrap();
+            form.update(size, 1.).unwrap();
+            if !matches!(state, "batch" | "vertical") {
+                let slider = form.find_name("Scale").unwrap();
+                let range = form.find_name("Interval").unwrap();
+                let work = form.find_name("Work").unwrap();
+                let busy = form.find_name("Busy").unwrap();
+                let zero = Instant::now() + Duration::from_secs(30);
+                match state {
+                    "hover" | "press" | "band" => {
+                        let b = form
+                            .ui
+                            .runtime
+                            .bounds(if state == "band" { range } else { slider })
+                            .unwrap();
+                        let x = if state == "band" {
+                            b.width * 0.5
+                        } else {
+                            10. + (b.width - 20.) * 0.4
+                        };
+                        let position = Point::new(b.x + x, b.y + b.height * 0.5);
+                        form.ui
+                            .dispatch(InputEvent::PointerMoved { position })
+                            .unwrap();
+                        if state != "hover" {
+                            form.ui
+                                .dispatch(InputEvent::PointerDown {
+                                    position,
+                                    button: PointerButton::Primary,
+                                    modifiers: Default::default(),
+                                })
+                                .unwrap();
+                            assert!(form.ui.runtime.captured().is_some());
+                        }
+                    }
+                    "focus" => {
+                        let (_, upper) = form.ui.range_slider_thumbs(range).unwrap();
+                        form.ui
+                            .perform_action(upper, SemanticAction::Focus, None)
+                            .unwrap();
+                    }
+                    "disabled" => {
+                        for id in [slider, range, work, busy] {
+                            form.ui.set_enabled(id, false).unwrap();
+                        }
+                    }
+                    "motion" => {
+                        form.ui.tick(zero).unwrap();
+                        form.ui.set_progress_value(work, 90.).unwrap();
+                        form.update(size, 1.).unwrap();
+                        form.ui.tick(zero + Duration::from_millis(48)).unwrap();
+                    }
+                    "reduced" => form.ui.set_reduced_motion(true),
+                    _ => {}
+                }
+                if !matches!(state, "motion" | "disabled" | "reduced") {
+                    for i in 0..6 {
+                        form.ui.progress_tick(zero + Duration::from_millis(i * 96));
+                    }
+                }
+            }
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                form.update(size, scale).unwrap();
+                let bitmap = gpu
+                    .render(
+                        form.scene(),
+                        [
+                            (size.width * scale).round() as u32,
+                            (size.height * scale).round() as u32,
+                        ],
+                        scale,
+                    )
+                    .unwrap();
+                if state == "batch" {
+                    for (name, value) in [
+                        ("ScaleReadout", "12%"),
+                        ("RangeReadout", "20 – 80"),
+                        ("ProgressReadout", "65%"),
+                    ] {
+                        let id = form.find_name(name).unwrap();
+                        let b = form.ui.runtime.bounds(id).unwrap();
+                        assert!(b.width >= 40. && b.height >= 16., "{name} {b:?}");
+                        assert_eq!(form.ui.label_text(id), Some(value));
+                        assert!(
+                            form.scene().texts.iter().any(|r| r.text == value),
+                            "{name} {value}"
+                        );
+                    }
+                }
+                if !matches!(state, "batch" | "vertical") {
+                    let bounds = |name| {
+                        form.ui
+                            .runtime
+                            .bounds(form.find_name(name).unwrap())
+                            .unwrap()
+                    };
+                    let ink = if state == "disabled" {
+                        form.ui.theme().chrome().disabled_text
+                    } else {
+                        form.ui.theme().tokens().focus
+                    };
+                    let has_ink = |x: f32, y: f32| {
+                        let offset = (((y * scale) as u32 * bitmap.width() + (x * scale) as u32)
+                            * 4) as usize;
+                        bitmap.pixels()[offset..offset + 3]
+                            .iter()
+                            .zip([ink.r, ink.g, ink.b])
+                            .all(|(byte, v)| byte.abs_diff((v * 255.).round() as u8) <= 2)
+                    };
+                    let slider = bounds("Scale");
+                    let y = slider.y + slider.height * 0.5;
+                    let x = slider.x + 10. + (slider.width - 20.) * 0.4;
+                    assert!(has_ink(x, y), "{state} {variant} {scale} dot");
+                    let range = bounds("Interval");
+                    assert!(has_ink(
+                        range.x + range.width * 0.5,
+                        range.y + range.height * 0.5
+                    ));
+                    for name in ["Busy", "Work"] {
+                        let b = bounds(name);
+                        let y = b.y + b.height * 0.5;
+                        let filled = (0..b.width as u32)
+                            .filter(|i| has_ink(b.x + *i as f32, y))
+                            .count();
+                        let fraction = filled as f32 / b.width;
+                        let expected = match (name, state) {
+                            ("Work", "motion") => 0.67..0.89,
+                            ("Work", _) => 0.63..0.67,
+                            (_, "reduced" | "disabled") => 0.28..0.32,
+                            _ => 0.07..0.66,
+                        };
+                        assert!(
+                            expected.contains(&fraction),
+                            "{state} {variant} {scale} {name} {fraction}"
+                        );
+                    }
+                }
+                if let Some(dir) = &output {
+                    std::fs::write(
+                        dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                        encode_bitmap_png(&bitmap).unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_range_labels_follow_model_and_progress_stretches_on_resize() {
+    use crate::form::Form;
+    use rust_desktop_ui_platform_winit::DesktopApp;
+    let model = crate::batch_model::model().unwrap();
+    let mut form = Form::new_with_model(
+        crate::generated_batch::window_definition(),
+        false,
+        Some(model.clone()),
+    )
+    .unwrap();
+    let size = Size::new(1120., 724.);
+    form.update(size, 1.).unwrap();
+    let host = form.find_name("Workspace").unwrap();
+    let progress = form.find_name("Progress").unwrap();
+    let busy = form.find_name("Working").unwrap();
+    let initial = form.ui.runtime.bounds(progress).unwrap().width;
+    model
+        .borrow_mut()
+        .set_many([
+            ("Quantity", 35.0.into()),
+            ("Progress", 82.0.into()),
+            ("Lower", 10.0.into()),
+            ("Upper", 65.0.into()),
+        ])
+        .unwrap();
+    form.ui.set_split_ratio(host, 0.6).unwrap();
+    form.update(size, 1.).unwrap();
+    for (name, value) in [
+        ("ProgressReadout", "82%"),
+        ("ScaleReadout", "35%"),
+        ("RangeReadout", "10 – 65"),
+    ] {
+        let id = form.find_name(name).unwrap();
+        let b = form.ui.runtime.bounds(id).unwrap();
+        assert!(b.width >= 40. && b.height >= 16., "{name} {b:?}");
+        assert_eq!(form.ui.label_text(id), Some(value));
+        assert!(
+            form.scene().texts.iter().any(|r| r.text == value),
+            "{name} {value}"
+        );
+    }
+    assert_eq!(form.ui.progress_value(progress), Some(82.));
+    let width = form.ui.runtime.bounds(progress).unwrap().width;
+    assert!(width > initial && initial > 120.);
+    assert_eq!(width, form.ui.runtime.bounds(busy).unwrap().width);
+}
+
 #[test]
 fn multi_binding_inherits_context_and_orders_element_dependencies() {
     let model = context(DataValue::object([

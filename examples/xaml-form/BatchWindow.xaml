@@ -46,6 +46,16 @@
           <TextBox x:Name="BatchCode" Text="{Binding Code}" AutomationName="Код документа"/>
           <TextBlock x:Name="BatchValidation" Text="Код ещё не подтверждён" TextTone="Secondary" FontSize="12"/>
           <TextBlock x:Name="BatchTotal" Text="{MultiBinding Paths='Quantity;Price', Expression='concat(&quot;Итого: &quot;,$0 * $1)', Mode=OneWay}"/>
+          <StackPanel Spacing="4">
+            <Grid Height="20">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="56"/></Grid.ColumnDefinitions>
+              <TextBlock Text="Выполнение" FontWeight="SemiBold"/>
+              <TextBlock x:Name="ProgressReadout" Grid.Column="1" Text="{MultiBinding Paths='Progress', Expression='concat($0,&quot;%&quot;)', Mode=OneWay}" TextTone="Secondary"/>
+            </Grid>
+            <ProgressBar x:Name="Progress" Value="{Binding Progress}" Height="16" AutomationName="Выполнение"/>
+            <TextBlock Text="Обработка документа" TextTone="Secondary"/>
+            <BusyIndicator x:Name="Working" Height="16" AutomationName="Обработка документа"/>
+          </StackPanel>
           <TextBlock Text="Изменение ширины панели сохраняет текст и фокус." TextTone="Secondary" TextWrapping="Wrap"/>
           <TextBlock Text="Длинный заголовок документа с аккуратным сокращением по границе слова" Width="228" TextWrapping="NoWrap" TextTrimming="WordEllipsis" MaxLines="1"/>
           <WrapPanel Orientation="Horizontal" Spacing="8">
@@ -58,8 +68,6 @@
               <TextBox x:Name="DetailsDraft" Text="Черновик внутри группы"/>
             </StackPanel>
           </Expander>
-          <ProgressBar x:Name="Progress" Value="{Binding Progress}" Height="18"/>
-          <BusyIndicator x:Name="Working" Height="18" AutomationName="Обработка документа"/>
           <Popup x:Name="DetailsPopup" PlacementTarget="DetailsButton" PopupWidth="320" PopupHeight="160">
             <StackPanel Spacing="10">
               <TextBlock Text="Содержимое документа" FontWeight="SemiBold"/>
@@ -72,14 +80,22 @@
       </GroupBox>
       <GroupBox Header="Выбор и диапазоны" Appearance="Card">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-          <StackPanel Spacing="10">
+          <StackPanel Spacing="7">
             <Switch x:Name="Notifications" Content="Уведомления" IsChecked="True"/>
             <CheckBox x:Name="MixedChoice" Content="Частично выбранная группа" IsThreeState="True" IsChecked="{Binding Check}"/>
             <RadioGroup x:Name="LayoutChoice" ItemsSource="{Binding Choices}" SelectedKey="{Binding SelectedKey}" DisplayMemberPath="label" ValueMemberPath="key"/>
             <Separator/>
-            <TextBlock Text="Масштаб · клавиши, указатель и отметки" FontWeight="SemiBold"/>
+            <Grid Height="20">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="56"/></Grid.ColumnDefinitions>
+              <TextBlock Text="Масштаб" FontWeight="SemiBold"/>
+              <TextBlock x:Name="ScaleReadout" Grid.Column="1" Text="{MultiBinding Paths='Quantity', Expression='concat($0,&quot;%&quot;)', Mode=OneWay}" TextTone="Secondary"/>
+            </Grid>
             <Slider x:Name="Scale" Minimum="0" Maximum="100" Value="{Binding Quantity}" Step="5" TickFrequency="10" SnapToTicks="True" AutomationName="Масштаб"/>
-            <TextBlock Text="Диапазон · два независимых бегунка" FontWeight="SemiBold"/>
+            <Grid Height="20">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="84"/></Grid.ColumnDefinitions>
+              <TextBlock Text="Диапазон" FontWeight="SemiBold"/>
+              <TextBlock x:Name="RangeReadout" Grid.Column="1" Text="{MultiBinding Paths='Lower;Upper', Expression='concat($0,&quot; – &quot;,$1)', Mode=OneWay}" TextTone="Secondary"/>
+            </Grid>
             <RangeSlider x:Name="Interval" Minimum="0" Maximum="100" LowerValue="{Binding Lower}" UpperValue="{Binding Upper}" Step="5" TickFrequency="10" CrossingPolicy="Swap" AutomationName="Диапазон"/>
             <RepeatButton x:Name="RepeatConfirm" Content="Удерживать для повторения" Command="Confirm" RepeatDelayMs="400" RepeatIntervalMs="120"/>
           </StackPanel>

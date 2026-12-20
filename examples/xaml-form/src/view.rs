@@ -944,6 +944,7 @@ impl MountedView {
             && parent_axis == Axis::Vertical
             && common.horizontal_alignment == rust_desktop_ui_xaml::Alignment::Stretch
             && match &element.kind {
+                ElementKind::ProgressBar(_) | ElementKind::BusyIndicator(_) => true,
                 ElementKind::Slider(slider) => slider.orientation == Orientation::Horizontal,
                 ElementKind::RangeSlider(range) => {
                     range.slider.orientation == Orientation::Horizontal

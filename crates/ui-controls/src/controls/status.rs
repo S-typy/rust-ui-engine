@@ -970,26 +970,23 @@ impl Controls {
                         .values()
                         .any(|bar| bar.items.iter().any(|item| item.host == parent))
                 });
-            let height = 4.0_f32.min(bounds.height);
-            let track = Rect::new(
-                bounds.x,
-                bounds.y + (bounds.height - height) / 2.0,
-                bounds.width - if caption { 44. } else { 0. },
-                height,
-            );
-            editor_fill(&mut self.scene, track, clip, height / 2.0, chrome.divider);
             let fraction = (s.value - s.minimum) / (s.maximum - s.minimum);
-            if fraction > 0.0 {
+            let area = Rect::new(
+                bounds.x,
+                bounds.y,
+                bounds.width - if caption { 44. } else { 0. },
+                bounds.height,
+            );
+            let track = self.paint_progress_track(area, clip, caption);
+            let displayed =
+                self.motion
+                    .progress(id, fraction as f32, enabled && fluent && !caption);
+            if displayed > 0.0 {
                 editor_fill(
                     &mut self.scene,
-                    Rect::new(
-                        track.x,
-                        track.y,
-                        track.width * fraction as f32,
-                        track.height,
-                    ),
+                    Rect::new(track.x, track.y, track.width * displayed, track.height),
                     clip,
-                    height / 2.0,
+                    track.height * 0.5,
                     accent,
                 );
             }

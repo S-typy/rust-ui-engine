@@ -128,13 +128,14 @@ struct SliderDrag {
 }
 #[derive(Clone, Copy)]
 enum SliderDragPart {
-    Thumb { upper: bool },
+    Thumb { upper: bool, grab: f32 },
     Interval { anchor: f64 },
 }
 #[derive(Default)]
 pub(super) struct Sliders {
     items: HashMap<WidgetId, SliderState>,
     drag: Option<SliderDrag>,
+    hot: Option<WidgetId>,
 }
 
 fn slider_ratio(settings: SliderSettings, value: f64) -> f32 {
@@ -165,11 +166,24 @@ fn interaction_step(settings: SliderSettings) -> f64 {
         settings.step
     }
 }
-fn thumb_size(theme: Theme) -> f32 {
-    if theme.tokens().control_height >= 44.0 {
+fn thumb_size(theme: Theme, bounds: Rect) -> f32 {
+    let desired: f32 = if theme.tokens().control_height >= 44.0 {
         24.0
     } else {
         20.0
+    };
+    desired.min(bounds.width).min(bounds.height)
+}
+fn axis_position(axis: Axis, p: Point) -> f32 {
+    match axis {
+        Axis::Horizontal => p.x,
+        Axis::Vertical => p.y,
+    }
+}
+fn thumb_center(axis: Axis, rect: Rect) -> f32 {
+    match axis {
+        Axis::Horizontal => rect.x + rect.width * 0.5,
+        Axis::Vertical => rect.y + rect.height * 0.5,
     }
 }
 fn thumb_rect(bounds: Rect, settings: SliderSettings, value: f64, diameter: f32) -> Rect {
@@ -178,14 +192,14 @@ fn thumb_rect(bounds: Rect, settings: SliderSettings, value: f64, diameter: f32)
         Axis::Horizontal => Rect::new(
             bounds.x + (bounds.width - diameter).max(0.0) * ratio,
             bounds.y + (bounds.height - diameter) * 0.5,
-            diameter.min(bounds.width),
-            diameter.min(bounds.height),
+            diameter,
+            diameter,
         ),
         Axis::Vertical => Rect::new(
             bounds.x + (bounds.width - diameter) * 0.5,
             bounds.y + (bounds.height - diameter).max(0.0) * (1.0 - ratio),
-            diameter.min(bounds.width),
-            diameter.min(bounds.height),
+            diameter,
+            diameter,
         ),
     }
 }
@@ -486,7 +500,6 @@ impl Controls {
         {
             self.cancel_slider_interaction()?;
         }
-        let size = thumb_size(self.theme);
         let defaults: Vec<_> = self.sliders.items.iter().map(|(&id, s)| (id, *s)).collect();
         for (id, state) in defaults {
             let Some(node) = self.runtime.tree().node(id) else {
@@ -539,11 +552,18 @@ impl Controls {
                 (range.lower_thumb, state.settings.value),
                 (range.upper_thumb, range.upper),
             ] {
-                let rect = thumb_rect(bounds, state.settings, value, size);
+                let rect = thumb_rect(
+                    bounds,
+                    state.settings,
+                    value,
+                    thumb_size(self.theme, bounds),
+                );
+                let focused = self.runtime.focused() == Some(thumb);
                 self.edit_props(thumb, |p| {
                     p.style.width = Length::Px(rect.width);
                     p.style.height = Length::Px(rect.height);
                     p.style.offset = Point::new(rect.x, rect.y);
+                    p.z_index = if focused { 1 } else { 0 };
                 })?;
             }
         }
@@ -591,6 +611,37 @@ impl Controls {
         }
         Ok(())
     }
+    // A scalar thumb shares a hit target with its transparent track. The
+    // renderer needs invalidation even if the runtime hover ID stays put.
+    pub(super) fn sync_slider_hover(&mut self) {
+        let next = self.scroll_pointer.and_then(|p| {
+            if self.sliders.items.is_empty()
+                || !self.window_focused
+                || !self.theme.uses_fluent_shades()
+                || self.runtime.captured().is_some()
+                || self.popup_open()
+            {
+                return None;
+            }
+            // Slider drag events are consumed before runtime dispatch, so
+            // use the current position when capture ends.
+            let id = self.runtime.hit_test(p)?;
+            let settings = self.slider_settings(id)?;
+            let bounds = self.runtime.bounds(id)?;
+            let rect = thumb_rect(
+                bounds,
+                settings,
+                settings.value,
+                thumb_size(self.theme, bounds),
+            );
+            (self.is_enabled(id) && rect.contains(p.x, p.y)).then_some(id)
+        });
+        if next != self.sliders.hot {
+            self.sliders.hot = next;
+            self.scene_dirty = true;
+        }
+    }
+
     pub(super) fn captured_slider_drag(&self) -> Option<WidgetId> {
         let owner = self.sliders.drag?.owner;
         (self.runtime.captured() == Some(owner)).then_some(owner)
@@ -601,7 +652,7 @@ impl Controls {
         }
         let state = self.sliders.items.get(&owner)?;
         let bounds = self.runtime.bounds(owner)?;
-        let half = thumb_size(self.theme) * 0.5;
+        let half = thumb_size(self.theme, bounds) * 0.5;
         let (position, start, length) = match state.settings.axis {
             Axis::Horizontal => (point.x, bounds.x + half, bounds.width - 2.0 * half),
             Axis::Vertical => (point.y, bounds.y + half, bounds.height - 2.0 * half),
@@ -623,13 +674,50 @@ impl Controls {
             .range
             .map_or(owner, |r| if upper { r.upper_thumb } else { r.lower_thumb });
         self.runtime.apply(Mutation::Focus(Some(id)))?;
+        if self.sliders.drag.is_some() {
+            self.pointer_focus = Some(id);
+        }
         Ok(())
     }
-    fn move_slider_drag(&mut self, drag: SliderDrag, value: f64) -> Result<(), ControlError> {
+    fn move_slider_drag(
+        &mut self,
+        drag: SliderDrag,
+        mut position: Point,
+    ) -> Result<(), ControlError> {
+        if let SliderDragPart::Thumb { upper, grab } = drag.part {
+            let state = self.sliders.items[&drag.owner];
+            let Some(bounds) = self.runtime.bounds(drag.owner) else {
+                return Ok(());
+            };
+            let axis = state.settings.axis;
+            let value = if upper {
+                state.range.unwrap().upper
+            } else {
+                state.settings.value
+            };
+            let rect = thumb_rect(
+                bounds,
+                state.settings,
+                value,
+                thumb_size(self.theme, bounds),
+            );
+            // Ignore orthogonal motion on an off-grid programmatic value.
+            let delta = axis_position(axis, position) - grab - thumb_center(axis, rect);
+            if delta.abs() < 0.0001 {
+                return Ok(());
+            }
+            match axis {
+                Axis::Horizontal => position.x -= grab,
+                Axis::Vertical => position.y -= grab,
+            }
+        }
+        let Some(value) = self.slider_point_value(drag.owner, position) else {
+            return Ok(());
+        };
         match drag.part {
-            SliderDragPart::Thumb { upper } => {
+            SliderDragPart::Thumb { upper, grab } => {
                 let upper = self.set_thumb_value(drag.owner, upper, value, true)?;
-                self.sliders.drag.as_mut().unwrap().part = SliderDragPart::Thumb { upper };
+                self.sliders.drag.as_mut().unwrap().part = SliderDragPart::Thumb { upper, grab };
                 self.focus_slider_thumb(drag.owner, upper)?;
             }
             SliderDragPart::Interval { anchor } => {
@@ -689,9 +777,7 @@ impl Controls {
                 ));
             }
             if let InputEvent::PointerMoved { position } = event {
-                if let Some(value) = self.slider_point_value(drag.owner, *position) {
-                    self.move_slider_drag(drag, value)?;
-                }
+                self.move_slider_drag(drag, *position)?;
                 return Ok(true);
             }
             if let InputEvent::PointerUp {
@@ -700,11 +786,7 @@ impl Controls {
                 ..
             } = event
             {
-                if matches!(drag.part, SliderDragPart::Interval { .. })
-                    && let Some(value) = self.slider_point_value(drag.owner, *position)
-                {
-                    self.move_slider_drag(drag, value)?;
-                }
+                self.move_slider_drag(drag, *position)?;
                 self.sliders.drag = None;
                 self.runtime.apply(Mutation::CapturePointer(None))?;
                 self.scene_dirty = true;
@@ -730,25 +812,44 @@ impl Controls {
                 return Ok(false);
             };
             let state = self.sliders.items[&owner];
-            let upper = thumb.unwrap_or_else(|| {
-                state
-                    .range
-                    .is_some_and(|r| (value - r.upper).abs() < (value - state.settings.value).abs())
-            });
             let bounds = self.runtime.bounds(owner).unwrap();
+            let size = thumb_size(self.theme, bounds);
+            let lower = state.settings.value;
+            // Each half of a coincident pair can still be pulled out in Clamp mode.
+            let upper = state.range.is_some_and(|r| {
+                if r.upper == lower {
+                    value >= lower
+                } else {
+                    (value - r.upper).abs() < (value - lower).abs()
+                }
+            });
+            let endpoint = if upper {
+                state.range.unwrap().upper
+            } else {
+                lower
+            };
+            let rect = thumb_rect(bounds, state.settings, endpoint, size);
+            let on_thumb = rect.contains(position.x, position.y);
             let track_distance = match state.settings.axis {
                 Axis::Horizontal => position.y - (bounds.y + bounds.height * 0.5),
                 Axis::Vertical => position.x - (bounds.x + bounds.width * 0.5),
             };
             let grabs_interval = thumb.is_none()
-                && track_distance.abs() <= thumb_size(self.theme) * 0.25
+                && !on_thumb
+                && track_distance.abs() <= size * 0.25
                 && state
                     .range
                     .is_some_and(|range| value > state.settings.value && value < range.upper);
             let part = if grabs_interval {
                 SliderDragPart::Interval { anchor: value }
             } else {
-                SliderDragPart::Thumb { upper }
+                let axis = state.settings.axis;
+                let grab = if on_thumb {
+                    axis_position(axis, *position) - thumb_center(axis, rect)
+                } else {
+                    0.0
+                };
+                SliderDragPart::Thumb { upper, grab }
             };
             let drag = SliderDrag {
                 owner,
@@ -765,7 +866,11 @@ impl Controls {
                 }
                 self.scene_dirty = true;
             } else {
-                self.move_slider_drag(drag, value)?;
+                self.focus_slider_thumb(owner, upper)?;
+                self.scene_dirty = true;
+                if !on_thumb {
+                    self.move_slider_drag(drag, *position)?;
+                }
             }
             return Ok(true);
         }
@@ -818,7 +923,16 @@ impl Controls {
         let state = self.sliders.items[&owner];
         let tokens = self.theme.tokens();
         let enabled = self.is_enabled(owner);
-        let size = thumb_size(self.theme);
+        let size = thumb_size(self.theme, bounds);
+        let fluent = self.theme.uses_fluent_shades();
+        let chrome = self.theme.chrome();
+        let accent = if enabled {
+            tokens.focus
+        } else if fluent {
+            chrome.disabled_text
+        } else {
+            tokens.muted
+        };
         if id == owner {
             let horizontal = state.settings.axis == Axis::Horizontal;
             let track = if horizontal {
@@ -836,7 +950,14 @@ impl Controls {
                     (bounds.height - size).max(0.0),
                 )
             };
-            editor_fill(&mut self.scene, track, clip, 2.0, tokens.border);
+            let rail = if !fluent {
+                tokens.border
+            } else if enabled {
+                chrome.control_bottom_border
+            } else {
+                chrome.divider
+            };
+            editor_fill(&mut self.scene, track, clip, 2.0, rail);
             let lo = slider_ratio(
                 state.settings,
                 state
@@ -864,16 +985,26 @@ impl Controls {
                     track.height * (end - start),
                 )
             };
-            editor_fill(
-                &mut self.scene,
-                selected,
-                clip,
-                2.0,
-                if enabled { tokens.focus } else { tokens.muted },
-            );
-            if let Some(frequency) = state.settings.tick_frequency {
+            editor_fill(&mut self.scene, selected, clip, 2.0, accent);
+            let (length, cross) = if horizontal {
+                (track.width, bounds.height)
+            } else {
+                (track.height, bounds.width)
+            };
+            let offset = if fluent { size * 0.5 + 2. } else { 6. };
+            if let Some(frequency) = state.settings.tick_frequency
+                && length > 0.
+                && cross >= 2. * (offset + 3.)
+            {
+                use rust_desktop_ui_core::RuleEdge;
                 let count = ((state.settings.maximum - state.settings.minimum) / frequency).floor();
-                let stride = (count / 100.0).ceil().max(1.0);
+                // Decimate only the painted marks, never the input grid.
+                let budget = if fluent {
+                    (length / 8.).floor().clamp(1., 100.)
+                } else {
+                    100.
+                };
+                let stride = (count / f64::from(budget)).ceil().max(1.0);
                 for i in 0..=100 {
                     let index = f64::from(i) * stride;
                     if index > count {
@@ -883,16 +1014,33 @@ impl Controls {
                         .clamp(state.settings.minimum, state.settings.maximum);
                     let ratio = slider_ratio(state.settings, value);
                     let tick = if horizontal {
-                        Rect::new(track.x + track.width * ratio, track.y + 8.0, 1.0, 3.0)
+                        Rect::new(
+                            track.x + track.width * ratio,
+                            track.y + 2.0 + offset,
+                            1.0,
+                            3.0,
+                        )
                     } else {
                         Rect::new(
-                            track.x + 8.0,
+                            track.x + 2.0 + offset,
                             track.y + track.height * (1.0 - ratio),
                             3.0,
                             1.0,
                         )
                     };
-                    fill_clipped(&mut self.scene, tick, clip, tokens.muted);
+                    if let Some(strip) = tick.intersection(clip) {
+                        let ink = if fluent {
+                            chrome.disabled_text
+                        } else {
+                            tokens.muted
+                        };
+                        let edge = if horizontal {
+                            RuleEdge::Left
+                        } else {
+                            RuleEdge::Top
+                        };
+                        self.scene.fill_rect(strip, ink, Some(edge));
+                    }
                 }
             }
             if state.range.is_some() {
@@ -908,10 +1056,47 @@ impl Controls {
         let pressed = self.sliders.drag.is_some_and(|d| {
             d.owner == owner
                 && match d.part {
-                    SliderDragPart::Thumb { upper } => thumb == Some(upper),
+                    SliderDragPart::Thumb { upper, .. } => thumb == Some(upper),
                     SliderDragPart::Interval { .. } => true,
                 }
         });
+        if fluent {
+            use crate::theme::Elevation;
+            let hot = self.sliders.hot == Some(id);
+            let keyboard =
+                enabled && focused && self.window_focused && self.pointer_focus != Some(id);
+            let shadow = if !enabled || pressed {
+                None
+            } else {
+                self.theme.elevation(if hot {
+                    Elevation::HoveredButton
+                } else {
+                    Elevation::Button
+                })
+            };
+            let radius = size * 0.5;
+            self.scene
+                .rounded_surface(thumb_bounds, clip, radius, chrome.card_surface, shadow);
+            let (width, border) = if keyboard {
+                (2., tokens.focus)
+            } else if enabled {
+                (1., chrome.control_bottom_border)
+            } else {
+                (1., chrome.divider)
+            };
+            shape_border(&mut self.scene, thumb_bounds, clip, radius, width, border);
+            let ratio = self.motion.slider_dot(id, enabled, hot, pressed);
+            let diameter = size * ratio;
+            let inset = (size - diameter) * 0.5;
+            let dot = Rect::new(
+                thumb_bounds.x + inset,
+                thumb_bounds.y + inset,
+                diameter,
+                diameter,
+            );
+            editor_fill(&mut self.scene, dot, clip, diameter * 0.5, accent);
+            return Ok(true);
+        }
         let stroke = if focused || pressed {
             tokens.focus
         } else {
@@ -1013,6 +1198,122 @@ mod tests {
         ui.set_slider_value(id, 42.0).unwrap();
         assert_eq!(ui.slider_value(id), Some(42.0));
     }
+    #[test]
+    fn thumb_grab_preserves_exact_values_and_offset_until_release() {
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            for reversed in [false, true] {
+                let mut ui = Controls::new(Theme::FluentLight).unwrap();
+                let id = ui
+                    .slider(
+                        ui.root(),
+                        SliderSettings {
+                            axis,
+                            reversed,
+                            value: 32.5,
+                            step: 5.,
+                            ..Default::default()
+                        },
+                        LayoutStyle {
+                            width: Length::Px(220.),
+                            height: Length::Px(220.),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                ui.update(Size::new(300., 300.)).unwrap();
+                let b = ui.runtime.bounds(id).unwrap();
+                let r = thumb_rect(b, ui.slider_settings(id).unwrap(), 32.5, 20.);
+                let mut point = Point::new(r.x + 18., r.y + 18.);
+                ui.dispatch(InputEvent::PointerDown {
+                    position: point,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default(),
+                })
+                .unwrap();
+                assert_eq!(ui.slider_value(id), Some(32.5));
+                match axis {
+                    Axis::Horizontal => point.y -= 8.,
+                    Axis::Vertical => point.x -= 8.,
+                }
+                ui.dispatch(InputEvent::PointerMoved { position: point })
+                    .unwrap();
+                assert_eq!(ui.slider_value(id), Some(32.5));
+                let delta = if reversed { -35. } else { 35. };
+                match axis {
+                    Axis::Horizontal => point.x += delta,
+                    Axis::Vertical => point.y -= delta,
+                }
+                ui.dispatch(InputEvent::PointerUp {
+                    position: point,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default(),
+                })
+                .unwrap();
+                assert_eq!(ui.slider_value(id), Some(50.));
+                assert_eq!(ui.runtime.captured(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_clamped_thumbs_can_be_separated_from_either_side() {
+        for (offset, dx, expected) in [(-8., -40., (30., 50.)), (8., 40., (50., 70.))] {
+            let mut ui = Controls::new(Theme::FluentDark).unwrap();
+            let id = ui
+                .range_slider(
+                    ui.root(),
+                    RangeSliderSettings {
+                        crossing: ThumbCrossing::Clamp,
+                        ..Default::default()
+                    },
+                    LayoutStyle {
+                        width: Length::Px(220.),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            ui.set_range_slider_values(id, 50., 50.).unwrap();
+            ui.update(Size::new(320., 100.)).unwrap();
+            let b = ui.runtime.bounds(id).unwrap();
+            let p = Point::new(b.x + 110. + offset, b.y + b.height * 0.5);
+            ui.dispatch(InputEvent::PointerDown {
+                position: p,
+                button: PointerButton::Primary,
+                modifiers: Default::default(),
+            })
+            .unwrap();
+            ui.dispatch(InputEvent::PointerMoved {
+                position: Point::new(p.x + dx, p.y),
+            })
+            .unwrap();
+            assert_eq!(ui.range_slider_values(id), Some(expected));
+            key(&mut ui, Key::Escape);
+            assert_eq!(ui.range_slider_values(id), Some((50., 50.)));
+        }
+    }
+
+    #[test]
+    fn small_bounds_keep_round_thumbs_inside_the_track() {
+        for (w, h) in [(12., 6.), (6., 12.)] {
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                let b = Rect::new(12., 17., w, h);
+                for v in [0., 33., 100.] {
+                    let r = thumb_rect(
+                        b,
+                        SliderSettings {
+                            axis,
+                            ..Default::default()
+                        },
+                        v,
+                        thumb_size(Theme::FluentDark, b),
+                    );
+                    assert_eq!(r.width, r.height);
+                    assert_eq!(r.intersection(b), Some(r));
+                }
+            }
+        }
+    }
+
     #[test]
     fn pointer_drag_cancel_and_disabled_capture_preserve_original_value() {
         let (mut ui, id) = setup(SliderSettings {
@@ -1160,7 +1461,7 @@ mod tests {
         ui.update(Size::new(500.0, 300.0)).unwrap();
         let (lower, upper) = ui.range_slider_thumbs(id).unwrap();
         let bounds = ui.runtime.bounds(lower).unwrap();
-        let point = Point::new(bounds.x + 10.0, bounds.y + 10.0);
+        let point = Point::new(bounds.x + 17.0, bounds.y + 10.0);
         ui.dispatch(InputEvent::PointerDown {
             position: point,
             button: PointerButton::Primary,
@@ -1172,6 +1473,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ui.runtime.focused(), Some(upper));
+        assert_eq!(ui.range_slider_values(id), Some((75., 95.)));
+        ui.dispatch(InputEvent::PointerMoved {
+            position: Point::new(point.x + 120., point.y),
+        })
+        .unwrap();
+        assert_eq!(ui.range_slider_values(id), Some((75., 85.)));
         ui.cancel_pointer_interaction().unwrap();
         assert_eq!(ui.range_slider_values(id), Some((25.0, 75.0)));
         assert_eq!(ui.range_slider_thumbs(id), Some((lower, upper)));

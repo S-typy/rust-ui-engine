@@ -2603,6 +2603,7 @@ impl Controls {
         self.viewport = viewport;
         add_stats(&mut delta, self.settle_control_geometry(viewport)?);
         self.sync_inspector_hover();
+        self.sync_slider_hover();
         self.tooltip_sync();
         if delta.paint_passes > 0 || self.scene_dirty {
             self.rebuild_scene()?;

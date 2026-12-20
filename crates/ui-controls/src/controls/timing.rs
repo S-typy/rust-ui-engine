@@ -164,6 +164,7 @@ pub(super) struct Motion {
     faces: HashMap<WidgetId, Transition<Face>>,
     fills: HashMap<WidgetId, Transition<Color>>,
     switches: HashMap<WidgetId, Transition<f32>>,
+    indicators: HashMap<WidgetId, Transition<f32>>,
     tabs: HashMap<WidgetId, Transition<Rect>>,
     menus: HashMap<WidgetId, Transition<f32>>,
     // The marker is painted after its siblings and before the next layer.
@@ -195,6 +196,7 @@ impl Motion {
         prune(&mut self.faces);
         prune(&mut self.fills);
         prune(&mut self.switches);
+        prune(&mut self.indicators);
         prune(&mut self.tabs);
         prune(&mut self.menus);
     }
@@ -285,6 +287,42 @@ impl Motion {
         }
         self.clock
             .sample(&mut self.switches, id, position, SELECT, None)
+    }
+
+    pub(super) fn slider_dot(
+        &mut self,
+        id: WidgetId,
+        enabled: bool,
+        hot: bool,
+        pressed: bool,
+    ) -> f32 {
+        if !enabled {
+            self.indicators.remove(&id);
+            return 0.5;
+        }
+        let ratio = if pressed {
+            0.4
+        } else if hot {
+            0.7
+        } else {
+            0.5
+        };
+        self.clock.sample(
+            &mut self.indicators,
+            id,
+            ratio,
+            if pressed { PRESS } else { HOVER },
+            None,
+        )
+    }
+
+    pub(super) fn progress(&mut self, id: WidgetId, fraction: f32, animate: bool) -> f32 {
+        if !animate {
+            self.indicators.remove(&id);
+            return fraction;
+        }
+        self.clock
+            .sample(&mut self.indicators, id, fraction, SELECT, None)
     }
 
     pub(super) fn tab(
@@ -487,6 +525,84 @@ mod transition_tests {
         ui.tick(zero).unwrap();
         assert_eq!(ui.next_deadline(), None);
         zero
+    }
+
+    #[test]
+    fn progress_retargets_from_current_frame_and_reduced_motion_finishes_it() {
+        let mut ui = Controls::new(Theme::FluentLight).unwrap();
+        let id = ui
+            .progress_bar(ui.root(), ProgressBarSettings::default(), field())
+            .unwrap();
+        let zero = start(&mut ui);
+        ui.set_progress_value(id, 100.).unwrap();
+        ui.update(SIZE).unwrap();
+        assert_eq!(ui.progress_value(id), Some(100.));
+        assert_eq!(ui.next_deadline(), Some(zero + FRAME));
+        let middle = zero + SELECT / 2;
+        assert!(ui.tick(middle).unwrap());
+        ui.update(SIZE).unwrap();
+        let here = ui.motion.indicators[&id].value(middle);
+        assert!(here > 0. && here < 1.);
+        ui.set_progress_value(id, 15.).unwrap();
+        ui.update(SIZE).unwrap();
+        assert_eq!(ui.motion.indicators[&id].from, here);
+        assert_eq!(ui.progress_value(id), Some(15.));
+        ui.set_reduced_motion(true);
+        ui.update(SIZE).unwrap();
+        assert!(ui.motion.indicators.is_empty());
+        assert_eq!(ui.next_deadline(), None);
+        ui.set_reduced_motion(false);
+        ui.update(SIZE).unwrap();
+        assert_eq!(ui.next_deadline(), None);
+        ui.set_progress_value(id, 90.).unwrap();
+        ui.update(SIZE).unwrap();
+        assert!(ui.next_deadline().is_some());
+        ui.set_enabled(id, false).unwrap();
+        ui.update(SIZE).unwrap();
+        assert_eq!(ui.next_deadline(), None);
+    }
+
+    #[test]
+    fn slider_animates_only_the_dot_and_never_delays_dragging() {
+        let mut ui = Controls::new(Theme::FluentDark).unwrap();
+        let id = ui
+            .slider(
+                ui.root(),
+                SliderSettings {
+                    value: 50.,
+                    ..Default::default()
+                },
+                field(),
+            )
+            .unwrap();
+        let zero = start(&mut ui);
+        let b = ui.runtime.bounds(id).unwrap();
+        let position = Point::new(b.x + b.width * 0.5, b.y + b.height * 0.5);
+        ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+        ui.update(SIZE).unwrap();
+        assert_eq!(ui.motion.indicators[&id].to, 0.7);
+        let now = zero + HOVER / 2;
+        ui.tick(now).unwrap();
+        ui.update(SIZE).unwrap();
+        let here = ui.motion.indicators[&id].value(now);
+        assert!(here > 0.5 && here < 0.7);
+        ui.dispatch(InputEvent::PointerDown {
+            position,
+            button: PointerButton::Primary,
+            modifiers: Default::default(),
+        })
+        .unwrap();
+        ui.dispatch(InputEvent::PointerMoved {
+            position: Point::new(b.x + b.width, position.y),
+        })
+        .unwrap();
+        ui.update(SIZE).unwrap();
+        assert_eq!(ui.slider_value(id), Some(100.));
+        assert_eq!(ui.motion.indicators[&id].from, here);
+        assert_eq!(ui.motion.indicators[&id].to, 0.4);
+        ui.tick(now + PRESS).unwrap();
+        ui.update(SIZE).unwrap();
+        assert_eq!(ui.next_deadline(), None);
     }
 
     #[test]
