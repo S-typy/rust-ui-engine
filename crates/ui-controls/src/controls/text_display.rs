@@ -61,6 +61,7 @@ pub fn validate_text_inlines(inlines: &[InlineSpan]) -> Result<(), ControlError>
 
 #[derive(Clone, Default)]
 struct DisplayText {
+    centered: bool,
     settings: TextDisplaySettings,
     spans: Vec<TextSpan>,
 }
@@ -89,6 +90,19 @@ impl Controls {
         }
         self.text_displays.items.entry(id).or_default().settings = settings;
         self.scene_dirty = true;
+        Ok(())
+    }
+
+    pub(super) fn center_sample_caption(&mut self, id: WidgetId) -> Result<(), ControlError> {
+        self.set_label_inset(id, 1.)?;
+        self.set_text_display(
+            id,
+            TextDisplaySettings {
+                trimming: TextTrimming::CharacterEllipsis,
+                max_lines: None,
+            },
+        )?;
+        self.text_displays.items.get_mut(&id).unwrap().centered = true;
         Ok(())
     }
 
@@ -261,7 +275,7 @@ impl Controls {
             clip,
             enabled,
         );
-        let fitted = self
+        let mut fitted = self
             .engine
             .fit_text(
                 &run,
@@ -270,6 +284,10 @@ impl Controls {
                 display.settings.max_lines,
             )
             .map_err(|error| ControlError::Text(error.to_string()))?;
+        if display.centered {
+            fitted.run.align = TextAlign::Center;
+            fitted.run.bounds.y += (bounds.height - fitted.measured.height).max(0.) * 0.5;
+        }
         self.scene
             .styled_text(fitted.run, fitted.spans)
             .map_err(|error| ControlError::Text(error.into()))?;

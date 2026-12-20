@@ -120,6 +120,8 @@ impl Controls {
             viewport: view.viewport,
             content: view.content,
         };
+        self.set_scroll_bar_placement(parts.container, ScrollBarPlacement::Inset)?;
+        self.set_surface(parts.container, SurfaceKind::Transparent)?;
         self.set_label(parts.container, label)?;
         self.set_role(parts.container, Role::ListBox);
         self.controls
@@ -450,8 +452,7 @@ impl Controls {
         let offset = self.scroll_offset(id).map_or(0.0, |p| p.y);
         let anchor = e.geometry.anchor(&e.model, offset);
         let width = self
-            .runtime
-            .bounds(id)
+            .scroll_viewport(id)
             .map_or(e.geometry.width, |r| r.width);
         let geometry = TileGeometry::new(&model, &settings, width)?;
         let offset = geometry.restore(anchor.as_ref());
@@ -548,15 +549,40 @@ impl Controls {
         }
         Ok(())
     }
+    pub(super) fn paint_tile_card(&mut self, widget: WidgetId, bounds: Rect, clip: Rect) -> bool {
+        let Some((id, key, invoke)) = self.tiles.actions.get(&widget) else {
+            return false;
+        };
+        if *invoke {
+            return true;
+        }
+        let entry = &self.tiles.entries[id];
+        let mounted = &entry.mounted[key];
+        let mut state = self.button_paint_state(widget).unwrap();
+        let action = self.button_paint_state(mounted.button).unwrap();
+        state.hovered |= action.hovered;
+        state.pressed |= action.pressed;
+        state.focused |= action.focused;
+        let corner_mark = entry.template.is_none()
+            && matches!(&mounted.recipe.root.kind,
+            ListTemplateKind::Stack{children,..} if matches!(children.first().map(|n|&n.kind),Some(ListTemplateKind::Icon{..})));
+        appearance::CollectionCard {
+            state,
+            preview: false,
+            corner_mark,
+        }
+        .paint(self, widget, bounds, clip);
+        true
+    }
     pub(super) fn sync_tiles(&mut self) -> Result<(), ControlError> {
         self.prune_tiles();
         for id in self.tiles.entries.keys().copied().collect::<Vec<_>>() {
             self.check_tile_parts(id)?;
-            if self.runtime.bounds(id).is_none() {
+            let Some(viewport) = self.scroll_viewport(id) else {
                 continue;
-            }
+            };
             let e = &self.tiles.entries[&id];
-            let width = self.runtime.bounds(id).unwrap().width.floor().max(1.0);
+            let width = viewport.width.floor().max(1.0);
             if width != e.geometry.width {
                 let model = e.model.clone();
                 let settings = e.settings.clone();

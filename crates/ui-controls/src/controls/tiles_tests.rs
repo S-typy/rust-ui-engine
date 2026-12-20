@@ -443,3 +443,67 @@ fn tiles_home_end_skip_disabled_boundary_items_and_cursor_ring_is_not_covered() 
     assert!(ui.tile_selected_keys(owner).unwrap().is_empty());
     assert!(ui.drain_tile_events().is_empty());
 }
+
+#[test]
+fn tiles_card_keeps_selection_detail_and_independent_focus_inside_the_viewport() {
+    let (mut ui, owner) = fixture(80);
+    let mut rows = model(80).items().to_vec();
+    rows[0].icon = Some(IconSymbol::Edit);
+    rows[0].item.columns.push("Версия 4".into());
+    ui.set_tile_model(owner, TileModel::new(vec![], rows).unwrap())
+        .unwrap();
+    ui.invoke_tile(owner, "0").unwrap();
+    ui.focus_tile(owner, "1").unwrap();
+    for theme in [
+        Theme::FluentLight,
+        Theme::FluentDark,
+        Theme::HighContrastLight,
+        Theme::HighContrastDark,
+    ] {
+        ui.set_theme(theme).unwrap();
+        frame(&mut ui);
+        let b = |id| ui.runtime.bounds(id).unwrap();
+        let card = b(ui.tile_item_widget(owner, "0").unwrap());
+        let action = b(ui.tile_invoke_widget(owner, "0").unwrap());
+        let next = b(ui.tile_item_widget(owner, "1").unwrap());
+        let edge = if theme.is_high_contrast() {
+            theme.tokens().text
+        } else {
+            theme.tokens().focus
+        };
+        let scene = ui.scene();
+        assert!(
+            scene
+                .rounded_rectangles
+                .iter()
+                .any(|r| r.bounds == card && r.stroke_width == Some(2.) && r.color == edge)
+        );
+        assert!(!scene.rounded_rectangles.iter().any(|r| r.bounds == action));
+        assert!(
+            scene
+                .rounded_rectangles
+                .iter()
+                .any(|r| r.bounds.x == next.x + 3.
+                    && r.bounds.y == next.y + 3.
+                    && r.stroke_width.is_some())
+        );
+        assert!(
+            scene
+                .ellipses
+                .iter()
+                .any(|e| e.bounds.width == 18. && e.color == edge)
+        );
+        let title = scene.texts.iter().find(|r| r.text == "Tile 0").unwrap();
+        let detail = scene.texts.iter().find(|r| r.text == "Версия 4").unwrap();
+        assert!(title.bounds.y + title.bounds.height <= detail.bounds.y + 0.01);
+        assert!(detail.bounds.intersection(detail.clip).unwrap().height >= detail.font_size);
+        let vp = ui.scroll_viewport(owner).unwrap();
+        assert!(vp.width < b(owner).width);
+        for key in 0..80 {
+            if let Some(item) = ui.tile_item_widget(owner, &key.to_string()) {
+                let rect = b(item);
+                assert!(rect.x + rect.width <= vp.x + vp.width + 0.01);
+            }
+        }
+    }
+}

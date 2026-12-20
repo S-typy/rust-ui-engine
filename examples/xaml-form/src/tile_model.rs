@@ -12,7 +12,7 @@ fn items(large: bool) -> Vec<TileItem> {
         .map(|i| {
             let mut item = TileItem::new(format!("doc-{i}"), format!("Документ {}", i + 1));
             item.item.columns = vec![if large {
-                "Коллекция документов".into()
+                format!("Раздел {}", i / 1000 + 1)
             } else {
                 format!("Раздел {} · версия {}", i / 6 + 1, i % 3 + 1)
             }];
@@ -27,16 +27,21 @@ fn items(large: bool) -> Vec<TileItem> {
             } else {
                 match i % 6 {
                     0 => TileSize::Large,
-                    2 => TileSize::Wide,
-                    4 => TileSize::Medium,
+                    1 | 2 => TileSize::Medium,
+                    3 => TileSize::Wide,
                     _ => TileSize::Small,
                 }
             };
-            item.icon = Some(if i % 2 == 0 {
-                IconSymbol::Edit
-            } else {
-                IconSymbol::FolderOpen
-            });
+            item.icon = Some(
+                [
+                    IconSymbol::Edit,
+                    IconSymbol::FolderOpen,
+                    IconSymbol::Calendar,
+                    IconSymbol::Copy,
+                    IconSymbol::Pin,
+                    IconSymbol::Save,
+                ][i % 6],
+            );
             item.command = Some("TilesDemoOpen".into());
             item.item.enabled = i != 7;
             item
@@ -67,6 +72,7 @@ pub(crate) fn register(ui: &mut Controls) {
 pub(crate) struct State {
     owner: WidgetId,
     selected: WidgetId,
+    title: WidgetId,
     status: WidgetId,
     geometry: WidgetId,
     error: WidgetId,
@@ -115,6 +121,7 @@ impl State {
         let mut state = Self {
             owner,
             selected: find("TilesSelected")?,
+            title: find("TilesDocumentName")?,
             status: find("TilesStatus")?,
             geometry: find("TilesGeometry")?,
             error: find("TilesError")?,
@@ -146,7 +153,15 @@ impl State {
             .tile_selected_keys(self.owner)
             .and_then(|keys| keys.first())
             .map_or("не выбран", String::as_str);
+        let title = selected
+            .strip_prefix("doc-")
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or_else(
+                || "Выберите документ".to_owned(),
+                |index| format!("Документ {}", index + 1),
+            );
         label(ui, self.selected, format!("Документ: {selected}"))?;
+        label(ui, self.title, title)?;
         label(
             ui,
             self.status,
@@ -168,7 +183,14 @@ impl State {
         label(
             ui,
             self.error,
-            ui.tile_error(self.owner).unwrap_or("Ошибок нет").to_owned(),
+            ui.tile_error(self.owner)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    format!(
+                        "Документов в коллекции · {}",
+                        ui.tile_stats(self.owner).map_or(0, |s| s.total)
+                    )
+                }),
         )?;
         Ok(())
     }

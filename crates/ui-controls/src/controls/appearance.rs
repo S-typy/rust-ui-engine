@@ -797,3 +797,100 @@ pub(super) fn state_symbol(scene: &mut Scene, tone: StatusMark, b: Rect, clip: R
         }
     }
 }
+
+/// Shared face for the selection owner. The inner tile action is hit-testable
+/// but contributes no second button surface.
+pub(super) struct CollectionCard {
+    pub state: ButtonVisualState,
+    pub preview: bool,
+    pub corner_mark: bool,
+}
+impl CollectionCard {
+    pub fn paint(self, ui: &mut Controls, id: WidgetId, b: Rect, clip: Rect) {
+        let Some(clip) = b.intersection(clip) else {
+            return;
+        };
+        let theme = ui.theme;
+        let t = theme.tokens();
+        let chrome = theme.chrome();
+        let s = self.state;
+        let hc = theme.is_high_contrast();
+        let preview = self.preview && s.enabled && !s.checked;
+        let accent = if hc { t.text } else { t.focus };
+        let radius = theme
+            .metrics()
+            .surface_radius
+            .min(b.width.min(b.height) * 0.5);
+        let base = if s.enabled {
+            chrome.card_surface
+        } else {
+            t.surface
+        };
+        let fill = if s.checked && !hc {
+            theme.selection_fill(s.hovered, s.pressed)
+        } else {
+            base
+        };
+        editor_fill(&mut ui.scene, b, clip, radius, fill);
+        let overlay = if s.pressed {
+            chrome.subtle_pressed
+        } else if s.hovered || preview {
+            chrome.subtle_hover
+        } else {
+            Color {
+                a: 0.,
+                ..chrome.subtle_hover
+            }
+        };
+        let overlay = ui.motion.fill(id, overlay, s.enabled, s.pressed);
+        if overlay.a > 0. && !hc && !s.checked {
+            editor_fill(&mut ui.scene, b, clip, radius, overlay);
+        }
+        let edge = if s.checked || preview {
+            accent
+        } else if hc {
+            t.text
+        } else if s.hovered || s.pressed {
+            chrome.control_bottom_border
+        } else {
+            chrome.surface_border
+        };
+        let width = if s.checked {
+            2.
+        } else {
+            theme.metrics().border_width
+        };
+        shape_border(&mut ui.scene, b, clip, radius, width, edge);
+        if s.focused {
+            shape_border(
+                &mut ui.scene,
+                inset(b, 3.),
+                clip,
+                (radius - 3.).max(0.),
+                1.5,
+                t.text,
+            );
+        }
+        // Only use a corner with enough reserved space next to a thumbnail.
+        // Authored templates and compact samples keep the full content area.
+        if (s.checked || preview) && self.corner_mark && b.width >= 100. && b.height >= 60. {
+            let disc = Rect::new(b.x + b.width - 26., b.y + 8., 18., 18.);
+            if s.checked {
+                ui.scene.ellipse(disc, clip, None, accent);
+                state_symbol(
+                    &mut ui.scene,
+                    StatusMark::Good,
+                    disc,
+                    clip,
+                    Theme::on_fill(accent),
+                );
+            } else {
+                crate::primitives::paint_icon(&mut ui.scene, IconSymbol::Eye, disc, clip, accent);
+            }
+        } else if s.checked || preview {
+            let w = (b.width * 0.32).min(42.);
+            let mark = Rect::new(b.x + (b.width - w) * 0.5, b.y + b.height - 4., w, 3.);
+            ui.scene.rounded_fill(mark, clip, 1.5, accent);
+        }
+    }
+}

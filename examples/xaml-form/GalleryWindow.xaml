@@ -10,15 +10,27 @@
           <Button Command="GalleryRibbon" Icon="Pin" KeyTip="R"/>
           <Button Command="GalleryPopup" Icon="Add" KeyTip="P"/>
         </RibbonGroup>
-        <RibbonGroup Id="Gallery" Header="Образцы в ленте">
-          <RibbonContent Id="Samples" Header="Галерея" KeyTip="G" Width="460" MinWidth="240" Height="144"><Grid x:Name="GalleryRibbonHost"/></RibbonContent>
+        <RibbonGroup Id="Gallery" Header="Оформление">
+          <RibbonContent Id="Samples" Header="Галерея" KeyTip="G" Width="480" MinWidth="240" Height="144">
+            <Grid x:Name="GalleryRibbonHost">
+              <Grid x:Name="GalleryCurrent" Spacing="12" Margin="10">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="112"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Image x:Name="GalleryCurrentImage" Source="GalleryBlue" Width="112" Height="80" Stretch="Uniform" VerticalAlignment="Center"/>
+                <Icon x:Name="GalleryCurrentIcon" Symbol="Check" Width="54" Height="54" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                  <TextBlock Text="Применённый образец" TextTone="Secondary"/>
+                  <TextBlock x:Name="GalleryCurrentName" Text="Синий" FontSize="20" FontWeight="SemiBold"/>
+                </StackPanel>
+              </Grid>
+            </Grid>
+          </RibbonContent>
         </RibbonGroup>
       </RibbonTab>
     </Ribbon>
     <WrapPanel Grid.Row="1" Spacing="8">
+      <Button x:Name="GalleryPopupButton" Content="Открыть все образцы" Command="GalleryPopup"/>
       <Button x:Name="GalleryHomeButton" Content="В рабочую область" Command="GalleryHome"/>
       <Button x:Name="GalleryRibbonButton" Content="В ленту" Command="GalleryRibbon"/>
-      <Button x:Name="GalleryPopupButton" Content="Открыть все образцы" Command="GalleryPopup"/>
       <Button x:Name="GalleryReadOnlyButton" Content="Только просмотр" Command="GalleryReadOnly"/>
       <Button x:Name="GalleryGuardButton" Content="Проверка красного образца" Command="GalleryGuard"/>
     </WrapPanel>
@@ -26,15 +38,25 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <GroupBox Header="Образцы">
         <Grid x:Name="GalleryStandaloneHost">
+          <StackPanel x:Name="GalleryDetached" Spacing="14" VerticalAlignment="Center" Padding="16">
+            <TextBlock x:Name="GalleryPlacement" Text="Галерея в ленте" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock Text="Выбранный образец" TextTone="Secondary"/>
+            <Grid Height="152">
+              <Image x:Name="GalleryDetachedImage" Height="152" HorizontalAlignment="Center" Source="GalleryBlue" Stretch="Uniform"/>
+              <Icon x:Name="GalleryDetachedIcon" Symbol="Check" Width="80" Height="80" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+            <TextBlock x:Name="GalleryDetachedName" Text="Синий" FontSize="18" FontWeight="SemiBold"/>
+            <Button Content="Вернуть образцы" Command="GalleryHome" Width="176"/>
+          </StackPanel>
           <Gallery x:Name="Samples" AutomationName="Образцы оформления"
                    SelectedKey="{Binding SelectedSample}" ItemTemplate="{StaticResource SampleCaption}" SampleWidth="144" SampleHeight="100">
             <GalleryGroup Key="colors" Header="Цветовые образцы">
               <GalleryItem Key="blue" Text="Синий" ImageResource="GalleryBlue"/>
               <GalleryItem Key="green" Text="Зелёный" ImageResource="GalleryGreen"/>
               <GalleryItem Key="red" Text="Красный" ImageResource="GalleryRed"/>
-              <GalleryItem Key="sky" Text="Небо" ImageResource="GalleryBlue"/>
-              <GalleryItem Key="forest" Text="Лес" ImageResource="GalleryGreen"/>
-              <GalleryItem Key="coral" Text="Коралл" ImageResource="GalleryRed"/>
+              <GalleryItem Key="sky" Text="Небо" ImageResource="GallerySky"/>
+              <GalleryItem Key="forest" Text="Лес" ImageResource="GalleryForest"/>
+              <GalleryItem Key="coral" Text="Коралл" ImageResource="GalleryCoral"/>
             </GalleryGroup>
             <GalleryGroup Key="symbols" Header="Значки">
               <GalleryItem Key="check" Text="Готово" Icon="Check"/>
@@ -45,16 +67,25 @@
           </Gallery>
         </Grid>
       </GroupBox>
-      <StackPanel Grid.Column="1" Spacing="14">
-        <TextBlock Text="Предварительный просмотр" FontSize="24" FontWeight="SemiBold"/>
-        <TextBlock Text="Наведение и стрелки показывают образец. Enter или щелчок подтверждают выбор; Escape отменяет просмотр." TextWrapping="Wrap"/>
-        <WrapPanel Spacing="16"><Image x:Name="GalleryPreviewImage" Source="GalleryBlue" Width="112" Height="80"/><Icon x:Name="GalleryPreviewIcon" Symbol="Check" Width="48" Height="48"/></WrapPanel>
-        <TextBlock x:Name="GalleryPreview" Text="Синий" FontSize="20" FontWeight="SemiBold"/>
-        <TextBlock Text="Принятый ключ" FontWeight="SemiBold"/>
-        <TextBlock x:Name="GalleryAccepted" Text="{Binding SelectedSample}"/>
-        <TextBox x:Name="GalleryDocument" AutomationName="Текст документа" Text="Черновик документа" CommitOnLostFocus="False"/>
-        <TextBlock Text="Перенос галереи не пересоздаёт образцы или редактор документа." TextWrapping="Wrap" TextTone="Secondary"/>
-      </StackPanel>
+      <GroupBox Grid.Column="1" Header="Предварительный просмотр">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="12">
+            <Grid Height="196">
+              <Image x:Name="GalleryPreviewImage" Height="196" HorizontalAlignment="Center" Source="GalleryBlue" Stretch="Uniform"/>
+              <Icon x:Name="GalleryPreviewIcon" Symbol="Check" Width="96" Height="96" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+            <TextBlock x:Name="GalleryPreview" Text="Синий" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock x:Name="GalleryHint" Text="Образец применён" TextTone="Secondary" TextWrapping="Wrap"/>
+            <Separator/>
+            <TextBlock Text="Текст документа" FontWeight="SemiBold"/>
+            <TextBox x:Name="GalleryDocument" AutomationName="Текст документа" Text="Черновик документа" CommitOnLostFocus="False"/>
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Код образца" Width="96" TextTone="Secondary"/>
+              <TextBlock x:Name="GalleryAccepted" Width="128" Text="{Binding SelectedSample}"/>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </GroupBox>
     </Grid>
     <TextBlock Grid.Row="3" x:Name="GalleryStatus" Text="Готово" TextWrapping="Wrap" TextTone="Secondary"/>
   </Grid>

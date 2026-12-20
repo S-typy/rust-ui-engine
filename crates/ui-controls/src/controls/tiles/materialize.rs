@@ -22,13 +22,23 @@ impl Stage {
         }
     }
 }
-fn default_recipe(item: &TileItem) -> ListItemTemplate {
+fn default_recipe(item: &TileItem, height: f32) -> ListItemTemplate {
     let mut children = Vec::new();
-    if let Some(symbol) = item.icon {
+    let tall = height >= 128.;
+    let detail = !item.item.columns.is_empty() && height >= 60.;
+    let gap = if tall { 6. } else { 3. };
+    let title_height = if tall { 24. } else { 20. };
+    let detail_height = if tall { 20. } else { 17. };
+    let room = height - 20. - title_height - gap - if detail { detail_height + gap } else { 0. };
+    if let Some(symbol) = item.icon
+        && room >= 16.
+    {
+        let side = room.min(if tall { 48. } else { 24. });
         children.push(ListTemplateNode {
             layout: LayoutStyle {
-                width: Length::Px(28.0),
-                height: Length::Px(28.0),
+                width: Length::Px(side),
+                height: Length::Px(side),
+                flex_shrink: 0.,
                 ..Default::default()
             },
             kind: ListTemplateKind::Icon {
@@ -37,36 +47,45 @@ fn default_recipe(item: &TileItem) -> ListItemTemplate {
             },
         });
     }
-    children.push(ListTemplateNode {
+    let text = |source, height, size, weight, tone| ListTemplateNode {
         layout: LayoutStyle {
-            width: Length::Percent(1.0),
+            width: Length::Percent(1.),
+            height: Length::Px(height),
+            flex_shrink: 0.,
             ..Default::default()
         },
         kind: ListTemplateKind::Text {
-            source: ListItemTextSource::Text,
-            style: TextStyle::default(),
-        },
-    });
-    if !item.item.columns.is_empty() {
-        children.push(ListTemplateNode {
-            layout: LayoutStyle {
-                width: Length::Percent(1.0),
+            source,
+            style: TextStyle {
+                font_size: Some(size),
+                font_weight: Some(weight),
+                tone,
+                wrap: false,
                 ..Default::default()
             },
-            kind: ListTemplateKind::Text {
-                source: ListItemTextSource::Column(0),
-                style: TextStyle {
-                    tone: TextTone::Secondary,
-                    ..Default::default()
-                },
-            },
-        });
+        },
+    };
+    children.push(text(
+        ListItemTextSource::Text,
+        title_height,
+        if tall { 16. } else { 14. },
+        600,
+        TextTone::Primary,
+    ));
+    if detail {
+        children.push(text(
+            ListItemTextSource::Column(0),
+            detail_height,
+            if tall { 13. } else { 12. },
+            400,
+            TextTone::Secondary,
+        ));
     }
     ListItemTemplate {
         root: ListTemplateNode {
             layout: LayoutStyle {
-                width: Length::Percent(1.0),
-                gap: 4.0,
+                width: Length::Percent(1.),
+                gap,
                 ..Default::default()
             },
             kind: ListTemplateKind::Stack {
@@ -139,9 +158,9 @@ impl Controls {
                     key: model.items()[i].item.key.clone(),
                     item: model.items()[i].clone(),
                     rect: e.geometry.rects[i],
-                    recipe: template
-                        .clone()
-                        .unwrap_or_else(|| default_recipe(&model.items()[i])),
+                    recipe: template.clone().unwrap_or_else(|| {
+                        default_recipe(&model.items()[i], e.geometry.rects[i].height)
+                    }),
                 }
             })
             .collect();
@@ -170,9 +189,9 @@ impl Controls {
                     key: model.items()[i].item.key.clone(),
                     item: model.items()[i].clone(),
                     rect: geometry.rects[i],
-                    recipe: template
-                        .cloned()
-                        .unwrap_or_else(|| default_recipe(&model.items()[i])),
+                    recipe: template.cloned().unwrap_or_else(|| {
+                        default_recipe(&model.items()[i], geometry.rects[i].height)
+                    }),
                 }
             })
             .collect::<Vec<_>>();
@@ -223,6 +242,26 @@ impl Controls {
         }
         Ok(())
     }
+    fn tile_visual(
+        &mut self,
+        host: WidgetId,
+        row: &PreparedRow,
+    ) -> Result<MountedTemplate, ControlError> {
+        let content = self.create_list_item_template(host, &row.recipe, &row.item.item)?;
+        for label in &content.texts {
+            self.set_label_inset(label.widget, 0.)?;
+            if self.text_style(label.widget).is_some_and(|s| !s.wrap) {
+                self.set_text_display(
+                    label.widget,
+                    TextDisplaySettings {
+                        trimming: TextTrimming::CharacterEllipsis,
+                        max_lines: Some(1),
+                    },
+                )?;
+            }
+        }
+        Ok(content)
+    }
     fn stage_tile_rows(
         &mut self,
         id: WidgetId,
@@ -235,11 +274,7 @@ impl Controls {
             for row in rows {
                 if let Some(old) = self.tiles.entries[&id].mounted.get(&row.key) {
                     if old.recipe != row.recipe {
-                        let content = self.create_list_item_template(
-                            old.button,
-                            &row.recipe,
-                            &row.item.item,
-                        )?;
+                        let content = self.tile_visual(old.button, row)?;
                         stage.contents.insert(row.key.clone(), content);
                     }
                 } else {
@@ -286,8 +321,7 @@ impl Controls {
                         })?;
                         self.edit_props(button, |p| p.tab_stop = false)?;
                         self.set_role(host, Role::ListItem);
-                        let content =
-                            self.create_list_item_template(button, &row.recipe, &row.item.item)?;
+                        let content = self.tile_visual(button, row)?;
                         Ok::<_, ControlError>((button, content))
                     })();
                     match constructed {
@@ -308,10 +342,19 @@ impl Controls {
                     .is_none_or(|h| h.caption != *caption)
                 {
                     let widget = self.label(parent, caption, LayoutStyle::default())?;
+                    self.set_label_inset(widget, 2.)?;
+                    self.set_text_display(
+                        widget,
+                        TextDisplaySettings {
+                            trimming: TextTrimming::CharacterEllipsis,
+                            max_lines: Some(1),
+                        },
+                    )?;
                     self.set_text_style(
                         widget,
                         TextStyle {
                             font_weight: Some(600),
+                            font_size: Some(16.),
                             ..Default::default()
                         },
                     )?;

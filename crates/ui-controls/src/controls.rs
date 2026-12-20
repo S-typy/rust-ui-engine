@@ -3656,6 +3656,9 @@ impl Controls {
             if self.paint_barcode(id, bounds, clip)? {
                 continue;
             }
+            if self.paint_tile_card(id, bounds, clip) || self.paint_gallery_card(id, bounds, clip) {
+                continue;
+            }
             if self.paint_rating(id, bounds, clip)? {
                 continue;
             }

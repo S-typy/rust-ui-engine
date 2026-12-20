@@ -23,6 +23,7 @@ pub struct GalleryPreviewChanged {
 struct Sample {
     widget: WidgetId,
     visual: WidgetId,
+    has_media: bool,
     parents: Vec<(WidgetId, WidgetId)>,
 }
 struct Policy {
@@ -86,6 +87,8 @@ impl Controls {
             content: viewer.content,
         };
         let result = (|| {
+            self.set_scroll_bar_placement(parts.container, ScrollBarPlacement::Inset)?;
+            self.set_surface(parts.container, SurfaceKind::Transparent)?;
             self.set_label(parts.container, label)?;
             self.set_role(parts.container, Role::ListBox);
             self.controls
@@ -418,6 +421,27 @@ impl Controls {
             ));
         }
         Ok(())
+    }
+    pub(super) fn paint_gallery_card(
+        &mut self,
+        widget: WidgetId,
+        bounds: Rect,
+        clip: Rect,
+    ) -> bool {
+        let Some((id, key)) = self.galleries.actions.get(&widget) else {
+            return false;
+        };
+        let e = &self.galleries.entries[id];
+        let state = self.button_paint_state(widget).unwrap();
+        let preview = e.preview.as_ref() == Some(key);
+        let corner_mark = e.samples[key].has_media;
+        appearance::CollectionCard {
+            state,
+            preview,
+            corner_mark,
+        }
+        .paint(self, widget, bounds, clip);
+        true
     }
     fn refresh_gallery_selection(&mut self, id: WidgetId) -> Result<(), ControlError> {
         let e = &self.galleries.entries[&id];

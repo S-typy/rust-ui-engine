@@ -584,3 +584,73 @@ fn gallery_template_captions_keep_visible_text_geometry_below_images() {
         }
     }
 }
+
+#[test]
+fn gallery_card_preview_has_no_second_check_and_compact_captions_keep_their_name() {
+    let (mut ui, owner) = fixture(20);
+    let mut rows = model(20).items().to_vec();
+    rows[0].icon = Some(IconSymbol::Edit);
+    rows[1].icon = Some(IconSymbol::Pin);
+    let name =
+        "Очень длинная подпись к образцу, который нужно показать целиком в семантическом дереве";
+    rows[0].item.text = name.into();
+    ui.set_gallery_model(owner, GalleryModel::new(vec![], rows).unwrap())
+        .unwrap();
+    ui.set_gallery_selected_key(owner, Some("0".into()))
+        .unwrap();
+    ui.preview_gallery_item(owner, "1").unwrap();
+    frame(&mut ui);
+    let card = |key| {
+        ui.runtime
+            .bounds(ui.gallery_item_widget(owner, key).unwrap())
+            .unwrap()
+    };
+    let a = card("0");
+    let b = card("1");
+    let vp = ui.scroll_viewport(owner).unwrap();
+    assert!(a.x >= vp.x && b.x + b.width <= vp.x + vp.width);
+    assert!(((a.x - vp.x) - (vp.x + vp.width - b.x - b.width)).abs() < 0.1);
+    let scene = ui.scene();
+    assert_eq!(
+        scene
+            .ellipses
+            .iter()
+            .filter(|e| e.bounds.width == 18. && e.stroke_width.is_none())
+            .count(),
+        1
+    );
+    for (bounds, width) in [(a, 2.), (b, ui.theme().metrics().border_width)] {
+        assert!(scene.rounded_rectangles.iter().any(|r| r.bounds == bounds
+            && r.stroke_width == Some(width)
+            && r.color == ui.theme().tokens().focus));
+    }
+    assert!(
+        scene
+            .texts
+            .iter()
+            .any(|r| r.text.ends_with('…') && r.align == TextAlign::Center)
+    );
+    ui.cancel_gallery_preview(owner).unwrap();
+    ui.set_gallery_settings(
+        owner,
+        GallerySettings {
+            sample_height: 44.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    frame(&mut ui);
+    assert_eq!(ui.gallery_selected_key(owner), Some("0"));
+    assert_eq!(ui.gallery_model(owner).unwrap().items()[0].item.text, name);
+    assert!(!ui.scene().ellipses.iter().any(|e| e.bounds.width == 18.));
+    assert!(
+        ui.scene()
+            .rounded_rectangles
+            .iter()
+            .any(|r| r.bounds.height == 3. && r.color == ui.theme().tokens().focus)
+    );
+    assert!(
+        ui.scene().texts.iter().any(|r| r.text.ends_with('…')
+            && r.bounds.intersection(r.clip).unwrap().height >= r.font_size)
+    );
+}

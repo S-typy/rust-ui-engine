@@ -13,6 +13,19 @@ Rows adapt to the available width, groups start a new row, and a scroll viewer
 contains overflow. All bounded samples remain mounted. This profile does not
 provide a virtualized data-card collection, commands on samples, or rearrangement.
 
+## Sample appearance
+
+Rows use the width inside the scroll bar gutter. The group header and the first
+card share a leading edge. A selected sample uses an accent outline and a check
+mark. A different sample under preview has a thinner outline and an eye symbol.
+If there is no thumbnail or the corner is too small, a short underline replaces
+the symbol. The inner focus outline follows keyboard navigation independently.
+
+At heights below 60 logical pixels a sample reserves the entire content area
+for the caption. Taller samples center the thumbnail above the caption. A single
+text node uses centered alignment and ellipsis when its text cannot fit.
+Multi-node templates control their own layout.
+
 ## Preview and acceptance
 
 `gallery_preview_key` is transient; `gallery_selected_key` is accepted state.
@@ -100,7 +113,11 @@ visibility, enabled, and badge properties accept ordinary bindings; item metadat
 is literal. `set_gallery_model` is the Rust API for replacing a bounded source.
 
 The example `GalleryWindow.xaml` demonstrates one gallery moving between a form,
-Ribbon, and popup while preserving a separate editor draft. Automated checks cover
+Ribbon, and popup while preserving a separate editor draft. Run `xaml-form --gallery`
+to try six illustrated samples and a group of icons. The large preview follows
+the pointer or keyboard. Canceling it restores the applied artwork. When the
+collection moves into the Ribbon, the original pane shows the accepted sample
+and a button to bring the collection back. Automated checks cover
 preview/acceptance separation, source veto, stable identities, real Ribbon/Flyout
 transfers, popup owner loss, resize reveal, readonly presentation, image resources,
 and compiled binding rollback. Native input and screen-reader results are recorded

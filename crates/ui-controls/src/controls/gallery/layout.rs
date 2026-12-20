@@ -58,6 +58,7 @@ impl Controls {
         &mut self,
         parent: WidgetId,
         item: &GalleryItem,
+        sample_height: f32,
         template: Option<&ListItemTemplate>,
     ) -> Result<WidgetId, ControlError> {
         let root = self.transparent_panel(
@@ -78,25 +79,57 @@ impl Controls {
                 p.hit_test = false;
                 p.clip = true;
             })?;
+            // Leave room for a full caption and protect the upper corners for state markers.
+            let media_height = (sample_height - 44.).clamp(0., 80.);
             let image_style = LayoutStyle {
-                width: Length::Px(32.0),
-                height: Length::Px(32.0),
+                width: Length::Percent(0.5),
+                height: Length::Px(media_height),
                 horizontal_alignment: Some(rust_desktop_ui_core::Align::Center),
                 flex_shrink: 0.0,
                 ..Default::default()
             };
-            if let Some(symbol) = item.icon {
-                let icon = self.icon(root, symbol, image_style.clone())?;
+            if let Some(symbol) = item.icon
+                && media_height >= 16.
+            {
+                let side = media_height.min(36.);
+                let pad = (media_height - side) * 0.5;
+                let icon = self.icon(
+                    root,
+                    symbol,
+                    LayoutStyle {
+                        height: Length::Px(side),
+                        margin: Edges {
+                            top: pad,
+                            bottom: pad,
+                            ..Default::default()
+                        },
+                        ..image_style.clone()
+                    },
+                )?;
                 self.edit_props(icon, |p| p.hit_test = false)?;
             }
-            if let Some(key) = &item.image_resource {
+            if let Some(key) = &item.image_resource
+                && media_height >= 16.
+            {
                 let image =
                     self.image_from_resource(root, key, ImageSettings::default(), image_style, "")?;
                 self.edit_props(image, |p| p.hit_test = false)?;
             }
             let default = recipe();
-            let content =
-                self.create_list_item_template(root, template.unwrap_or(&default), &item.item)?;
+            let template = template.unwrap_or(&default);
+            let content = self.create_list_item_template(root, template, &item.item)?;
+            if matches!(template.root.kind, ListTemplateKind::Text { .. }) {
+                let caption = content.texts[0].widget;
+                self.edit_props(caption, |props| {
+                    if props.style.height == Length::Auto {
+                        props.style.height = Length::Percent(1.);
+                    }
+                    if props.style.width == Length::Auto {
+                        props.style.width = Length::Percent(1.);
+                    }
+                })?;
+                self.center_sample_caption(caption)?;
+            }
             self.edit_props(content.root, |p| {
                 p.style.height = Length::Auto;
                 p.style.flex_grow = 1.0;
@@ -162,13 +195,15 @@ impl Controls {
                         self.set_role(w, Role::ListItem);
                         w
                     };
-                let visual = self.gallery_visual(widget, item, template.as_ref())?;
+                let visual =
+                    self.gallery_visual(widget, item, settings.sample_height, template.as_ref())?;
                 let parents = readonly_parents(self, visual);
                 staged.insert(
                     item.item.key.clone(),
                     Sample {
                         widget,
                         visual,
+                        has_media: item.icon.is_some() || item.image_resource.is_some(),
                         parents,
                     },
                 );
@@ -176,6 +211,14 @@ impl Controls {
             for group in model.groups() {
                 let header = self.label(parent, &group.header, LayoutStyle::default())?;
                 headers.push(header);
+                self.set_label_inset(header, 2.)?;
+                self.set_text_display(
+                    header,
+                    TextDisplaySettings {
+                        trimming: TextTrimming::CharacterEllipsis,
+                        max_lines: Some(1),
+                    },
+                )?;
                 self.set_text_style(
                     header,
                     TextStyle {
@@ -239,13 +282,16 @@ impl Controls {
     }
     fn layout_gallery(&mut self, id: WidgetId) -> Result<(), ControlError> {
         let e = &self.galleries.entries[&id];
-        let width = self.runtime.bounds(id).map_or(360.0, |r| r.width.max(1.0));
+        let width = self.scroll_viewport(id).map_or(360.0, |r| r.width.max(1.0));
         if e.width == width {
             return Ok(());
         }
         let s = &e.settings;
         let sample_width = s.sample_width.min(width);
         let columns = ((width + s.gap) / (sample_width + s.gap)).floor().max(1.0) as usize;
+        let inset = ((width + s.gap - columns as f32 * (sample_width + s.gap)) * 0.5)
+            .max(0.)
+            .floor();
         let mut y = 0.0;
         let mut mutations = Vec::new();
         let mut order = Vec::new();
@@ -275,8 +321,8 @@ impl Controls {
                 let header = e.headers[group_index - 1];
                 let mut props = self.runtime.tree().node(header).unwrap().props.clone();
                 props.collapsed = false;
-                props.style.offset = Point::new(0.0, y);
-                props.style.width = Length::Px(width);
+                props.style.offset = Point::new(inset, y);
+                props.style.width = Length::Px(width - inset * 2.);
                 props.style.height = Length::Px(s.group_header_height);
                 mutations.push(Mutation::SetProps {
                     node: header,
@@ -298,7 +344,7 @@ impl Controls {
                 style.width = Length::Px(sample_width);
                 style.height = Length::Px(s.sample_height);
                 style.offset = Point::new(
-                    (index % columns) as f32 * (sample_width + s.gap),
+                    inset + (index % columns) as f32 * (sample_width + s.gap),
                     y + (index / columns) as f32 * (s.sample_height + s.gap),
                 );
                 mutations.push(Mutation::SetStyle {
@@ -349,8 +395,7 @@ impl Controls {
                 continue;
             }
             let changed = self
-                .runtime
-                .bounds(id)
+                .scroll_viewport(id)
                 .is_some_and(|r| r.width.max(1.0) != self.galleries.entries[&id].width);
             self.layout_gallery(id)?;
             if !changed && self.galleries.entries[&id].reveal {
