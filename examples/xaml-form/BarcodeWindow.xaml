@@ -1,22 +1,51 @@
 <Window xmlns="urn:rust-ui-engine:ui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Штрихкоды" Width="1000" Height="800">
-  <StackPanel Padding="24" Spacing="8">
-    <TextBlock Text="Штрихкоды · векторное представление" FontSize="24" FontWeight="SemiBold"/>
-    <TextBlock Text="Код и контрольная цифра проверяются до изменения изображения. Белые поля входят в геометрию."/>
-    <StackPanel Orientation="Horizontal" Spacing="8">
-      <Button x:Name="BarcodeChange" Content="Другое значение" Command="BarcodeChange"/>
+        Title="Штрихкоды" Width="1000" Height="800" Padding="24">
+  <Grid Spacing="16">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <StackPanel Spacing="5">
+      <TextBlock Text="Штрихкоды" FontSize="28" FontWeight="SemiBold"/>
+      <TextBlock Text="Проверьте контрольную цифру EAN-13. При ошибке на этикетке останется последнее верное значение." TextWrapping="Wrap" TextTone="Secondary"/>
+    </StackPanel>
+    <WrapPanel Grid.Row="1" Spacing="8">
+      <Button x:Name="BarcodeChange" Content="Другое значение" Command="BarcodeChange" Icon="Edit" ButtonChrome="Primary"/>
       <Button x:Name="BarcodeReject" Content="Неверная цифра" Command="BarcodeReject"/>
       <Button x:Name="BarcodeRestore" Content="Восстановить" Command="BarcodeRestore"/>
+    </WrapPanel>
+    <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
+      <WrapPanel Spacing="16">
+        <GroupBox Header="EAN-13" Width="458" Height="248">
+          <StackPanel Spacing="16">
+            <Barcode x:Name="BarcodeEan13" Value="400638133393" ModuleSize="3" BarHeight="72" HorizontalAlignment="Center"/>
+            <TextBlock Text="Последняя цифра вычисляется из первых двенадцати." TextTone="Secondary" TextWrapping="Wrap"/>
+          </StackPanel>
+        </GroupBox>
+        <GroupBox Header="EAN-8" Width="458" Height="248">
+          <StackPanel Spacing="16">
+            <Barcode x:Name="BarcodeEan8" Symbology="Ean8" Value="96385074" ModuleSize="3" BarHeight="72" HorizontalAlignment="Center"/>
+            <TextBlock Text="Для короткой этикетки. Все восемь цифр проверены." TextTone="Secondary" TextWrapping="Wrap"/>
+          </StackPanel>
+        </GroupBox>
+        <GroupBox Header="Code 128 B" Width="458" Height="248">
+          <StackPanel Spacing="16">
+            <Barcode x:Name="BarcodeAscii" Symbology="Code128B" Value="Rust UI 2026" ModuleSize="2" BarHeight="87" HorizontalAlignment="Center"/>
+            <TextBlock Text="Печатные символы ASCII, включая пробелы." TextTone="Secondary" TextWrapping="Wrap"/>
+          </StackPanel>
+        </GroupBox>
+        <GroupBox Header="Проверка размера" Width="458" Height="248">
+          <StackPanel Spacing="16">
+            <Barcode x:Name="BarcodeClipped" Value="400638133393" Width="212" Height="115" HorizontalAlignment="Center"/>
+            <TextBlock Text="Если полосы и белые поля не помещаются целиком, код скрыт." TextTone="Secondary" TextWrapping="Wrap"/>
+          </StackPanel>
+        </GroupBox>
+      </WrapPanel>
+    </ScrollViewer>
+    <StackPanel Grid.Row="3" Spacing="8">
+      <Separator/>
+      <Grid Spacing="8">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Icon x:Name="BarcodeMark" Symbol="Check" Width="20" Height="20"/>
+        <TextBlock x:Name="BarcodeStatus" Grid.Column="1" Text="Готово" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      </Grid>
     </StackPanel>
-    <TextBlock Text="EAN-13 · контрольная цифра рассчитана"/>
-    <Barcode x:Name="BarcodeEan13" Value="400638133393" ModuleSize="3" BarHeight="72" HorizontalAlignment="Left"/>
-    <TextBlock Text="EAN-8 · полное значение проверено"/>
-    <Barcode x:Name="BarcodeEan8" Symbology="Ean8" Value="96385074" ModuleSize="3" BarHeight="56" HorizontalAlignment="Left"/>
-    <TextBlock Text="Code 128 B · печатный ASCII"/>
-    <Barcode x:Name="BarcodeAscii" Symbology="Code128B" Value="Rust UI 2026" ModuleSize="2" BarHeight="64" HorizontalAlignment="Left"/>
-    <TextBlock Text="При нехватке места обрезанный код не выводится:"/>
-    <Barcode x:Name="BarcodeClipped" Value="400638133393" Width="120" Height="48"/>
-    <TextBlock Text="SVG и печатная геометрия используют те же полосы. Размер модуля в печати округляется до целого числа точек." TextWrapping="Wrap"/>
-    <TextBlock x:Name="BarcodeStatus" Text="Готово"/>
-  </StackPanel>
+  </Grid>
 </Window>

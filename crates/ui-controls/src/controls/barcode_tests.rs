@@ -123,3 +123,35 @@ fn barcode_oneway_binding_rejects_invalid_updates_without_source_write() {
         &DataValue::String("bad".into())
     );
 }
+
+#[test]
+fn barcode_text_uses_the_same_opaque_paper_in_dark_mode() {
+    let mut ui = Controls::new(Theme::FluentDark).unwrap();
+    let id = ui
+        .barcode(
+            ui.root(),
+            "400638133393",
+            BarcodeSettings::default(),
+            LayoutStyle::default(),
+        )
+        .unwrap();
+    ui.update(Size::new(800., 500.)).unwrap();
+    let scene = ui.scene();
+    let label = scene
+        .texts
+        .iter()
+        .find(|t| t.text == "4006381333931")
+        .unwrap();
+    assert!(
+        scene
+            .rectangles
+            .iter()
+            .any(|r| r.bounds == label.clip && r.color == Color::rgb(255, 255, 255))
+    );
+    ui.edit_props(id, |p| p.style.width = Length::Px(120.))
+        .unwrap();
+    ui.update(Size::new(800., 500.)).unwrap();
+    assert!(!ui.scene().texts.iter().any(|t| t.text == "4006381333931"));
+    assert!(!ui.scene().ellipses.is_empty());
+    assert!(ui.scene().texts.iter().any(|t| t.text.contains("места")));
+}

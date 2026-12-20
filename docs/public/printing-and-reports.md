@@ -85,7 +85,17 @@ selection geometry or a complete tagged PDF accessibility tree. Partly clipped
 lines retain their full Unicode text; clipping is not redaction. Direct PDF
 DeviceRGB transparency and GPU linear-light compositing can differ in color.
 
-Run `xaml-form --print-preview` or `--report`. Select “Принтеры” to enumerate,
+Run `xaml-form --print-preview` or `--report` to open a two-page report.
+Column headings repeat on the second page. The thumbnail strip shows up
+to four pages at a time and marks the current page. Use “Вписать” for the
+whole sheet or “По ширине” to track the viewport width as it changes.
+Ctrl+wheel zooms around the pointer within the scrollable range. The page
+stays centered along axes where it fits. “Текст страницы” toggles a read-only
+text area. Search, bookmarks and form fields appear in PDF mode.
+The preview background, page outline and shadow stay outside the print
+document and the exported PDF.
+
+Select “Принтеры” to enumerate,
 enter/accept a printer name, then explicitly press “Печатать”. No job is
 submitted automatically. Driver behavior, physical output, printer preferences,
 native interaction and accessibility still require separate acceptance.

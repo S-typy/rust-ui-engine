@@ -28,9 +28,12 @@ does not establish assignment of a product identifier or certify print quality.
 16–1024; EAN guard bars extend another five modules. Optional human-readable text
 is outside the bars and quiet zones. Auto dimensions follow the symbol, while
 explicit dimensions remain application-owned. The control never shrinks or
-clips a symbol to fit: insufficient space produces a message and
-`BarcodeDisplayStatus::InsufficientSpace` or `Clipped`. The accepted value remains
-available. White background and black bars are retained in both themes.
+clips a symbol to fit. Check `barcode_display_status` for
+`BarcodeDisplayStatus::InsufficientSpace` or `Clipped`. In either case the
+control omits all bars and shows a warning within the available space.
+A very small slot may only fit the warning background. The accepted value
+remains available. The readable line, black bars and quiet zones share one
+opaque white label in light and dark themes.
 
 `set_barcode` changes data and settings together. Invalid values, checksums or
 settings leave the previous symbol and layout intact. `set_barcode_value` retains

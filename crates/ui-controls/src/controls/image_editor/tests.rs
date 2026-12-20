@@ -574,3 +574,42 @@ fn image_input_outside_menu_closes_before_own_capture() {
     assert_eq!(ui.runtime.captured(), Some(p.viewport));
     ui.cancel_pointer_interaction().unwrap();
 }
+
+#[test]
+fn transparency_cells_stay_on_the_bitmap_and_sampling_tracks_zoom() {
+    let (mut ui, p) = fixture();
+    for (fit, zoom, sampling) in [
+        (true, 1., ImageSampling::Linear),
+        (false, 0.5, ImageSampling::Linear),
+        (false, 4., ImageSampling::Nearest),
+    ] {
+        ui.set_image_editor_viewport(
+            p.container,
+            ImageViewport {
+                fit,
+                zoom,
+                pan: Point::ZERO,
+            },
+        )
+        .unwrap();
+        ui.update(Size::new(800., 500.)).unwrap();
+        let scene = ui.scene();
+        let image = scene.images.first().unwrap();
+        assert_eq!(image.sampling, sampling);
+        let mut count = 0;
+        for r in scene
+            .rectangles
+            .iter()
+            .filter(|r| [Color::rgb(226, 230, 235), Color::rgb(244, 246, 249)].contains(&r.color))
+        {
+            assert_eq!(r.bounds.intersection(image.bounds), Some(r.bounds));
+            assert_eq!(r.bounds.intersection(image.clip), Some(r.bounds));
+            count += 1;
+        }
+        assert!(count > 0);
+        assert_eq!(
+            ui.image_editor_draft(p.container),
+            ui.image_editor_value(p.container)
+        );
+    }
+}

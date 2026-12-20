@@ -206,19 +206,62 @@ impl Controls {
         let Some(state) = self.barcodes.get(&id) else {
             return Ok(false);
         };
-        if state.status(bounds, clip) != BarcodeDisplayStatus::Ready {
-            let mut run = TextRun::new(
-                "Недостаточно места для штрихкода",
-                bounds,
-                self.theme.tokens().muted,
-                12.0,
-            );
-            run.clip = clip;
-            run.wrap = true;
-            self.scene.text(run);
+        let status = state.status(bounds, clip);
+        if status != BarcodeDisplayStatus::Ready {
+            let Some(clip) = bounds.intersection(clip) else {
+                return Ok(true);
+            };
+            let t = self.theme.tokens();
+            let chrome = self.theme.chrome();
+            let radius = self.theme.metrics().control_radius;
+            self.scene.rounded_fill(bounds, clip, radius, t.canvas);
+            self.scene
+                .rounded_stroke(bounds, clip, radius, 1., chrome.control_border);
+            let wide = bounds.width >= 184.;
+            let mark = bounds.height >= 78. && bounds.width >= 34.;
+            let message = if !wide {
+                "Мало места"
+            } else if status == BarcodeDisplayStatus::Clipped {
+                "Код виден не целиком"
+            } else {
+                "Не хватает места"
+            };
+            let mid = bounds.y + bounds.height * 0.5;
+            if mark {
+                let disc = Rect::new(bounds.x + (bounds.width - 22.) * 0.5, mid - 27., 22., 22.);
+                self.scene.ellipse(disc, clip, Some(1.5), t.muted);
+                appearance::state_symbol(
+                    &mut self.scene,
+                    appearance::StatusMark::Warning,
+                    Rect::new(disc.x + 2., disc.y + 2., 18., 18.),
+                    clip,
+                    t.muted,
+                );
+            }
+            if bounds.width >= 88. && bounds.height >= 20. {
+                let mut run = TextRun::new(
+                    message,
+                    Rect::new(
+                        bounds.x,
+                        mid + if mark { 3. } else { -10. },
+                        bounds.width,
+                        20.,
+                    ),
+                    t.muted,
+                    13.,
+                );
+                run.clip = clip;
+                run.wrap = false;
+                run.align = TextAlign::Center;
+                self.scene.text(run);
+            }
             return Ok(true);
         }
         let area = state.bounds(bounds);
+        // Keep the readable line and the quiet zones on the same paper in every theme.
+        if state.settings.show_text {
+            self.scene.fill(area, Color::rgb(255, 255, 255));
+        }
         state
             .geometry
             .append_scene(&mut self.scene, Point::new(area.x, area.y), 1.0, clip)
@@ -232,10 +275,10 @@ impl Controls {
                     area.width,
                     24.0,
                 ),
-                self.theme.tokens().text,
-                14.0,
+                Color::rgb(23, 28, 34),
+                15.0,
             );
-            run.clip = clip;
+            run.clip = area;
             run.wrap = false;
             run.align = TextAlign::Center;
             self.scene.text(run);

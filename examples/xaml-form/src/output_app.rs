@@ -119,6 +119,8 @@ impl OutputDemo {
                 },
             )
             .map_err(err)?;
+        let preview = matches!(mode, OutputMode::Preview | OutputMode::Report);
+        let omitted = if preview { 2 } else { 0 };
         let parent = form.find_name("OutputActions").unwrap();
         let toolbar = form
             .ui
@@ -126,15 +128,18 @@ impl OutputDemo {
                 parent,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
-                    grid_columns: vec![
-                        GridTrack::Px(110.0),
-                        GridTrack::Px(110.0),
-                        GridTrack::Px(110.0),
+                    grid_columns: [
+                        GridTrack::Px(110.),
+                        GridTrack::Px(110.),
+                        GridTrack::Px(132.),
                         GridTrack::Px(110.0),
                         GridTrack::Fr(1.0),
                         GridTrack::Px(110.0),
                         GridTrack::Px(90.0),
-                    ],
+                    ]
+                    .into_iter()
+                    .skip(usize::from(omitted))
+                    .collect(),
                     gap: 5.0,
                     height: Length::Px(36.0),
                     ..Default::default()
@@ -150,6 +155,9 @@ impl OutputDemo {
             (6, "Печатать", "print"),
             (7, "Отмена", "cancel"),
         ] {
+            if preview && matches!(action, "open" | "save") {
+                continue;
+            }
             let id = form
                 .ui
                 .button(
@@ -158,7 +166,7 @@ impl OutputDemo {
                     None,
                     LayoutStyle {
                         grid_column: GridPlacement {
-                            start: Some(column),
+                            start: Some(column - omitted),
                             span: 1,
                         },
                         ..Default::default()
@@ -166,10 +174,20 @@ impl OutputDemo {
                 )
                 .map_err(err)?;
             actions.push((id, action));
-            if matches!(mode, OutputMode::Preview | OutputMode::Report)
-                && matches!(action, "open" | "save")
-            {
-                form.ui.set_enabled(id, false).map_err(err)?;
+            if action == "export" {
+                form.ui
+                    .set_button_icon(
+                        id,
+                        Some(rust_desktop_ui_controls::ButtonIcon::new(
+                            rust_desktop_ui_controls::IconSymbol::Save,
+                        )),
+                    )
+                    .map_err(err)?;
+            }
+            if action == "print" {
+                form.ui
+                    .set_button_chrome(id, rust_desktop_ui_controls::ButtonChrome::Primary)
+                    .map_err(err)?;
             }
         }
         let printer = form
@@ -180,7 +198,7 @@ impl OutputDemo {
                 "",
                 LayoutStyle {
                     grid_column: GridPlacement {
-                        start: Some(5),
+                        start: Some(5 - omitted),
                         span: 1,
                     },
                     grid_row: GridPlacement {
@@ -477,6 +495,21 @@ impl DesktopApp for OutputDemo {
     }
     fn update(&mut self, size: Size, scale: f32) -> Result<(), String> {
         self.completed()?;
+        for &(id, action) in &self.actions {
+            let enabled = if action == "cancel" {
+                self.busy
+            } else {
+                !self.busy && self.pending.is_none()
+            };
+            if self
+                .form
+                .ui
+                .button_visual_state(id)
+                .is_some_and(|s| s.enabled != enabled)
+            {
+                self.form.ui.set_enabled(id, enabled).map_err(err)?;
+            }
+        }
         self.form.update(size, scale)?;
         match &mut self.view {
             View::Sheet(s) => s.refresh(&mut self.form.ui).map_err(err)?,
@@ -886,14 +919,23 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
             .collect(),
     )
     .map_err(err)?;
-    let text = |x, width, value, bold| ReportItem::Text {
+    let ink = Color::rgb(31, 48, 67);
+    let accent = Color::rgb(23, 78, 126);
+    let light = Color::rgb(225, 239, 250);
+    let white = Color::rgb(255, 255, 255);
+    let rule = Color::rgb(191, 205, 219);
+    let text = |x, y, width, font_size, bold, color, value| ReportItem::Text {
         x,
-        y: 0.0,
+        y,
         width,
-        font_size: 16.0,
+        font_size,
         bold,
-        color: Color::rgb(30, 35, 42),
+        color,
         value,
+    };
+    let band = |x, y, w, h, color| ReportItem::Rectangle {
+        bounds: Rect::new(x, y, w, h),
+        color,
     };
     let d = ReportDefinition {
         title: "Отчёт по подразделениям".into(),
@@ -905,67 +947,125 @@ pub(crate) fn sample_report() -> Result<ReportResult, String> {
             }],
             ..Default::default()
         },
-        report_header: ReportBand {
-            height: 46.0,
-            items: vec![text(
-                0.0,
-                650.0,
-                ReportValue::Literal("Отчёт по подразделениям".into()),
-                true,
-            )],
+        page_header: ReportBand {
+            height: 96.,
+            items: vec![
+                band(0., 0., 5., 32., accent),
+                text(
+                    16.,
+                    0.,
+                    600.,
+                    25.,
+                    true,
+                    ink,
+                    ReportValue::Literal("Отчёт по подразделениям".into()),
+                ),
+                band(0., 49., 698., 37., accent),
+                text(
+                    14.,
+                    56.,
+                    450.,
+                    16.,
+                    true,
+                    white,
+                    ReportValue::Literal("Выполненные работы".into()),
+                ),
+                text(
+                    536.,
+                    56.,
+                    154.,
+                    16.,
+                    true,
+                    white,
+                    ReportValue::Literal("Сумма, руб.".into()),
+                ),
+            ],
         },
         group_header: ReportBand {
-            height: 34.0,
-            items: vec![text(0.0, 650.0, ReportValue::GroupKey(0), true)],
+            height: 38.,
+            items: vec![
+                band(0., 0., 698., 37., light),
+                text(14., 6., 610., 17., true, accent, ReportValue::GroupKey(0)),
+            ],
         },
         detail: ReportBand {
-            height: 29.0,
+            height: 31.,
             items: vec![
                 text(
-                    0.0,
-                    440.0,
-                    ReportValue::Expression(QueryExpression::field("product")),
+                    24.,
+                    4.,
+                    472.,
+                    16.,
                     false,
+                    ink,
+                    ReportValue::Expression(QueryExpression::field("product")),
                 ),
                 text(
-                    470.0,
-                    180.0,
-                    ReportValue::Expression(QueryExpression::field("amount")),
+                    536.,
+                    4.,
+                    154.,
+                    16.,
                     false,
+                    ink,
+                    ReportValue::Expression(QueryExpression::field("amount")),
                 ),
+                band(0., 30., 698., 1., rule),
             ],
         },
         group_footer: ReportBand {
-            height: 40.0,
+            height: 46.,
             items: vec![
                 text(
-                    0.0,
-                    400.0,
-                    ReportValue::Literal("Итого по подразделению".into()),
+                    14.,
+                    7.,
+                    470.,
+                    16.,
                     true,
+                    ink,
+                    ReportValue::Literal("Итого по подразделению".into()),
                 ),
-                text(470.0, 180.0, ReportValue::GroupTotal(0), true),
+                text(536., 7., 154., 16., true, ink, ReportValue::GroupTotal(0)),
             ],
         },
         report_footer: ReportBand {
-            height: 40.0,
+            height: 46.,
             items: vec![
-                text(0.0, 400.0, ReportValue::Literal("Общий итог".into()), true),
-                text(470.0, 180.0, ReportValue::Total(0), true),
+                band(0., 0., 698., 44., accent),
+                text(
+                    14.,
+                    9.,
+                    472.,
+                    18.,
+                    true,
+                    white,
+                    ReportValue::Literal("Общий итог".into()),
+                ),
+                text(536., 9., 154., 18., true, white, ReportValue::Total(0)),
             ],
         },
         page_footer: ReportBand {
-            height: 28.0,
+            height: 36.,
             items: vec![
+                band(0., 0., 698., 1., rule),
                 text(
-                    0.0,
-                    400.0,
-                    ReportValue::Literal(
-                        "Rust UI Engine · сформировано из типизированных данных".into(),
-                    ),
+                    0.,
+                    10.,
+                    460.,
+                    14.,
                     false,
+                    accent,
+                    ReportValue::Literal("Учёт работ".into()),
                 ),
-                text(600.0, 50.0, ReportValue::PageNumber, false),
+                text(
+                    565.,
+                    10.,
+                    86.,
+                    14.,
+                    false,
+                    ink,
+                    ReportValue::Literal("Страница".into()),
+                ),
+                text(656., 10., 42., 14., true, ink, ReportValue::PageNumber),
             ],
         },
         ..Default::default()
@@ -1094,6 +1194,168 @@ fn append_format_examples(book: &mut Workbook) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_preview_repeats_headings_and_exports_both_pages() {
+        let report = sample_report().unwrap();
+        assert_eq!(report.row_keys.len(), 36);
+        let pages = report.document.pages();
+        assert_eq!(pages.len(), 2);
+        for page in pages {
+            for caption in ["Выполненные работы", "Сумма, руб."] {
+                assert!(page.scene.texts.iter().any(|t| t.text == caption));
+            }
+        }
+        assert!(pages[1].scene.texts.iter().any(|t| t.text == "83250"));
+        let bytes =
+            printing::export_pdf(&report.document, &mut TextEngine::new(), || false).unwrap();
+        let pdf = PdfDocument::open(&bytes).unwrap();
+        assert_eq!(pdf.pages().len(), 2);
+        assert_eq!(pdf.print_document().unwrap().pages().len(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a hardware GPU adapter"]
+    fn render_output_visual_states() {
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("output"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for state in [
+                "form", "changed", "rejected", "images", "editor", "rotate", "print", "zoom",
+                "last", "compact",
+            ] {
+                let size = match state {
+                    "form" | "changed" | "rejected" => Size::new(1000., 800.),
+                    "images" => Size::new(1180., 820.),
+                    "editor" | "rotate" => Size::new(1200., 780.),
+                    "compact" => Size::new(834., 676.),
+                    _ => Size::new(1280., 900.),
+                };
+                let mut app: Box<dyn DesktopApp> = match state {
+                    "form" | "changed" | "rejected" => {
+                        let mut window = crate::generated_barcode::window_definition();
+                        window.theme = theme;
+                        let mut form = Form::new(window, false).unwrap();
+                        form.ui.set_visual_transitions(false);
+                        form.update(size, 1.).unwrap();
+                        if state != "form" {
+                            let id = if state == "changed" {
+                                "BarcodeChange"
+                            } else {
+                                "BarcodeReject"
+                            };
+                            assert!(form.ui.commands_mut().activate(&id.into()));
+                            form.update(size, 1.).unwrap();
+                        }
+                        Box::new(form)
+                    }
+                    "images" => {
+                        let mut window = crate::generated_visuals::window_definition();
+                        window.theme = theme;
+                        let mut form = Form::new(window, false).unwrap();
+                        form.ui.set_visual_transitions(false);
+                        Box::new(form)
+                    }
+                    "editor" | "rotate" => {
+                        let mut window = crate::generated_image_editor::window_definition();
+                        window.theme = theme;
+                        let mut app =
+                            crate::image_editor_app::ImageDemo::new(window, false).unwrap();
+                        app.form.ui.set_visual_transitions(false);
+                        app.update(size, 1.).unwrap();
+                        if state == "rotate" {
+                            let id = app.form.find_name("ImageEditor").unwrap();
+                            app.form
+                                .ui
+                                .rotate_image_editor(
+                                    id,
+                                    rust_desktop_ui_images::QuarterTurn::Clockwise,
+                                )
+                                .unwrap();
+                        }
+                        Box::new(app)
+                    }
+                    _ => {
+                        let mut window = crate::generated_output::window_definition();
+                        window.theme = theme;
+                        let mut app = OutputDemo::new(window, false, OutputMode::Preview).unwrap();
+                        app.form.ui.set_visual_transitions(false);
+                        app.update(size, 1.).unwrap();
+                        let View::Pages(viewer) = &mut app.view else {
+                            unreachable!()
+                        };
+                        let ui = &mut app.form.ui;
+                        if state == "last" {
+                            let last = viewer.document().pages().len() - 1;
+                            assert!(last > 0);
+                            viewer.set_page(ui, last).unwrap();
+                        }
+                        if state == "zoom" {
+                            let r = ui.runtime.bounds(viewer.parts.canvas).unwrap();
+                            for _ in 0..6 {
+                                assert!(
+                                    viewer
+                                        .input(
+                                            ui,
+                                            &InputEvent::Wheel {
+                                                position: Point::new(
+                                                    r.x + r.width * 0.5,
+                                                    r.y + r.height * 0.5
+                                                ),
+                                                delta: Point::new(0., -48.),
+                                                modifiers: Modifiers {
+                                                    control: true,
+                                                    ..Default::default()
+                                                }
+                                            }
+                                        )
+                                        .unwrap()
+                                );
+                            }
+                        }
+                        Box::new(app)
+                    }
+                };
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    if matches!(state, "editor" | "rotate") {
+                        assert!(
+                            app.scene()
+                                .texts
+                                .iter()
+                                .any(|t| t.text == "Только просмотр" && t.clip.width >= 110.)
+                        );
+                    }
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn file_save_replaces_atomically_and_cancel_keeps_existing_contents() {
         let directory = std::env::temp_dir().join(format!(

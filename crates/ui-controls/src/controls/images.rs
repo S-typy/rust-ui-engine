@@ -532,14 +532,51 @@ impl Controls {
         } else {
             let mut color = self.theme.tokens().muted;
             color.a *= image.settings.opacity;
-            self.scene.rounded_stroke(bounds, clip, 3.0, 1.0, color);
-            let icon = Rect::new(
-                bounds.x + bounds.width * 0.25,
-                bounds.y + bounds.height * 0.25,
-                bounds.width * 0.5,
-                bounds.height * 0.5,
-            );
-            self.scene.rounded_stroke(icon, clip, 1.0, 1.0, color);
+            let radius = self.theme.metrics().control_radius;
+            let mut background = self.theme.tokens().canvas;
+            background.a *= image.settings.opacity;
+            self.scene.rounded_fill(bounds, clip, radius, background);
+            let mut edge = self.theme.chrome().control_border;
+            edge.a *= image.settings.opacity;
+            self.scene.rounded_stroke(bounds, clip, radius, 1., edge);
+            // The failure mark shares the image's opacity, slot and clip.
+            let side = bounds.width.min(bounds.height).min(60.);
+            if side >= 12. {
+                let x = bounds.x + (bounds.width - side) * 0.5;
+                let y = bounds.y + (bounds.height - side) * 0.5;
+                let px = side / 32.;
+                let stroke = (px * 1.15).max(1.);
+                let point = |u: f32, v: f32| Point::new(x + u * px, y + v * px);
+                let line = |a, b, c, d| rust_desktop_ui_core::StrokeSegment {
+                    start: point(a, b),
+                    end: point(c, d),
+                };
+                self.scene.rounded_stroke(
+                    Rect::new(x + 6. * px, y + 8. * px, 20. * px, 16. * px),
+                    clip,
+                    2. * px,
+                    stroke,
+                    color,
+                );
+                self.scene.ellipse(
+                    Rect::new(x + 10. * px, y + 11. * px, 3. * px, 3. * px),
+                    clip,
+                    None,
+                    color,
+                );
+                self.scene.stroke_path(
+                    &[
+                        line(7., 21., 12., 16.),
+                        line(12., 16., 15., 19.),
+                        line(19., 15., 21., 13.),
+                        line(21., 13., 25., 17.),
+                        line(5., 27., 27., 5.),
+                    ],
+                    clip,
+                    stroke,
+                    color,
+                );
+            }
         }
         true
     }

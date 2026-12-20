@@ -15,6 +15,7 @@ pub(crate) fn register(ui: &mut Controls) {
 pub(crate) struct State {
     code: WidgetId,
     status: WidgetId,
+    mark: WidgetId,
     message: String,
 }
 impl State {
@@ -28,7 +29,8 @@ impl State {
         let mut state = Self {
             code,
             status,
-            message: "Готово".into(),
+            mark: view.find_name("BarcodeMark").ok_or("Missing BarcodeMark")?,
+            message: "Контрольная цифра проверена".into(),
         };
         state.refresh(ui)?;
         Ok(Some(state))
@@ -40,10 +42,17 @@ impl State {
             "BarcodeReject" => "4006381333932",
             _ => return Ok(false),
         };
-        self.message = match ui.set_barcode_value(self.code, value) {
-            Ok(()) => "Принято".into(),
-            Err(e) => format!("Отклонено: {e}"),
+        use rust_desktop_ui_controls::IconSymbol;
+        let (mark, message) = match ui.set_barcode_value(self.code, value) {
+            Ok(()) => (IconSymbol::Check, "Принято"),
+            Err(_) => (
+                IconSymbol::Close,
+                "Отклонено · неверная контрольная цифра. Сохранён код",
+            ),
         };
+        ui.set_icon_symbol(self.mark, mark)
+            .map_err(|e| e.to_string())?;
+        self.message = message.into();
         self.refresh(ui)?;
         Ok(true)
     }

@@ -11,8 +11,9 @@ impl Controls {
             return None;
         }
         let scale = if e.view.fit {
-            (b.width / image.width() as f32)
-                .min(b.height / image.height() as f32)
+            let inset = 24.0f32.min(b.width.min(b.height) * 0.1);
+            ((b.width - inset) / image.width() as f32)
+                .min((b.height - inset) / image.height() as f32)
                 .clamp(0.0001, 32.0)
         } else {
             e.view.zoom
@@ -46,28 +47,48 @@ impl Controls {
         let Some(clip) = bounds.intersection(clip) else {
             return true;
         };
-        let cell = (clip.width / 64.0).max(clip.height / 64.0).max(16.0);
-        let colors = [Color::rgb(199, 199, 199), Color::rgb(230, 230, 230)];
-        for y in 0..(clip.height / cell).ceil() as usize {
-            for x in 0..(clip.width / cell).ceil() as usize {
-                fill_clipped(
-                    &mut self.scene,
-                    Rect::new(
-                        clip.x + x as f32 * cell,
-                        clip.y + y as f32 * cell,
-                        cell,
-                        cell,
-                    ),
-                    clip,
-                    colors[(x + y) % 2],
-                );
-            }
-        }
+        let tokens = self.theme.tokens();
+        let chrome = self.theme.chrome();
+        let radius = self.theme.metrics().control_radius;
+        self.scene.rounded_fill(bounds, clip, radius, tokens.canvas);
         if let Some((mapping, scale)) = self.image_editor_mapping(id) {
+            // Anchor the transparency grid to the image, bounding work by the
+            // visible area even for a large bitmap at maximum zoom.
+            if let Some(area) = mapping.intersection(clip) {
+                let cell = (area.width.max(area.height) / 64.).ceil().max(12.);
+                let colors = if self.theme.is_high_contrast() {
+                    [tokens.canvas, tokens.surface]
+                } else if self.theme.is_dark() {
+                    [Color::rgb(47, 50, 54), Color::rgb(61, 65, 70)]
+                } else {
+                    [Color::rgb(226, 230, 235), Color::rgb(244, 246, 249)]
+                };
+                let x0 = ((area.x - mapping.x) / cell).floor() as usize;
+                let y0 = ((area.y - mapping.y) / cell).floor() as usize;
+                for y in y0..=y0 + (area.height / cell).ceil() as usize {
+                    for x in x0..=x0 + (area.width / cell).ceil() as usize {
+                        fill_clipped(
+                            &mut self.scene,
+                            Rect::new(
+                                mapping.x + x as f32 * cell,
+                                mapping.y + y as f32 * cell,
+                                cell,
+                                cell,
+                            ),
+                            area,
+                            colors[(x + y) % 2],
+                        );
+                    }
+                }
+            }
             let e = &self.image_editors.entries[&id];
             let mut image = ImagePrimitive::new(e.session.draft().unwrap().clone(), mapping);
             image.clip = clip;
-            image.sampling = ImageSampling::Nearest;
+            image.sampling = if e.view.fit || scale < 1. {
+                ImageSampling::Linear
+            } else {
+                ImageSampling::Nearest
+            };
             self.scene.image(image);
             if let Some(crop) = e.crop {
                 let r = Rect::new(
@@ -76,7 +97,31 @@ impl Controls {
                     crop.width as f32 * scale,
                     crop.height as f32 * scale,
                 );
-                let color = self.theme.tokens().focus;
+                let color = tokens.focus;
+                let shade = Color {
+                    a: 0.44,
+                    ..Color::rgb(0, 0, 0)
+                };
+                for band in [
+                    Rect::new(mapping.x, mapping.y, mapping.width, r.y - mapping.y),
+                    Rect::new(
+                        mapping.x,
+                        r.y + r.height,
+                        mapping.width,
+                        mapping.y + mapping.height - r.y - r.height,
+                    ),
+                    Rect::new(mapping.x, r.y, r.x - mapping.x, r.height),
+                    Rect::new(
+                        r.x + r.width,
+                        r.y,
+                        mapping.x + mapping.width - r.x - r.width,
+                        r.height,
+                    ),
+                ] {
+                    fill_clipped(&mut self.scene, band, clip, shade);
+                }
+                self.scene
+                    .rounded_stroke(r, clip, 0., 4., Color::rgb(255, 255, 255));
                 for line in [
                     Rect::new(r.x, r.y, r.width, 2.0),
                     Rect::new(r.x, r.y + r.height - 2.0, r.width, 2.0),
@@ -87,6 +132,18 @@ impl Controls {
                 }
             }
         }
+        let focused = self.runtime.focused() == Some(part);
+        self.scene.rounded_stroke(
+            bounds,
+            clip,
+            radius,
+            if focused { 2. } else { 1. },
+            if focused {
+                tokens.focus
+            } else {
+                chrome.surface_border
+            },
+        );
         true
     }
 }

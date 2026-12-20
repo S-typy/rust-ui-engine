@@ -360,3 +360,33 @@ fn live_asset_budget_failure_stays_idle_until_an_allocation_is_released() {
     assert!(ui.image_asset(ids[4]).is_some());
     assert!(ui.image_error(ids[4]).is_none());
 }
+
+#[test]
+fn missing_image_mark_obeys_opacity_and_disappears_when_resource_arrives() {
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let id = ui
+        .image_from_resource(
+            ui.root(),
+            "Photo",
+            ImageSettings {
+                opacity: 0.35,
+                ..Default::default()
+            },
+            fixed(),
+            "Photo",
+        )
+        .unwrap();
+    frame(&mut ui);
+    let slot = ui.runtime.bounds(id).unwrap();
+    let scene = ui.scene();
+    let mark = scene.ellipses.first().unwrap();
+    assert_eq!(mark.clip, slot);
+    assert!(mark.color.a > 0. && mark.color.a <= 0.35);
+    assert!(!scene.stroke_paths.is_empty());
+    ui.register_image_source("Photo", source("red", 40, 20))
+        .unwrap();
+    frame(&mut ui);
+    assert!(ui.scene().stroke_paths.is_empty() && ui.scene().ellipses.is_empty());
+    assert_eq!(ui.scene().images[0].opacity, 0.35);
+    assert_eq!(ui.runtime.bounds(id), Some(slot));
+}

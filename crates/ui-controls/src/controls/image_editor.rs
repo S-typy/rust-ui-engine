@@ -98,6 +98,7 @@ struct Entry {
     parts: ImageEditorParts,
     parents: Vec<(WidgetId, WidgetId)>,
     buttons: Vec<(WidgetId, Action)>,
+    button_width: f32,
     session: ImageEditSession,
     read_only: bool,
     viewer: bool,
@@ -162,6 +163,7 @@ impl Controls {
                 },
             )?;
             let mut buttons = Vec::new();
+            let mut max_button_width = 0.0f32;
             for (label, action) in [
                 ("Открыть", Action::Load),
                 ("PNG", Action::Save),
@@ -176,9 +178,16 @@ impl Controls {
                 ("Принять", Action::Apply),
                 ("Отмена", Action::Cancel),
             ] {
-                let button_width = (self.measure_text(label, 1024.0, false)?.width + 32.0)
-                    .ceil()
-                    .max(82.0);
+                let icon = match action {
+                    Action::Load => Some(IconSymbol::FolderOpen),
+                    Action::Save => Some(IconSymbol::Save),
+                    _ => None,
+                };
+                let button_width = (self.measure_text(label, 1024., false)?.width
+                    + if icon.is_some() { 46. } else { 24. })
+                .ceil()
+                .max(78.);
+                max_button_width = max_button_width.max(button_width);
                 let b = self.button(
                     toolbar,
                     label,
@@ -189,6 +198,23 @@ impl Controls {
                         ..Default::default()
                     },
                 )?;
+                if let Some(icon) = icon {
+                    self.set_button_icon(b, Some(ButtonIcon::new(icon)))?;
+                }
+                self.set_button_style(
+                    b,
+                    ButtonStyle {
+                        padding: Some(Edges::all(6.)),
+                        ..Default::default()
+                    },
+                )?;
+                match action {
+                    Action::Fit | Action::Actual | Action::ZoomIn | Action::ZoomOut => {
+                        self.set_button_chrome(b, ButtonChrome::Flat)?
+                    }
+                    Action::Apply => self.set_button_chrome(b, ButtonChrome::Primary)?,
+                    _ => {}
+                }
                 buttons.push((b, action));
             }
             let viewport = self.transparent_panel(owner, cell(1))?;
@@ -206,6 +232,22 @@ impl Controls {
                     ..cell(2)
                 },
             )?;
+            self.set_text_display(
+                status,
+                TextDisplaySettings {
+                    trimming: TextTrimming::CharacterEllipsis,
+                    max_lines: Some(1),
+                },
+            )?;
+            self.set_text_style(
+                status,
+                TextStyle {
+                    font_size: Some(13.),
+                    tone: TextTone::Secondary,
+                    wrap: false,
+                    ..Default::default()
+                },
+            )?;
             let parts = ImageEditorParts {
                 container: owner,
                 viewport,
@@ -217,9 +259,9 @@ impl Controls {
             };
             let mut parents = vec![(toolbar, owner), (viewport, owner), (status, owner)];
             parents.extend(buttons.iter().map(|(id, _)| (*id, toolbar)));
-            Ok::<_, ControlError>((parts, parents, buttons))
+            Ok::<_, ControlError>((parts, parents, buttons, max_button_width))
         })();
-        let (parts, parents, buttons) = match result {
+        let (parts, parents, buttons, max_button_width) = match result {
             Ok(v) => v,
             Err(e) => {
                 self.remove(owner)?;
@@ -232,6 +274,7 @@ impl Controls {
                 parts: parts.clone(),
                 parents,
                 buttons,
+                button_width: max_button_width,
                 session,
                 read_only: settings.read_only,
                 viewer: false,
@@ -585,6 +628,7 @@ impl Controls {
         let e = &self.image_editors.entries[&id];
         let toolbar = e.parents[0].0;
         let viewer = e.viewer;
+        let cell_width = e.button_width;
         let all_buttons = e.buttons.clone();
         for (button, action) in &all_buttons {
             let visible = !viewer
@@ -618,28 +662,30 @@ impl Controls {
             .and_then(|(b, c)| b.intersection(c))
             .map_or(640.0, |b| b.width)
             .max(0.0);
-        let cell_width = buttons
-            .iter()
-            .filter_map(|(b, _)| self.runtime.tree().node(*b))
-            .filter_map(|n| {
-                if let Length::Px(w) = n.props.style.width {
-                    Some(w)
-                } else {
-                    None
-                }
-            })
-            .fold(82.0f32, f32::max);
-        let columns = (((width + 4.0) / (cell_width + 4.0)).floor().max(1.0) as usize).min(12);
-        let rows = buttons.len().div_ceil(columns);
+        // Keep navigation and editing in separate runs when the full toolbar wraps.
+        let single_viewer = viewer && width >= 288.;
+        let slots =
+            (((width + 4.) / (cell_width + 4.)).floor().max(1.) as usize).min(buttons.len());
+        let rows = if single_viewer {
+            1
+        } else {
+            buttons.len().div_ceil(slots)
+        };
+        let columns = buttons.len().div_ceil(rows);
         self.edit_props(toolbar, |p| {
             p.style.kind = LayoutKind::Grid;
             p.style.width = Length::Px(width);
             p.style.height = Length::Px(rows as f32 * 38.0 - 4.0);
-            p.style.grid_columns = vec![GridTrack::Px(cell_width); columns];
+            p.style.grid_columns = if single_viewer {
+                [76., 76., 48., 36., 36.].map(GridTrack::Px).to_vec()
+            } else {
+                vec![GridTrack::Fr(1.); columns]
+            };
             p.style.grid_rows = vec![GridTrack::Px(34.0); rows];
         })?;
         for (index, (button, _)) in buttons.iter().enumerate() {
             self.edit_props(*button, |p| {
+                p.style.width = Length::Auto;
                 p.style.grid_column = GridPlacement {
                     start: Some((index % columns + 1) as u16),
                     span: 1,
@@ -672,7 +718,13 @@ impl Controls {
                         } else {
                             format!("{:.0}%", e.view.zoom * 100.0)
                         },
-                        if dirty { " · Не принято" } else { "" }
+                        if e.crop_mode {
+                            " · Обрезка"
+                        } else if dirty {
+                            " · Не принято"
+                        } else {
+                            ""
+                        }
                     )
                 },
             )

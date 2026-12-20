@@ -319,6 +319,15 @@ impl MountedView {
                 ElementKind::Calendar(_) => Length::Px(300.0),
                 ElementKind::Gauge(_) => Length::Auto,
                 ElementKind::Barcode(_) => Length::Auto,
+                ElementKind::ImageEditor(_)
+                    if ui
+                        .runtime
+                        .tree()
+                        .node(parent)
+                        .is_some_and(|node| matches!(node.props.style.kind, LayoutKind::Grid)) =>
+                {
+                    Length::Auto
+                }
                 ElementKind::ImageEditor(_) => Length::Px(420.0),
                 ElementKind::Rating(rating) => Length::Px(rating.glyph_size + 8.0),
                 ElementKind::GridControl(_)

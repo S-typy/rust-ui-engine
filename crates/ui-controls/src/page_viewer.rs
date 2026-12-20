@@ -31,6 +31,8 @@ pub struct PageViewer {
     pdf: Option<PdfDocument>,
     page: usize,
     zoom: Option<f32>,
+    fit_width: bool,
+    text_visible: bool,
     offset: Point,
     actions: Vec<(WidgetId, &'static str)>,
     thumbnails: Vec<WidgetId>,
@@ -53,6 +55,7 @@ impl PageViewer {
         let mut viewer =
             Self::print_preview(ui, parent, document.print_document().map_err(err)?, style)?;
         viewer.pdf = Some(document);
+        viewer.configure_mode(ui)?;
         viewer.last_text_page = None;
         viewer.load_field(ui)?;
         viewer.update_text(ui)?;
@@ -64,7 +67,7 @@ impl PageViewer {
         document: PrintDocument,
         style: LayoutStyle,
     ) -> Result<Self, ControlError> {
-        let root = ui.panel(
+        let root = ui.transparent_panel(
             parent,
             LayoutStyle {
                 kind: LayoutKind::Grid,
@@ -92,18 +95,7 @@ impl PageViewer {
                 root,
                 LayoutStyle {
                     kind: LayoutKind::Grid,
-                    grid_columns: vec![
-                        GridTrack::Px(50.0),
-                        GridTrack::Px(50.0),
-                        GridTrack::Px(60.0),
-                        GridTrack::Px(52.0),
-                        GridTrack::Px(46.0),
-                        GridTrack::Px(46.0),
-                        GridTrack::Px(48.0),
-                        GridTrack::Fr(1.0),
-                        GridTrack::Px(64.0),
-                        GridTrack::Px(88.0),
-                    ],
+                    grid_columns: Self::pdf_columns(),
                     gap: 3.0,
                     ..row(1)
                 },
@@ -118,6 +110,8 @@ impl PageViewer {
                 (7, "Fit", "fit"),
                 (9, "Find", "find"),
                 (10, "Bookmark", "bookmark"),
+                (11, "По ширине", "width"),
+                (13, "Текст страницы", "text"),
             ] {
                 let id = ui.button(
                     toolbar,
@@ -135,6 +129,24 @@ impl PageViewer {
                         ..Default::default()
                     },
                 )?;
+                if let Some(icon) = match action {
+                    "previous" => Some(crate::IconSymbol::ChevronLeft),
+                    "next" => Some(crate::IconSymbol::ChevronRight),
+                    "zoom-in" => Some(crate::IconSymbol::Add),
+                    "zoom-out" => Some(crate::IconSymbol::Remove),
+                    _ => None,
+                } {
+                    ui.set_label(id, "")?;
+                    ui.set_automation_name(id, title)?;
+                    ui.set_button_icon(id, Some(crate::ButtonIcon::new(icon)))?;
+                    ui.set_button_style(
+                        id,
+                        crate::ButtonStyle {
+                            padding: Some(Edges::all(6.)),
+                            ..Default::default()
+                        },
+                    )?;
+                }
                 actions.push((id, action));
             }
             let page_number = ui.text_box(
@@ -303,6 +315,8 @@ impl PageViewer {
                 pdf: None,
                 page: 0,
                 zoom: None,
+                fit_width: false,
+                text_visible: false,
                 offset: Point::ZERO,
                 actions,
                 thumbnails,
@@ -315,6 +329,7 @@ impl PageViewer {
                 last_text_page: None,
                 field_loaded: String::new(),
             };
+            viewer.configure_mode(ui)?;
             viewer.update_text(ui)?;
             Ok(viewer)
         })();
@@ -322,6 +337,113 @@ impl PageViewer {
             let _ = ui.remove(root);
         }
         result
+    }
+    fn pdf_columns() -> Vec<GridTrack> {
+        vec![
+            GridTrack::Px(50.0),
+            GridTrack::Px(50.0),
+            GridTrack::Px(60.0),
+            GridTrack::Px(52.0),
+            GridTrack::Px(46.0),
+            GridTrack::Px(46.0),
+            GridTrack::Px(48.0),
+            GridTrack::Fr(1.0),
+            GridTrack::Px(64.0),
+            GridTrack::Px(88.0),
+        ]
+    }
+    fn set_part(
+        ui: &mut Controls,
+        id: WidgetId,
+        visible: bool,
+        edit: impl FnOnce(&mut LayoutStyle),
+    ) -> Result<(), ControlError> {
+        let mut props = ui
+            .runtime
+            .tree()
+            .node(id)
+            .ok_or_else(|| err("Missing viewer part"))?
+            .props
+            .clone();
+        props.visible = visible;
+        props.collapsed = !visible;
+        edit(&mut props.style);
+        if ui
+            .runtime
+            .tree()
+            .node(id)
+            .is_some_and(|node| node.props != props)
+        {
+            ui.runtime.apply(Mutation::SetProps { node: id, props })?;
+        }
+        Ok(())
+    }
+
+    // PDF commands retain their editor identities when a preview is replaced by a PDF.
+    fn configure_mode(&self, ui: &mut Controls) -> Result<(), ControlError> {
+        let pdf = self.pdf.is_some();
+        let toolbar = ui
+            .runtime
+            .tree()
+            .parent(self.parts.search)
+            .ok_or_else(|| err("Toolbar removed"))?;
+        let fields = ui
+            .runtime
+            .tree()
+            .parent(self.parts.field_value)
+            .ok_or_else(|| err("Fields removed"))?;
+        Self::set_part(ui, fields, pdf, |_| {})?;
+        Self::set_part(ui, self.parts.search, pdf, |_| {})?;
+        Self::set_part(ui, self.parts.page_text, pdf || self.text_visible, |_| {})?;
+        let mut style = ui
+            .runtime
+            .tree()
+            .node(self.parts.root)
+            .unwrap()
+            .props
+            .style
+            .clone();
+        style.grid_rows[2] = GridTrack::Px(if pdf { 38. } else { 0. });
+        style.grid_rows[3] = GridTrack::Px(if pdf || self.text_visible { 40. } else { 0. });
+        ui.runtime.apply(Mutation::SetStyle {
+            node: self.parts.root,
+            style,
+        })?;
+        Self::set_part(ui, toolbar, true, |style| {
+            // Retain the same column numbers for the common actions in both modes.
+            style.grid_columns = if pdf {
+                Self::pdf_columns()
+            } else {
+                vec![
+                    GridTrack::Px(40.),
+                    GridTrack::Px(40.),
+                    GridTrack::Px(58.),
+                    GridTrack::Px(94.),
+                    GridTrack::Px(40.),
+                    GridTrack::Px(40.),
+                    GridTrack::Px(102.),
+                    GridTrack::Px(0.),
+                    GridTrack::Px(0.),
+                    GridTrack::Px(0.),
+                    GridTrack::Px(112.),
+                    GridTrack::Fr(1.),
+                    GridTrack::Px(148.),
+                ]
+            };
+        })?;
+        for &(id, action) in &self.actions {
+            match action {
+                "find" | "bookmark" => Self::set_part(ui, id, pdf, |_| {})?,
+                "width" | "text" => Self::set_part(ui, id, !pdf, |_| {})?,
+                "goto" => ui.set_label(id, if pdf { "Go" } else { "Перейти" })?,
+                "fit" => {
+                    ui.set_label(id, if pdf { "Fit" } else { "Вписать" })?;
+                    ui.set_automation_name(id, "Fit")?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
     pub fn document(&self) -> &PrintDocument {
         &self.document
@@ -352,6 +474,7 @@ impl PageViewer {
         self.bump()?;
         self.pdf = Some(pdf);
         self.document = document;
+        self.configure_mode(ui)?;
         self.page = 0;
         self.field = 0;
         self.bookmark = 0;
@@ -406,17 +529,52 @@ impl PageViewer {
         ui.set_editor_value(self.parts.field_value, &self.field_loaded)?;
         Ok(())
     }
+    const MARGIN: f32 = 16.;
     fn effective_zoom(&self, bounds: Rect) -> f32 {
         let page = &self.document.pages()[self.page];
         self.zoom.unwrap_or_else(|| {
-            ((bounds.width - 16.0) / page.size.width)
-                .min((bounds.height - 16.0) / page.size.height)
-                .clamp(0.01, 4.0)
+            let width = (bounds.width - 2. * Self::MARGIN) / page.size.width;
+            let height = (bounds.height - 2. * Self::MARGIN) / page.size.height;
+            if self.fit_width {
+                width
+            } else {
+                width.min(height)
+            }
+            .clamp(0.01, 4.)
         })
     }
-    fn zoom_by(&mut self, ui: &Controls, factor: f32) {
+    fn centered_origin(&self, bounds: Rect, scale: f32) -> Point {
+        let size = self.document.pages()[self.page].size;
+        Point::new(
+            bounds.x + ((bounds.width - size.width * scale) * 0.5).max(Self::MARGIN),
+            bounds.y + ((bounds.height - size.height * scale) * 0.5).max(Self::MARGIN),
+        )
+    }
+    fn limit_offset(&self, bounds: Rect, scale: f32, offset: Point) -> Point {
+        let size = self.document.pages()[self.page].size;
+        let limit =
+            |extent: f32, viewport: f32| (extent * scale + Self::MARGIN * 2. - viewport).max(0.);
+        Point::new(
+            offset.x.clamp(0., limit(size.width, bounds.width)),
+            offset.y.clamp(0., limit(size.height, bounds.height)),
+        )
+    }
+    fn zoom_by(&mut self, ui: &Controls, factor: f32, pointer: Option<Point>) {
         if let Some(bounds) = ui.runtime.bounds(self.parts.canvas) {
-            self.zoom = Some((self.effective_zoom(bounds) * factor).clamp(0.01, 4.0));
+            let at = pointer.unwrap_or(Point::new(
+                bounds.x + bounds.width * 0.5,
+                bounds.y + bounds.height * 0.5,
+            ));
+            let old = self.effective_zoom(bounds);
+            let scale = (old * factor).clamp(0.01, 4.);
+            let origin = self.centered_origin(bounds, old);
+            let target = self.centered_origin(bounds, scale);
+            let offset = Point::new(
+                target.x - at.x + (at.x - origin.x + self.offset.x) * scale / old,
+                target.y - at.y + (at.y - origin.y + self.offset.y) * scale / old,
+            );
+            self.zoom = Some(scale);
+            self.offset = self.limit_offset(bounds, scale, offset);
         }
     }
     pub fn set_page(&mut self, ui: &mut Controls, page: usize) -> Result<(), ControlError> {
@@ -500,9 +658,22 @@ impl PageViewer {
                     page.checked_sub(1).ok_or_else(|| err("Pages start at 1"))?,
                 )?;
             }
-            "zoom-in" => self.zoom_by(ui, 1.25),
-            "zoom-out" => self.zoom_by(ui, 1.0 / 1.25),
-            "fit" => {
+            "zoom-in" => self.zoom_by(ui, 1.25, None),
+            "zoom-out" => self.zoom_by(ui, 1.0 / 1.25, None),
+            "text" if self.pdf.is_none() => {
+                self.text_visible = !self.text_visible;
+                self.configure_mode(ui)?;
+                ui.set_label(
+                    id,
+                    if self.text_visible {
+                        "Скрыть текст"
+                    } else {
+                        "Текст страницы"
+                    },
+                )?;
+            }
+            "width" | "fit" => {
+                self.fit_width = action == "width";
                 self.zoom = None;
                 self.offset = Point::ZERO;
             }
@@ -617,7 +788,7 @@ impl PageViewer {
                         return Ok(false);
                     }
                     let scale = if delta.y < 0.0 { 1.1 } else { 1.0 / 1.1 };
-                    self.zoom_by(ui, scale);
+                    self.zoom_by(ui, scale, Some(*position));
                 } else if modifiers.shift {
                     self.offset.x =
                         (f64::from(self.offset.x) + f64::from(delta.x) + f64::from(delta.y))
@@ -655,21 +826,52 @@ impl PageViewer {
         if let Some(bounds) = ui.runtime.bounds(self.parts.canvas) {
             let page = &self.document.pages()[self.page];
             let scale = self.effective_zoom(bounds);
-            self.offset.x = self
-                .offset
-                .x
-                .min((page.size.width * scale - bounds.width + 16.0).max(0.0));
-            self.offset.y = self
-                .offset
-                .y
-                .min((page.size.height * scale - bounds.height + 16.0).max(0.0));
-            let origin = Point::new(
-                bounds.x + 8.0 + (bounds.width - 16.0 - page.size.width * scale).max(0.0) / 2.0
-                    - self.offset.x,
-                bounds.y + 8.0 - self.offset.y,
-            );
+            self.offset = self.limit_offset(bounds, scale, self.offset);
+            let base = self.centered_origin(bounds, scale);
+            let origin = Point::new(base.x - self.offset.x, base.y - self.offset.y);
             let mut scene = Scene::default();
-            scene.fill(bounds, tokens.canvas);
+            let theme = ui.theme();
+            let chrome = theme.chrome();
+            let desk = if theme.is_high_contrast() {
+                tokens.canvas
+            } else if theme.is_dark() {
+                Color::rgb(24, 26, 30)
+            } else {
+                Color::rgb(229, 233, 239)
+            };
+            scene.fill(bounds, desk);
+            let paper = Rect::new(
+                origin.x,
+                origin.y,
+                page.size.width * scale,
+                page.size.height * scale,
+            );
+            if paper.intersection(bounds).is_some() {
+                // Keep the shadow and paper backing outside the printable scene.
+                scene.rounded_surface(
+                    paper,
+                    bounds,
+                    0.,
+                    Color::rgb(255, 255, 255),
+                    (!theme.is_high_contrast()).then_some(SurfaceShadow {
+                        offset: Point::new(0., 2.),
+                        blur: 6.,
+                        opacity: 0.18,
+                    }),
+                );
+                scene.rounded_stroke(
+                    Rect::new(
+                        paper.x - 1.,
+                        paper.y - 1.,
+                        paper.width + 2.,
+                        paper.height + 2.,
+                    ),
+                    bounds,
+                    0.,
+                    1.,
+                    chrome.control_border,
+                );
+            }
             scene
                 .append_view(
                     &transform_page(&page.scene, scale, origin, bounds).map_err(err)?,
@@ -707,49 +909,144 @@ impl PageViewer {
                     );
                 }
             }
+            let focused = ui.runtime.focused() == Some(self.parts.canvas);
+            scene.rounded_stroke(
+                bounds,
+                bounds,
+                0.,
+                if focused { 2. } else { 1. },
+                if focused {
+                    tokens.focus
+                } else {
+                    chrome.surface_border
+                },
+            );
             ui.set_custom_scene(self.parts.canvas, scene)?;
         }
-        for (index, id) in self.thumbnails.iter().enumerate() {
+        for (index, &id) in self.thumbnails.iter().enumerate() {
             let number = self.page / 4 * 4 + index;
-            ui.set_enabled(*id, number < self.document.pages().len())?;
-            if let Some(bounds) = ui.runtime.bounds(*id) {
-                let mut scene = Scene::default();
-                scene.fill(bounds, tokens.canvas);
-                if let Some(page) = self.document.pages().get(number) {
-                    let scale = ((bounds.width - 8.0) / page.size.width)
-                        .min((bounds.height - 8.0) / page.size.height)
-                        .clamp(0.01, 1.0);
-                    scene
-                        .append_view(
-                            &transform_page(
-                                &page.scene,
-                                scale,
-                                Point::new(bounds.x + 4.0, bounds.y + 4.0),
-                                bounds,
-                            )
-                            .map_err(err)?,
-                            Point::ZERO,
-                            bounds,
-                        )
-                        .map_err(err)?;
-                    if number == self.page {
-                        scene.rounded_stroke(bounds, bounds, 0.0, 2.0, tokens.focus);
-                    }
-                }
-                ui.set_custom_scene(*id, scene)?;
-                ui.set_automation_name(*id, format!("Page {} thumbnail", number + 1))?;
+            let page = self.document.pages().get(number);
+            Self::set_part(ui, id, page.is_some(), |_| {})?;
+            let Some(page) = page else { continue };
+            let Some(bounds) = ui.runtime.bounds(id) else {
+                continue;
+            };
+            if bounds.width <= 0. || bounds.height <= 0. {
+                continue;
             }
+            let mut scene = Scene::default();
+            let active = number == self.page;
+            let theme = ui.theme();
+            let chrome = theme.chrome();
+            let state = ui.button_visual_state(id).unwrap_or_default();
+            let radius = theme.metrics().control_radius;
+            let bg = if active && !theme.is_high_contrast() {
+                theme.selection_fill(state.hovered, state.pressed)
+            } else if state.hovered {
+                tokens.hover
+            } else {
+                chrome.card_surface
+            };
+            scene.rounded_fill(bounds, bounds, radius, bg);
+            let edge = if active {
+                tokens.focus
+            } else {
+                chrome.surface_border
+            };
+            scene.rounded_stroke(bounds, bounds, radius, if active { 2. } else { 1. }, edge);
+            if state.focused {
+                scene.rounded_stroke(
+                    Rect::new(
+                        bounds.x + 3.,
+                        bounds.y + 3.,
+                        bounds.width - 6.,
+                        bounds.height - 6.,
+                    ),
+                    bounds,
+                    radius,
+                    1.,
+                    tokens.text,
+                );
+            }
+            let caption = if bounds.height >= 60. { 22. } else { 0. };
+            if bounds.width > 16. && bounds.height > caption + 16. {
+                let scale = ((bounds.width - 16.) / page.size.width)
+                    .min((bounds.height - caption - 16.) / page.size.height)
+                    .clamp(0.01, 1.);
+                let paper = Rect::new(
+                    bounds.x + (bounds.width - page.size.width * scale) * 0.5,
+                    bounds.y + (bounds.height - caption - page.size.height * scale) * 0.5,
+                    page.size.width * scale,
+                    page.size.height * scale,
+                );
+                let origin = Point::new(paper.x, paper.y);
+                let area = Rect::new(
+                    bounds.x + 6.,
+                    bounds.y + 6.,
+                    bounds.width - 12.,
+                    bounds.height - caption - 12.,
+                );
+                scene.rounded_fill(paper, area, 0., Color::rgb(255, 255, 255));
+                scene
+                    .append_view(
+                        &transform_page(&page.scene, scale, origin, area).map_err(err)?,
+                        Point::ZERO,
+                        area,
+                    )
+                    .map_err(err)?;
+                scene.rounded_stroke(paper, area, 0., 1., chrome.surface_border);
+            }
+            if caption > 0. {
+                let mut run = TextRun::new(
+                    (number + 1).to_string(),
+                    Rect::new(
+                        bounds.x,
+                        bounds.y + bounds.height - caption - 2.,
+                        bounds.width,
+                        caption,
+                    ),
+                    if active { tokens.focus } else { tokens.text },
+                    13.,
+                );
+                run.align = TextAlign::Center;
+                run.wrap = false;
+                run.clip = bounds;
+                scene.text(run);
+            }
+            ui.set_custom_scene(id, scene)?;
+            ui.set_automation_name(id, format!("Page {} thumbnail", number + 1))?;
         }
         let warnings = self.pdf.as_ref().map_or(0, |p| p.diagnostics().len());
+        let zoom = ui
+            .runtime
+            .bounds(self.parts.canvas)
+            .map_or(1., |b| self.effective_zoom(b));
         ui.set_label(
             self.parts.status,
-            format!(
-                "Page {}/{} · {} search matches · {} diagnostics",
-                self.page + 1,
-                self.document.pages().len(),
-                self.matches.len(),
-                warnings
-            ),
+            if self.pdf.is_none() {
+                let mode = if self.zoom.is_some() {
+                    ""
+                } else if self.fit_width {
+                    " · По ширине"
+                } else {
+                    " · Вся страница"
+                };
+                format!(
+                    "Страница {} из {}    ·    Масштаб {:.0} %{}",
+                    self.page + 1,
+                    self.document.pages().len(),
+                    zoom * 100.,
+                    mode
+                )
+            } else {
+                format!(
+                    "Page {}/{} · {} search matches · {} diagnostics",
+                    self.page + 1,
+                    self.document.pages().len(),
+                    self.matches.len(),
+                    warnings
+                )
+            },
         )?;
         ui.set_automation_name(
             self.parts.canvas,
@@ -760,6 +1057,19 @@ impl PageViewer {
             ),
         )?;
         for (id, action) in &self.actions {
+            if matches!(*action, "previous" | "next") {
+                let enabled = if *action == "previous" {
+                    self.page > 0
+                } else {
+                    self.page + 1 < self.document.pages().len()
+                };
+                if ui
+                    .button_visual_state(*id)
+                    .is_some_and(|s| s.enabled != enabled)
+                {
+                    ui.set_enabled(*id, enabled)?;
+                }
+            }
             if matches!(*action, "field-next" | "field-apply") {
                 ui.set_enabled(
                     *id,

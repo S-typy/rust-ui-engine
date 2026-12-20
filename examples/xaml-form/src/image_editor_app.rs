@@ -419,24 +419,16 @@ fn open_web_link(url: &str) -> Result<(), String> {
         .map_err(err)
 }
 fn sample() -> Result<Bitmap, String> {
-    let mut p = Vec::with_capacity(320 * 180 * 4);
-    for y in 0..180 {
-        for x in 0..320 {
-            p.extend_from_slice(&[
-                (x * 255 / 319) as u8,
-                (y * 255 / 179) as u8,
-                170,
-                if x < 80 {
-                    0
-                } else if x < 160 {
-                    128
-                } else {
-                    255
-                },
-            ]);
-        }
-    }
-    Bitmap::new_rgba8(320, 180, p).map_err(err)
+    let source = ImageSource::from_bytes(
+        crate::visual_model::POSTCARD.as_bytes().to_vec(),
+        rust_desktop_ui_images::ImageFormat::Svg,
+    )
+    .map_err(err)?;
+    Ok(source
+        .decode(DecodeOptions::default())
+        .map_err(err)?
+        .bitmap()
+        .clone())
 }
 fn atomic_save(path: &Path, bytes: &[u8], alive: &AtomicBool) -> Result<(), String> {
     if bytes.len() > rust_desktop_ui_images::MAX_IMAGE_SOURCE_BYTES {

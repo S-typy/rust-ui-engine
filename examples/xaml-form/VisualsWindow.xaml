@@ -38,22 +38,26 @@
           </StackPanel>
         </GroupBox>
         <GroupBox Grid.Column="1" Header="Изображения" Appearance="Card">
-          <StackPanel Spacing="8">
-            <Image x:Name="Landscape" Source="Landscape" Height="128" Stretch="Uniform" AutomationName="Горный пейзаж"/>
-            <TextBlock Text="Uniform · сохранение пропорций" FontSize="12" TextTone="Secondary"/>
-            <StackPanel Orientation="Horizontal" Spacing="12" Height="86">
-              <Image x:Name="Crop" Source="Landscape" Width="82" Height="82" Stretch="UniformToFill" AutomationName="Кадрированный пейзаж"/>
-              <Image x:Name="Compass" Source="Compass" Width="64" Height="64" AutomationName="Компас"/>
-              <Image Source="Compass" Width="48" Height="48" Opacity="0.45" AutomationName="Полупрозрачный компас"/>
-            </StackPanel>
-            <TextBlock Text="Crop · currentColor · прозрачность" FontSize="12" TextTone="Secondary"/>
-            <StackPanel Orientation="Horizontal" Spacing="12" Height="64">
-              <Image x:Name="RasterNearest" Source="Checker" Width="64" Height="64" Sampling="Nearest" AutomationName="Растр без сглаживания"/>
-              <Image x:Name="RasterLinear" Source="Checker" Width="64" Height="64" Sampling="Linear" AutomationName="Растр со сглаживанием"/>
-              <Image x:Name="Broken" Source="Broken" Width="48" Height="48" AutomationName="Повреждённое изображение"/>
-            </StackPanel>
-            <TextBlock Text="PNG · nearest / linear · ошибка ресурса" FontSize="12" TextTone="Secondary"/>
-            <StackPanel Orientation="Horizontal" Spacing="12" Height="32">
+          <StackPanel Spacing="10">
+            <Image x:Name="Landscape" Source="Postcard" Height="152" HorizontalAlignment="Center" Stretch="Uniform" AutomationName="Горное озеро"/>
+            <TextBlock Text="С сохранением пропорций" FontSize="13" TextTone="Secondary"/>
+            <Separator/>
+            <Grid Height="78">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Image x:Name="Crop" Source="Postcard" Width="76" Height="76" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationName="Фрагмент пейзажа"/>
+              <Image Grid.Column="1" x:Name="Compass" Source="Compass" Width="56" Height="56" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationName="Компас"/>
+              <Image Grid.Column="2" Source="Compass" Width="56" Height="56" Opacity="0.45" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationName="Полупрозрачный компас"/>
+            </Grid>
+            <TextBlock Text="Кадрирование, цвет темы и прозрачность" FontSize="13" TextTone="Secondary" TextWrapping="Wrap"/>
+            <Separator/>
+            <Grid Height="64">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Image x:Name="RasterNearest" Source="Checker" Width="64" Height="64" HorizontalAlignment="Center" Sampling="Nearest" AutomationName="Растр без сглаживания"/>
+              <Image Grid.Column="1" x:Name="RasterLinear" Source="Checker" Width="64" Height="64" HorizontalAlignment="Center" Sampling="Linear" AutomationName="Растр со сглаживанием"/>
+              <Image Grid.Column="2" x:Name="Broken" Source="Broken" Width="64" Height="64" HorizontalAlignment="Center" AutomationName="Повреждённое изображение"/>
+            </Grid>
+            <TextBlock Text="Пиксели, сглаживание и ошибка загрузки" FontSize="13" TextTone="Secondary" TextWrapping="Wrap"/>
+            <StackPanel Orientation="Horizontal" Spacing="12" Height="28" HorizontalAlignment="Center">
               <Icon Symbol="Save" Width="28"/><Icon Symbol="Edit" Width="28"/><Icon Symbol="Check" Width="28"/><Icon Symbol="Pin" Width="28"/>
             </StackPanel>
           </StackPanel>
