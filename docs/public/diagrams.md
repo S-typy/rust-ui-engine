@@ -78,3 +78,18 @@ add a native graph/connection accessibility pattern. The example is
 JSON round trips in application memory and do not write a file.
 The list shows compact coordinates rounded to two decimal places while each
 selectable row retains its complete, unrounded accessible name and connections.
+
+## Diagram presentation
+
+The dot grid follows the world origin during pan and adjusts its spacing on
+zoom. At overview scales the canvas omits fine details including text on small
+nodes. The list still exposes the full descriptions. Direction arrows follow
+the last nonzero segment. They need enough room at the destination and a
+zoom of at least 0.35. Captions need a free segment and a zoom of at least 0.5.
+
+Selecting a node highlights its unblocked connections. A selected ellipse
+keeps its elliptical outline. Port indicators and the resize handle are
+reserved for editable nodes. A locked node or a diagram in read-only mode
+retains selection without a resize target. In the example, Shift+click selects
+additional nodes. Connect becomes available for two selected nodes. The
+toolbar wraps to the available width.

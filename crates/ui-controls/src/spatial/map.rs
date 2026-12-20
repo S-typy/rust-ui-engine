@@ -379,18 +379,39 @@ impl Map {
         )?;
         self.set_view(center, zoom)
     }
+    fn marker_area(b: Rect) -> Rect {
+        Rect::new(b.x, b.y, b.width, (b.height - 24.).max(0.))
+    }
+
+    fn visible_markers(&self, b: Rect) -> Result<Vec<(usize, Point)>, SpatialError> {
+        let area = Self::marker_area(b);
+        let mut points = Vec::new();
+        for (i, marker) in self.markers.iter().enumerate() {
+            let c = self.screen_point(marker.position, b)?;
+            if Rect::new(c.x - 14., c.y - 14., 28., 28.)
+                .intersection(area)
+                .is_some()
+            {
+                points.push((i, c));
+            }
+        }
+        Ok(points)
+    }
+
+    /// The painted label selects the same marker as its dot. The attribution is inert.
     pub fn hit_test(&self, p: Point, b: Rect) -> Option<u64> {
-        if !b.contains(p.x, p.y) || p.y >= b.y + (b.height - 24.0).max(0.0) {
+        let area = Self::marker_area(b);
+        if !area.contains(p.x, p.y) {
             return None;
         }
-        self.markers
-            .iter()
-            .rev()
-            .find(|m| {
-                self.screen_point(m.position, b)
-                    .is_ok_and(|c| distance(c, p) <= 8.0)
-            })
-            .map(|m| m.id)
+        let points = self.visible_markers(b).ok()?;
+        if let Some(&(i, _)) = points.iter().rev().find(|(_, c)| distance(*c, p) <= 8.) {
+            return Some(self.markers[i].id);
+        }
+        self.marker_labels(&points, area)
+            .into_iter()
+            .find(|(_, label)| label.contains(p.x, p.y))
+            .map(|(i, _)| self.markers[i].id)
     }
     /// Raster tiles follow the Web Mercator XYZ convention. For the alternate
     /// vector projection raster requests are intentionally disabled.
@@ -633,15 +654,126 @@ impl Map {
             selected
         )
     }
-    pub fn paint(
+    /// Place the selected caption first. Never cover another point or the attribution.
+    /// Bound label work independently of the number of drawable markers.
+    fn marker_labels(&self, points: &[(usize, Point)], area: Rect) -> Vec<(usize, Rect)> {
+        let mut placed: Vec<(usize, Rect)> = Vec::new();
+        if area.width < 64. || area.height < 45. {
+            return placed;
+        }
+        let priority = points
+            .iter()
+            .rev()
+            .filter(|(i, _)| Some(self.markers[*i].id) == self.selected);
+        let rest = points
+            .iter()
+            .rev()
+            .filter(|(i, _)| Some(self.markers[*i].id) != self.selected);
+        for &(i, c) in priority.chain(rest).take(128) {
+            let marker = &self.markers[i];
+            if marker.label.is_empty() || !area.contains(c.x, c.y) {
+                continue;
+            }
+            let w = (marker.label.chars().count() as f32 * 7.4 + 20.)
+                .clamp(42., 202.)
+                .min(area.width - 8.);
+            let h = 26.;
+            let min = area.x + 4.;
+            let x = (c.x - w * 0.5).clamp(min, (area.x + area.width - w - 4.).max(min));
+            let on_left = c.x < area.x + area.width * 0.5;
+            let (left, right) = (c.x - w - 14., c.x + 14.);
+            let sides = if on_left {
+                [left, right]
+            } else {
+                [right, left]
+            };
+            let above = c.y - h - 15.;
+            let below = c.y + 15.;
+            let vertical = if c.y < area.y + area.height * 0.5 {
+                [above, below]
+            } else {
+                [below, above]
+            };
+            let mut candidates = [
+                (x, vertical[0]),
+                (sides[0], c.y - h * 0.5),
+                (x, vertical[1]),
+                (sides[1], c.y - h * 0.5),
+            ];
+            // Prefer the side facing away from the centre of the viewport.
+            if (c.x - area.x - area.width * 0.5).abs() > (c.y - area.y - area.height * 0.5).abs() {
+                candidates.swap(0, 1);
+                if (c.x - area.x - area.width * 0.5).abs() > area.width * 0.25 {
+                    candidates.swap(1, 2);
+                }
+            }
+            for (x, y) in candidates {
+                let r = Rect::new(x, y, w, h);
+                if x < area.x + 3.
+                    || x + w > area.x + area.width - 3.
+                    || y < area.y + 3.
+                    || y + h > area.y + area.height - 3.
+                {
+                    continue;
+                }
+                let gutter = Rect::new(x - 3., y - 3., w + 6., h + 6.);
+                if placed
+                    .iter()
+                    .any(|(_, b)| gutter.intersection(*b).is_some())
+                    || points.iter().any(|(_, p)| {
+                        gutter
+                            .intersection(Rect::new(p.x - 10., p.y - 10., 20., 20.))
+                            .is_some()
+                    })
+                {
+                    continue;
+                }
+                placed.push((i, r));
+                break;
+            }
+            if placed.len() >= 48 {
+                break;
+            }
+        }
+        placed
+    }
+
+    fn backdrop(
         &self,
         scene: &mut Scene,
         b: Rect,
         clip: Rect,
         p: SpatialPalette,
     ) -> Result<(), SpatialError> {
-        valid_viewport(b)?;
-        scene.rounded_fill(b, clip, 6.0, p.background);
+        if self.projection == MapProjection::Equirectangular {
+            // A geographic graticule stays attached to the vector projection.
+            let (cx, cy) = self.projection.project(self.center)?;
+            let world = self.world_size() as f32;
+            let grid = tint(p.background, p.muted, 0.22);
+            for (origin, span, center, period, vertical) in [
+                (b.x, b.width, cx, 360., true),
+                (b.y, b.height, cy, 180., false),
+            ] {
+                let mut step = world * 30. / period;
+                while step > 155. {
+                    step *= 0.5;
+                }
+                while step < 55. {
+                    step *= 2.;
+                }
+                let mut offset = (span * 0.5 - (center * world as f64) as f32).rem_euclid(step);
+                while offset < span {
+                    let pos = origin + offset;
+                    let (a, z) = if vertical {
+                        (Point::new(pos, b.y), Point::new(pos, b.y + b.height))
+                    } else {
+                        (Point::new(b.x, pos), Point::new(b.x + b.width, pos))
+                    };
+                    line(scene, a, z, clip, 1., grid);
+                    offset += step;
+                }
+            }
+        }
         for tile in self.visible_tiles(b)? {
             if let Some(TileEntry {
                 value: MapTileResult::Ready(bitmap),
@@ -652,78 +784,146 @@ impl Map {
                 image.clip = clip;
                 scene.image(image);
             } else {
-                scene.rounded_stroke(tile.bounds, clip, 0.0, 1.0, p.border);
-                let text = if self.pending.contains_key(&tile.key) {
-                    "Loading tile"
+                let pending = self.pending.contains_key(&tile.key);
+                let shade = if (tile.key.x + tile.key.y) % 2 == 0 {
+                    0.32
                 } else {
-                    "Missing tile"
+                    0.68
                 };
-                label(
-                    scene,
-                    text,
-                    Rect::new(tile.bounds.x + 8.0, tile.bounds.y + 8.0, 140.0, 22.0),
-                    clip,
-                    p.muted,
-                    11.0,
-                );
-            }
-        }
-        for vector in &self.vectors {
-            for pair in vector.vertices.windows(2) {
-                let a = self.screen_point(pair[0], b)?;
-                let c = self.screen_point(pair[1], b)?;
-                // Split at wrap boundaries instead of drawing across the entire world.
-                if (a.x - c.x).abs() <= self.world_size() as f32 * 0.5 {
-                    line(scene, a, c, clip, 2.5, p.accent);
+                scene.rounded_fill(tile.bounds, clip, 0., tint(p.background, p.surface, shade));
+                scene.rounded_stroke(tile.bounds, clip, 0., 1., tint(p.background, p.muted, 0.18));
+                // A tile can span different languages and applications. Keep the
+                // repeated fallback neutral and expose the reason in diagnostics.
+                let origin = Point::new(tile.bounds.x + 14., tile.bounds.y + 14.);
+                let ink = tint(p.background, p.muted, 0.64);
+                if pending {
+                    for dx in [0., 5., 10.] {
+                        scene.ellipse(Rect::new(origin.x + dx, origin.y, 3., 3.), clip, None, ink);
+                    }
+                } else {
+                    scene.rounded_stroke(
+                        Rect::new(origin.x, origin.y, 16., 12.),
+                        clip,
+                        2.,
+                        1.3,
+                        ink,
+                    );
+                    line(
+                        scene,
+                        Point::new(origin.x + 1., origin.y + 11.),
+                        Point::new(origin.x + 15., origin.y + 1.),
+                        clip,
+                        1.3,
+                        ink,
+                    );
                 }
             }
         }
-        for marker in &self.markers {
-            let c = self.screen_point(marker.position, b)?;
-            let bounds = Rect::new(c.x - 8.0, c.y - 8.0, 16.0, 16.0);
-            scene.rounded_fill(bounds, clip, 8.0, p.accent);
-            scene.rounded_stroke(
-                bounds,
-                clip,
-                8.0,
-                if self.selected == Some(marker.id) {
-                    3.0
+        Ok(())
+    }
+
+    pub fn paint(
+        &self,
+        scene: &mut Scene,
+        b: Rect,
+        clip: Rect,
+        p: SpatialPalette,
+    ) -> Result<(), SpatialError> {
+        valid_viewport(b)?;
+        let Some(clip) = clip.intersection(b) else {
+            return Ok(());
+        };
+        scene.rounded_fill(b, clip, 0., p.background);
+        let area = Self::marker_area(b);
+        if let Some(content) = area.intersection(clip) {
+            self.backdrop(scene, b, content, p)?;
+            for (index, vector) in self.vectors.iter().enumerate() {
+                let mut segments = Vec::with_capacity(vector.vertices.len() - 1);
+                let mut start = self.screen_point(vector.vertices[0], b)?;
+                for &vertex in &vector.vertices[1..] {
+                    let end = self.screen_point(vertex, b)?;
+                    if (start.x - end.x).abs() <= self.world_size() as f32 * 0.5 {
+                        segments.push(StrokeSegment { start, end });
+                    }
+                    start = end;
+                }
+                let alternative = if p.surface.r > 0.5 {
+                    Color::rgb(166, 70, 12)
                 } else {
-                    1.0
-                },
-                p.surface,
-            );
-            if self.selected == Some(marker.id) {
-                label(
+                    Color::rgb(255, 176, 99)
+                };
+                let ink = if index % 2 == 0 {
+                    p.accent
+                } else {
+                    alternative
+                };
+                for (width, brush) in [(7., p.surface), (3.8, ink)] {
+                    for chunk in segments.chunks(rust_desktop_ui_core::MAX_STROKE_SEGMENTS) {
+                        scene.stroke_path(chunk, content, width, brush);
+                    }
+                }
+            }
+            let points = self.visible_markers(b)?;
+            for &(index, c) in &points {
+                let marker = &self.markers[index];
+                let circle = |r| Rect::new(c.x - r, c.y - r, 2. * r, 2. * r);
+                if self.selected == Some(marker.id) {
+                    scene.ellipse(circle(13.), content, Some(2.), p.accent);
+                }
+                scene.ellipse(circle(8.), content, None, p.surface);
+                scene.ellipse(circle(6.), content, None, p.accent);
+                if self.selected != Some(marker.id) {
+                    scene.ellipse(circle(2.4), content, None, p.surface);
+                }
+            }
+            for (i, bounds) in self.marker_labels(&points, area) {
+                let selected = self.selected == Some(self.markers[i].id);
+                let (fill, ink) = if selected {
+                    (p.accent, crate::Theme::on_fill(p.accent))
+                } else {
+                    (p.surface, p.foreground)
+                };
+                scene.rounded_surface(bounds, content, 7., fill, elevation());
+                scene.rounded_stroke(
+                    bounds,
+                    content,
+                    7.,
+                    1.,
+                    if selected { p.accent } else { p.border },
+                );
+                caption(
                     scene,
-                    &marker.label,
-                    Rect::new(c.x + 12.0, c.y - 12.0, 240.0, 24.0),
-                    clip,
-                    p.foreground,
-                    13.0,
+                    &self.markers[i].label,
+                    Rect::new(bounds.x + 5., bounds.y, bounds.width - 10., bounds.height),
+                    content,
+                    ink,
+                    12.,
+                    if selected { 600 } else { 500 },
                 );
             }
         }
-        let footer = Rect::new(
-            b.x,
-            b.y + (b.height - 24.0).max(0.0),
-            b.width,
-            24.0f32.min(b.height),
+        let footer = Rect::new(b.x, b.y + area.height, b.width, b.height.min(24.));
+        scene.rounded_fill(footer, clip, 0., p.surface);
+        scene.rounded_fill(
+            Rect::new(footer.x, footer.y, footer.width, 1.),
+            clip,
+            0.,
+            p.border,
         );
-        scene.rounded_fill(footer, clip, 0.0, p.surface);
         label(
             scene,
             &self.provider.attribution,
             Rect::new(
-                footer.x + 6.0,
-                footer.y + 2.0,
-                (footer.width - 12.0).max(0.0),
-                20.0,
+                footer.x + 10.,
+                footer.y + 1.,
+                (footer.width - 20.).max(0.),
+                (footer.height - 1.).max(0.),
             ),
             clip,
-            p.foreground,
-            11.0,
+            p.muted,
+            11.,
         );
+        scene.rounded_stroke(b, clip, 0., 1., p.border);
         Ok(())
     }
 }
@@ -737,6 +937,45 @@ mod tests {
     fn bounds() -> Rect {
         Rect::new(10.0, 20.0, 640.0, 400.0)
     }
+    #[test]
+    fn selected_label_wins_in_a_crowd_and_shares_marker_picking() {
+        let mut m = map();
+        let b = bounds();
+        let area = Map::marker_area(b);
+        let markers = (1..=200)
+            .map(|id| MapMarker {
+                id,
+                position: m.center(),
+                label: format!("Marker {id}"),
+            })
+            .collect();
+        m.replace_layers(markers, vec![]).unwrap();
+        m.select(Some(1)).unwrap();
+        let points = m.visible_markers(b).unwrap();
+        let labels = m.marker_labels(&points, area);
+        assert_eq!(labels[0].0, 0);
+        assert!((1..=4).contains(&labels.len()));
+        for (index, &(i, r)) in labels.iter().enumerate() {
+            assert!(r.x >= area.x && r.x + r.width <= area.x + area.width);
+            assert!(r.y >= area.y && r.y + r.height <= area.y + area.height);
+            assert!(
+                labels[..index]
+                    .iter()
+                    .all(|(_, other)| r.intersection(*other).is_none())
+            );
+            assert!(!r.contains(points[0].1.x, points[0].1.y));
+            assert_eq!(
+                m.hit_test(Point::new(r.x + 5., r.y + 5.), b),
+                Some(m.markers[i].id)
+            );
+        }
+        let edge = Rect::new(0.1, 0.2, 70., 96.);
+        let corner = Point::new(edge.x + 2., edge.y + 2.);
+        let small = m.marker_labels(&[(0, corner)], Map::marker_area(edge));
+        assert_eq!(small.len(), 1);
+        assert!(small[0].1.y + small[0].1.height < edge.y + edge.height - 24.);
+    }
+
     #[test]
     fn projection_roundtrip_and_anchor_zoom_agree() {
         let mut m = map();

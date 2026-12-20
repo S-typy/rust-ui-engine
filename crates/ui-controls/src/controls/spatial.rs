@@ -222,6 +222,7 @@ impl Controls {
             return Ok(false);
         };
         if b.width > 0.0 && b.height > 0.0 {
+            let first = self.scene.texts.len();
             state
                 .model
                 .paint(
@@ -231,6 +232,28 @@ impl Controls {
                     SpatialPalette::from_theme(self.theme),
                 )
                 .map_err(error)?;
+            if !matches!(state.model, SpatialCanvasModel::Chart3D(_)) {
+                for run in &mut self.scene.texts[first..] {
+                    let bounds = run.bounds;
+                    let mut fitted = self
+                        .engine
+                        .fit_text(
+                            run,
+                            &[],
+                            rust_desktop_ui_core::TextTrimming::CharacterEllipsis,
+                            Some(1),
+                        )
+                        .map_err(|e| ControlError::Text(e.to_string()))?
+                        .run;
+                    let height = self
+                        .engine
+                        .prepare(&fitted, 1.)
+                        .map_err(|e| ControlError::Text(e.to_string()))?
+                        .height;
+                    fitted.bounds.y += (bounds.height - height).max(0.) * 0.5;
+                    *run = fitted;
+                }
+            }
             if self.runtime.focused() == Some(id) {
                 self.scene
                     .rounded_stroke(b, clip, 6.0, 2.0, self.theme.tokens().focus);

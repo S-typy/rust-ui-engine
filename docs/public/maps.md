@@ -50,21 +50,35 @@ and included in the accessible description. Missing/pending/ready counts,
 cache bytes and the last source error are exposed by `diagnostics`. The footer
 does not select a marker hidden beneath it.
 
-Primary click selects the topmost visible marker; drag pans. The wheel zooms
+Click a marker or its visible caption to select it. A drag pans. The wheel zooms
 around its pointer, Control+arrows pans, Page Up/Down zooms and plain arrows
 navigate markers. `table` returns descriptive records for an accessible
 alternative. The example uses a synchronized ListBox with compact rounded
-coordinates and full-precision accessible names, and a synthetic offline
-tile grid, with explicit missing tiles, search and route fixtures:
-`cargo run -p xaml-form -- --map`.
+coordinates and full-precision accessible names. Run
+`cargo run -p xaml-form -- --map` for the offline example. Its roads, parks and
+water are synthetic. Light and dark tiles use the same world coordinates. A
+theme change refreshes this example's tile cache and preserves the view and
+selection. Search and route results are local fixtures.
 
 `Controls::map_tile_requests` and `complete_map_tile` deliver raster resources
 without cancelling a live pan gesture. Other application replacements use the
-atomic `edit_spatial` API. The current renderer draws polylines and point
-markers; polygon fills, geographic labels collision management, clustering and
-external network adapters are not included.
+atomic `edit_spatial` API. Polygon fills, clustering and external network
+adapters are outside this control.
 
 Escape, capture loss and window focus loss cancel a live pan; completed tile
 resources remain cached. The canvas accessible name includes zoom, selection,
 tile availability and attribution. The example's synchronized list provides
 full marker coordinates for keyboard navigation and Windows Narrator.
+
+## Map presentation
+
+A contrasting stroke separates polylines from the background. The alternate
+projection draws a geographic grid. Pending tiles show three dots and missing
+tiles show a crossed cell. Marker selection adds a ring and highlights the
+caption. The bottom 24 logical pixels are reserved for provider attribution.
+
+`Map::paint` and `Map::hit_test` use the same caption positions. The selected
+marker has priority. The bounded pass considers up to 128 visible candidates
+and places up to 48 captions. Each caption must fit inside the map area and
+clear markers and previously placed captions. On crowded maps, some names
+are available only in the accompanying list. Polylines can pass behind labels.

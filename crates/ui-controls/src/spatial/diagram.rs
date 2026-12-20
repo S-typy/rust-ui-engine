@@ -768,14 +768,14 @@ impl Diagram {
         }
         let mut segments: Vec<_> = points.windows(2).collect();
         segments.sort_by(|a, c| distance(c[0], c[1]).total_cmp(&distance(a[0], a[1])));
-        let desired_width = (caption.chars().count() as f32 * 7.0 + 4.0).clamp(24.0, 180.0);
-        let height = 18.0;
+        let desired_width = (caption.chars().count() as f32 * 7.0 + 16.0).clamp(24.0, 180.0);
+        let height = 22.0;
         for segment in segments {
             let a = segment[0];
             let c = segment[1];
             let length = distance(a, c);
             let horizontal = (a.y - c.y).abs() < 0.01;
-            if length < if horizontal { 32.0 } else { height + 8.0 } {
+            if length < if horizontal { 48.0 } else { height + 8.0 } {
                 continue;
             }
             let width = if horizontal {
@@ -841,6 +841,221 @@ impl Diagram {
         // Painting no caption is preferable to putting it underneath a node.
         None
     }
+    fn paint_grid(&self, scene: &mut Scene, b: Rect, clip: Rect, p: SpatialPalette) {
+        let background = tint(p.surface, p.background, 0.64);
+        scene.rounded_fill(b, clip, 0., background);
+        let mut step = 24. * self.zoom;
+        if step < 8. {
+            return;
+        }
+        // Keep the grid attached to world space and bound the work at overview zoom.
+        while step < 19. || (b.width / step + 1.) * (b.height / step + 1.) > 2000. {
+            step *= 2.;
+        }
+        let mut x = self.pan.x.rem_euclid(step);
+        let dot = tint(background, p.muted, 0.31);
+        while x < b.width {
+            let mut y = self.pan.y.rem_euclid(step);
+            while y < b.height {
+                scene.rounded_fill(
+                    Rect::new(b.x + x - 0.8, b.y + y - 0.8, 1.6, 1.6),
+                    clip,
+                    0.8,
+                    dot,
+                );
+                y += step;
+            }
+            x += step;
+        }
+    }
+
+    fn paint_edge(
+        &self,
+        scene: &mut Scene,
+        edge: &DiagramConnector,
+        b: Rect,
+        clip: Rect,
+        p: SpatialPalette,
+    ) -> Result<Option<(Rect, String, Color)>, SpatialError> {
+        let route = self.route(edge.id)?;
+        let related = [edge.from.node, edge.to.node]
+            .iter()
+            .any(|id| self.selected.contains(id));
+        let ink = if route.blocked {
+            p.muted
+        } else if related {
+            p.accent
+        } else {
+            tint(p.muted, p.accent, 0.36)
+        };
+        let width = if related { 2.6 } else { 1.8 };
+        let segments: Vec<_> = route
+            .points
+            .windows(2)
+            .map(|pair| StrokeSegment {
+                start: self.screen_point(pair[0], b),
+                end: self.screen_point(pair[1], b),
+            })
+            .collect();
+        for chunk in segments.chunks(rust_desktop_ui_core::MAX_STROKE_SEGMENTS) {
+            scene.stroke_path(chunk, clip, width, ink);
+        }
+        // Build the arrow in screen space, using the last nonzero leg even
+        // when a port exit and the end of the detour coincide.
+        if self.zoom >= 0.35
+            && let Some(s) = segments
+                .iter()
+                .rev()
+                .find(|s| distance(s.start, s.end) > 0.01)
+        {
+            let len = distance(s.start, s.end);
+            let dx = (s.end.x - s.start.x) / len;
+            let dy = (s.end.y - s.start.y) / len;
+            let offset = if self.selected.contains(&edge.to.node)
+                && !self.read_only
+                && self
+                    .graph
+                    .node(edge.to.node)
+                    .is_some_and(|node| !node.locked)
+            {
+                5.
+            } else {
+                1.5
+            };
+            let size = (9. * self.zoom).clamp(4., 9.).min((len - offset).max(0.));
+            if size >= 3. {
+                let end = Point::new(s.end.x - dx * offset, s.end.y - dy * offset);
+                let wings = [-0.56, 0.56].map(|sign| StrokeSegment {
+                    start: Point::new(
+                        end.x - size * (dx + dy * sign),
+                        end.y - size * (dy - dx * sign),
+                    ),
+                    end,
+                });
+                scene.stroke_path(&wings, clip, width, ink);
+            }
+        }
+        if self.zoom < 0.5 {
+            return Ok(None);
+        }
+        let text = if route.blocked {
+            format!("{} [route blocked]", edge.label)
+        } else {
+            edge.label.clone()
+        };
+        Ok(self
+            .connector_label_bounds(&route, b, &text)
+            .map(|r| (r, text, if related { p.accent } else { p.foreground })))
+    }
+
+    fn paint_node(
+        &self,
+        scene: &mut Scene,
+        n: &DiagramNode,
+        b: Rect,
+        clip: Rect,
+        p: SpatialPalette,
+    ) {
+        let origin = self.screen_point(Point::new(n.bounds.x, n.bounds.y), b);
+        let r = Rect::new(
+            origin.x,
+            origin.y,
+            n.bounds.width * self.zoom,
+            n.bounds.height * self.zoom,
+        );
+        let Some(inner) = r.intersection(clip) else {
+            return;
+        };
+        let selected = self.selected.contains(&n.id);
+        let full = r.width >= 48. && r.height >= 24.;
+        let accent = match n.shape {
+            DiagramShape::RoundedRectangle => p.accent,
+            DiagramShape::Rectangle => {
+                if p.surface.r > 0.5 {
+                    Color::rgb(104, 75, 180)
+                } else {
+                    Color::rgb(191, 169, 255)
+                }
+            }
+            DiagramShape::Ellipse => {
+                if p.surface.r > 0.5 {
+                    Color::rgb(0, 128, 106)
+                } else {
+                    Color::rgb(93, 220, 180)
+                }
+            }
+        };
+        let face = if selected {
+            tint(p.surface, p.accent, 0.13)
+        } else if full {
+            p.surface
+        } else {
+            tint(p.surface, accent, 0.22)
+        };
+        let outline = if selected {
+            p.accent
+        } else {
+            tint(p.border, accent, 0.50)
+        };
+        let width = if selected { 2.3 } else { 1.2 };
+        if n.shape == DiagramShape::Ellipse {
+            scene.ellipse(r, clip, None, face);
+            scene.ellipse(r, clip, Some(width), outline);
+        } else {
+            let radius = if n.shape == DiagramShape::RoundedRectangle {
+                (10. * self.zoom).min(16.)
+            } else {
+                0.
+            };
+            scene.rounded_surface(r, clip, radius, face, if full { elevation() } else { None });
+            scene.rounded_stroke(r, clip, radius, width, outline);
+            if full {
+                let stripe = (r.height * 0.52).min(44.);
+                scene.rounded_fill(
+                    Rect::new(r.x + 6., r.y + (r.height - stripe) * 0.5, 3., stripe),
+                    inner,
+                    1.5,
+                    if selected { p.accent } else { accent },
+                );
+            }
+        }
+        if full {
+            let pad = if n.shape == DiagramShape::Ellipse {
+                r.width * 0.12
+            } else {
+                12.
+            };
+            let size = (14. * self.zoom).clamp(10., 23.).min(r.height * 0.56);
+            caption(
+                scene,
+                &n.label,
+                Rect::new(r.x + pad, r.y, r.width - 2. * pad, r.height),
+                inner,
+                p.foreground,
+                size,
+                if selected { 650 } else { 550 },
+            );
+        }
+        if selected && !n.locked && !self.read_only {
+            if full {
+                for port in [
+                    DiagramPort::North,
+                    DiagramPort::East,
+                    DiagramPort::South,
+                    DiagramPort::West,
+                ] {
+                    let c = self.screen_point(n.port(port), b);
+                    let ring = Rect::new(c.x - 4., c.y - 4., 8., 8.);
+                    scene.ellipse(ring, clip, None, p.surface);
+                    scene.ellipse(ring, clip, Some(1.7), p.accent);
+                }
+            }
+            let handle = Rect::new(r.x + r.width - 5., r.y + r.height - 5., 10., 10.);
+            scene.rounded_fill(handle, clip, 2., p.accent);
+            scene.rounded_stroke(handle, clip, 2., 1., p.surface);
+        }
+    }
+
     pub fn paint(
         &self,
         scene: &mut Scene,
@@ -849,133 +1064,25 @@ impl Diagram {
         p: SpatialPalette,
     ) -> Result<(), SpatialError> {
         valid_viewport(b)?;
-        scene.rounded_fill(b, clip, 6.0, p.background);
-        let step = 24.0 * self.zoom;
-        if step >= 8.0 {
-            let mut x = b.x + self.pan.x.rem_euclid(step);
-            let mut count = 0;
-            while x < b.x + b.width && count < 4096 {
-                line(
-                    scene,
-                    Point::new(x, b.y),
-                    Point::new(x, b.y + b.height),
-                    clip,
-                    0.5,
-                    p.border,
-                );
-                x += step;
-                count += 1;
-            }
-            let mut y = b.y + self.pan.y.rem_euclid(step);
-            while y < b.y + b.height && count < 4096 {
-                line(
-                    scene,
-                    Point::new(b.x, y),
-                    Point::new(b.x + b.width, y),
-                    clip,
-                    0.5,
-                    p.border,
-                );
-                y += step;
-                count += 1;
+        let Some(clip) = b.intersection(clip) else {
+            return Ok(());
+        };
+        self.paint_grid(scene, b, clip, p);
+        let mut labels = Vec::new();
+        for edge in &self.graph.connectors {
+            if let Some(item) = self.paint_edge(scene, edge, b, clip, p)? {
+                labels.push(item);
             }
         }
-        for e in &self.graph.connectors {
-            let route = self.route(e.id)?;
-            let color = if route.blocked { p.muted } else { p.accent };
-            for pair in route.points.windows(2) {
-                line(
-                    scene,
-                    self.screen_point(pair[0], b),
-                    self.screen_point(pair[1], b),
-                    clip,
-                    2.0,
-                    color,
-                );
-            }
-            if let Some(end) = route.points.last() {
-                let end = self.screen_point(*end, b);
-                scene.rounded_fill(
-                    Rect::new(end.x - 3.0, end.y - 3.0, 6.0, 6.0),
-                    clip,
-                    3.0,
-                    color,
-                );
-            }
-            let caption = if route.blocked {
-                format!("{} [route blocked]", e.label)
-            } else {
-                e.label.clone()
-            };
-            if self.zoom >= 0.5
-                && let Some(bounds) = self.connector_label_bounds(&route, b, &caption)
-            {
-                label(scene, &caption, bounds, clip, color, 11.0);
-            }
+        for (bounds, text, ink) in labels {
+            scene.rounded_fill(bounds, clip, 5., p.surface);
+            scene.rounded_stroke(bounds, clip, 5., 1., p.border);
+            caption(scene, &text, bounds, clip, ink, 12., 400);
         }
         for n in &self.graph.nodes {
-            let origin = self.screen_point(Point::new(n.bounds.x, n.bounds.y), b);
-            let r = Rect::new(
-                origin.x,
-                origin.y,
-                n.bounds.width * self.zoom,
-                n.bounds.height * self.zoom,
-            );
-            if r.intersection(clip).is_none() {
-                continue;
-            }
-            if n.shape == DiagramShape::Ellipse {
-                paint_ellipse(scene, r, clip, p.surface, p.border);
-            } else {
-                let radius = if n.shape == DiagramShape::RoundedRectangle {
-                    8.0 * self.zoom
-                } else {
-                    0.0
-                };
-                scene.rounded_fill(r, clip, radius, p.surface);
-                scene.rounded_stroke(r, clip, radius, 1.0, p.border);
-            }
-            if r.width >= 48.0 && r.height >= 24.0 {
-                label(
-                    scene,
-                    &n.label,
-                    Rect::new(
-                        r.x + 8.0,
-                        r.y + (r.height - 22.0) * 0.5,
-                        (r.width - 16.0).max(0.0),
-                        22.0,
-                    ),
-                    r.intersection(clip).unwrap(),
-                    p.foreground,
-                    (13.0 * self.zoom).clamp(8.0, 26.0),
-                );
-            }
-            if self.selected.contains(&n.id) {
-                scene.rounded_stroke(r, clip, 2.0, 2.0, p.accent);
-                for port in [
-                    DiagramPort::North,
-                    DiagramPort::East,
-                    DiagramPort::South,
-                    DiagramPort::West,
-                ] {
-                    let c = self.screen_point(n.port(port), b);
-                    scene.rounded_fill(
-                        Rect::new(c.x - 3.0, c.y - 3.0, 6.0, 6.0),
-                        clip,
-                        3.0,
-                        p.accent,
-                    );
-                }
-                if !n.locked && !self.read_only {
-                    scene.rounded_fill(
-                        Rect::new(r.x + r.width - 5.0, r.y + r.height - 5.0, 10.0, 10.0),
-                        clip,
-                        1.0,
-                        p.accent,
-                    );
-                }
-            }
+            self.paint_node(scene, n, b, clip, p);
         }
+        scene.rounded_stroke(b, clip, 0., 1., p.border);
         Ok(())
     }
 }
@@ -992,11 +1099,6 @@ fn segment_distance(p: Point, a: Point, b: Point) -> f32 {
         Point::new(a.x + t.clamp(0.0, 1.0) * dx, a.y + t.clamp(0.0, 1.0) * dy),
     )
 }
-fn paint_ellipse(scene: &mut Scene, r: Rect, clip: Rect, fill: Color, border: Color) {
-    scene.ellipse(r, clip, None, fill);
-    scene.ellipse(r, clip, Some(1.0), border);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,6 +1180,44 @@ mod tests {
                 },
                 label: "Connection".into(),
             }],
+        }
+    }
+    #[test]
+    fn directed_selection_respects_lock_and_read_only_handles() {
+        let b = Rect::new(0., 0., 500., 240.);
+        let palette = SpatialPalette::from_theme(crate::Theme::FluentLight);
+        for (locked, readonly) in [(false, false), (false, true), (true, false)] {
+            let mut g = graph();
+            g.nodes[0].locked = locked;
+            g.nodes[0].shape = DiagramShape::Ellipse;
+            let mut d = Diagram::new(g.clone()).unwrap();
+            d.select([1]).unwrap();
+            d.set_read_only(readonly);
+            let mut scene = Scene::default();
+            d.paint(&mut scene, b, b, palette).unwrap();
+            assert_eq!(d.graph(), &g);
+            let editable = !locked && !readonly;
+            assert_eq!(scene.ellipses.len(), if editable { 10 } else { 2 });
+            let corner = d.screen_point(Point::new(120., 60.), b);
+            assert_eq!(
+                d.hit_test(corner, b) == Some(DiagramHit::Resize(1)),
+                editable
+            );
+            assert_eq!(scene.stroke_paths.len(), 2);
+            assert!(
+                scene
+                    .stroke_paths
+                    .iter()
+                    .all(|path| path.color == palette.accent)
+            );
+            let arrow = &scene.stroke_paths[1].segments;
+            assert_eq!(arrow.len(), 2);
+            assert!(
+                arrow
+                    .iter()
+                    .all(|seg| seg.start.x.max(seg.end.x) <= 220.
+                        && seg.start.x.min(seg.end.x) > 200.)
+            );
         }
     }
     #[test]

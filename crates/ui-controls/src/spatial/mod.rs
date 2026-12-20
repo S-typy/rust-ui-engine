@@ -95,3 +95,46 @@ pub struct SpatialTable {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
 }
+
+/// Blend two palette entries without leaving a translucent layer over the map.
+fn tint(base: Color, ink: Color, strength: f32) -> Color {
+    let mix = |a: f32, b: f32| a + (b - a) * strength;
+    Color {
+        r: mix(base.r, ink.r),
+        g: mix(base.g, ink.g),
+        b: mix(base.b, ink.b),
+        a: base.a,
+    }
+}
+
+fn elevation() -> Option<rust_desktop_ui_core::SurfaceShadow> {
+    Some(rust_desktop_ui_core::SurfaceShadow {
+        offset: Point::new(0., 2.),
+        blur: 5.,
+        opacity: 0.11,
+    })
+}
+
+/// The Controls host fits and centers each caption in its own line box.
+fn caption(
+    scene: &mut Scene,
+    text: &str,
+    bounds: Rect,
+    clip: Rect,
+    color: Color,
+    size: f32,
+    weight: u16,
+) {
+    if text.is_empty() || bounds.width <= 0. || bounds.height <= 0. {
+        return;
+    }
+    let Some(clip) = bounds.intersection(clip) else {
+        return;
+    };
+    let mut run = TextRun::new(text, bounds, color, size);
+    run.align = rust_desktop_ui_core::TextAlign::Center;
+    run.weight = weight;
+    run.wrap = false;
+    run.clip = clip;
+    scene.text(run);
+}

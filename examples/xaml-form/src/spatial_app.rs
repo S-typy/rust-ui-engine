@@ -2,16 +2,20 @@
 use crate::form::Form;
 use rust_desktop_ui_controls::spatial::*;
 use rust_desktop_ui_controls::{
-    ChartModel, ChartPoint, ChartPointKey, ChartSeries, ChartSettings, ListItemTemplate,
-    ListItemTextSource, ListTemplateKind, ListTemplateNode, SelectionItem, SelectionSettings,
-    SpatialCanvasModel, SpatialChangeKind, TextStyle,
+    ButtonChrome, ButtonContentLayout, ButtonIcon, ButtonStyle, ChartModel, ChartPoint,
+    ChartPointKey, ChartSeries, ChartSettings, IconSymbol, ListItemTemplate, ListItemTextSource,
+    ListTemplateKind, ListTemplateNode, SelectionItem, SelectionSettings, SpatialCanvasModel,
+    SpatialChangeKind, TextStyle,
 };
-use rust_desktop_ui_core::{Bitmap, LayoutStyle, Length, Point, Scene, Size, WidgetId};
+use rust_desktop_ui_core::{LayoutStyle, Length, Point, Scene, Size, WidgetId};
 use rust_desktop_ui_platform_winit::{
     self as platform, DesktopApp, EventResponse, PlatformEvent, accesskit,
 };
 use rust_desktop_ui_xaml::WindowDefinition;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
+#[path = "spatial_tiles.rs"]
+mod tiles;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpatialDemoKind {
@@ -30,6 +34,7 @@ pub(crate) struct SpatialDemo {
     saved: Option<String>,
     generation: u32,
     missing: bool,
+    tile_dark: Option<bool>,
     diagnostics: bool,
     last: String,
     fit_diagram: bool,
@@ -65,7 +70,7 @@ fn display_row(kind: SpatialDemoKind, row: &[String]) -> String {
             compact_number(value(4))
         ),
         SpatialDemoKind::Map | SpatialDemoKind::Diagram => format!(
-            "{} · {}; {}",
+            "{}  ·  {}, {}",
             value(0),
             compact_number(value(1)),
             compact_number(value(2))
@@ -118,12 +123,12 @@ fn fixture(kind: SpatialDemoKind, generation: u32) -> Result<SpatialCanvasModel,
             let mut map = Map::new(
                 MapProvider::new(
                     "offline-fixture",
-                    "Синтетическая сетка: собственный пример; внешние карты не загружаются",
+                    "Условная карта · демонстрационные данные без сети",
                 )
                 .map_err(err)?,
             )
             .map_err(err)?;
-            map.set_view(GeoPoint::new(25.0, 45.0).map_err(err)?, 3.0)
+            map.set_view(GeoPoint::new(34.0, 45.0).map_err(err)?, 3.5)
                 .map_err(err)?;
             let markers = [
                 (1, 15.0, 48.0, "Западная точка"),
@@ -147,45 +152,43 @@ fn fixture(kind: SpatialDemoKind, generation: u32) -> Result<SpatialCanvasModel,
             Ok(SpatialCanvasModel::Map(map))
         }
         SpatialDemoKind::Diagram => {
+            use DiagramPort::{East, North, South, West};
+            use DiagramShape::{Ellipse, Rectangle, RoundedRectangle};
             let nodes = [
-                (1, "Источник", DiagramShape::RoundedRectangle, 30.0, 45.0),
-                (2, "Преобразование", DiagramShape::Rectangle, 245.0, 45.0),
-                (3, "Результат", DiagramShape::Ellipse, 245.0, 205.0),
+                (1, "Источник", RoundedRectangle, 20., 40.),
+                (2, "Проверка", Rectangle, 290., 40.),
+                (3, "Сводка", Ellipse, 290., 246.),
+                (4, "Журнал", RoundedRectangle, 560., 40.),
+                (5, "Архив", RoundedRectangle, 20., 246.),
+                (6, "Отчёт", RoundedRectangle, 560., 246.),
             ]
             .into_iter()
             .map(|(id, label, shape, x, y)| DiagramNode {
                 id,
                 label: label.into(),
                 shape,
-                bounds: DiagramRect::new(x, y, 150.0, 70.0),
+                bounds: DiagramRect::new(x, y, 158., 72.),
                 locked: false,
             })
             .collect();
+            let edge = |id, from, exit, to, entry, text: &str| DiagramConnector {
+                id,
+                from: DiagramEndpoint {
+                    node: from,
+                    port: exit,
+                },
+                to: DiagramEndpoint {
+                    node: to,
+                    port: entry,
+                },
+                label: text.into(),
+            };
             let connectors = vec![
-                DiagramConnector {
-                    id: 1,
-                    from: DiagramEndpoint {
-                        node: 1,
-                        port: DiagramPort::East,
-                    },
-                    to: DiagramEndpoint {
-                        node: 2,
-                        port: DiagramPort::West,
-                    },
-                    label: "Данные".into(),
-                },
-                DiagramConnector {
-                    id: 2,
-                    from: DiagramEndpoint {
-                        node: 2,
-                        port: DiagramPort::South,
-                    },
-                    to: DiagramEndpoint {
-                        node: 3,
-                        port: DiagramPort::North,
-                    },
-                    label: "Готово".into(),
-                },
+                edge(1, 1, East, 2, West, "Ввод"),
+                edge(2, 1, South, 3, North, "Данные"),
+                edge(3, 2, East, 4, West, "Ошибки"),
+                edge(4, 5, East, 3, West, "История"),
+                edge(5, 3, East, 6, West, "Выпуск"),
             ];
             Ok(SpatialCanvasModel::Diagram(
                 Diagram::new(DiagramGraph { nodes, connectors }).map_err(err)?,
@@ -273,6 +276,16 @@ impl SpatialDemo {
         form.view.names.insert("SpatialDataList".into(), table);
         // The selectable row keeps its full, lossless accessible name. Only
         // the readonly visual child uses a compact numeric presentation.
+        let row_text = TextStyle {
+            wrap: false,
+            ..Default::default()
+        };
+        let line_height = form
+            .ui
+            .measure_styled_text("Ая 012", 260., row_text)
+            .map_err(err)?
+            .height
+            .ceil();
         form.ui
             .set_list_item_template(
                 table,
@@ -281,14 +294,22 @@ impl SpatialDemo {
                         layout: LayoutStyle {
                             width: Length::Percent(1.0),
                             height: Length::Percent(1.0),
+                            justify: rust_desktop_ui_core::Justify::Center,
                             ..Default::default()
                         },
-                        kind: ListTemplateKind::Text {
-                            source: ListItemTextSource::Column(0),
-                            style: TextStyle {
-                                wrap: false,
-                                ..Default::default()
-                            },
+                        kind: ListTemplateKind::Stack {
+                            orientation: rust_desktop_ui_core::Axis::Vertical,
+                            children: vec![ListTemplateNode {
+                                layout: LayoutStyle {
+                                    width: Length::Percent(1.0),
+                                    height: Length::Px(line_height),
+                                    ..Default::default()
+                                },
+                                kind: ListTemplateKind::Text {
+                                    source: ListItemTextSource::Column(0),
+                                    style: row_text,
+                                },
+                            }],
                         },
                     },
                 }),
@@ -297,7 +318,7 @@ impl SpatialDemo {
         let (title, help, buttons) = match kind {
             SpatialDemoKind::Chart3D => (
                 "Трёхмерные данные",
-                "Левая кнопка выбирает точку; правая вращает камеру. Ctrl + стрелки вращают, Page Up / Down меняют расстояние.",
+                "Левая кнопка выбирает точку, правая вращает камеру. Ctrl + стрелки вращают, Page Up / Down меняют расстояние.",
                 vec![
                     "Камера влево",
                     "Камера вправо",
@@ -311,15 +332,15 @@ impl SpatialDemo {
             ),
             SpatialDemoKind::Map => (
                 "Географические слои",
-                "Перетаскивание перемещает карту; колесо масштабирует вокруг указателя. Ctrl + стрелки перемещают, обычные стрелки выбирают маркер.",
+                "Колесо меняет масштаб, перетаскивание сдвигает карту. Стрелки выбирают метку.",
                 vec![
                     "Север",
                     "Юг",
                     "Приблизить",
                     "Отдалить",
                     "Проекция",
-                    "Тайлы доступны",
-                    "Тайлы отсутствуют",
+                    "Подложка",
+                    "Нет тайлов",
                     "Поиск точки",
                     "Маршрут",
                     "Сброс",
@@ -327,7 +348,7 @@ impl SpatialDemo {
             ),
             SpatialDemoKind::Diagram => (
                 "Редактор связанной схемы",
-                "Перетаскивайте фигуры и нижний правый угол. Shift + стрелки меняют размер; Ctrl + Z / Y отменяют и повторяют.",
+                "Перетаскивайте фигуры и тяните за угол для изменения размера. Shift + щелчок добавляет фигуру к выбору.",
                 vec![
                     "Прямоугольник",
                     "Эллипс",
@@ -364,6 +385,38 @@ impl SpatialDemo {
                         q.push_back(index);
                     }
                 });
+            use SpatialDemoKind::{Diagram, Map};
+            let icon = match (kind, index) {
+                (Map, 0) => Some(IconSymbol::ChevronUp),
+                (Map, 1) => Some(IconSymbol::ChevronDown),
+                (Map, 2) | (Diagram, 0) => Some(IconSymbol::Add),
+                (Map, 3) => Some(IconSymbol::Remove),
+                (Map, 7) => Some(IconSymbol::Search),
+                (Map, 8) => Some(IconSymbol::Pin),
+                (Diagram, 3) => Some(IconSymbol::GroupedList),
+                (Diagram, 6) => Some(IconSymbol::Eye),
+                (Diagram, 7) => Some(IconSymbol::Save),
+                (Diagram, 8) => Some(IconSymbol::FolderOpen),
+                (Diagram, 10) => Some(IconSymbol::OpenWindow),
+                _ => None,
+            }
+            .map(ButtonIcon::new);
+            let chrome = match (kind, index) {
+                (Map, 4..=6) | (Diagram, 6) => ButtonChrome::Tab,
+                (Map, 8) | (Diagram, 3) => ButtonChrome::Primary,
+                (Map, 2 | 3) | (Diagram, 7 | 8) => ButtonChrome::Standard,
+                _ => ButtonChrome::Flat,
+            };
+            let measured = form
+                .ui
+                .measure_button_content(
+                    label,
+                    &ButtonStyle::default(),
+                    icon,
+                    ButtonContentLayout::Leading,
+                    2048.,
+                )
+                .map_err(err)?;
             let id = form
                 .ui
                 .button(
@@ -371,12 +424,14 @@ impl SpatialDemo {
                     label,
                     Some(name.clone().into()),
                     LayoutStyle {
-                        width: Length::Px(160.0),
+                        width: Length::Px(measured.width.ceil() + 4.),
                         height: Length::Px(36.0),
                         ..Default::default()
                     },
                 )
                 .map_err(err)?;
+            form.ui.set_button_icon(id, icon).map_err(err)?;
+            form.ui.set_button_chrome(id, chrome).map_err(err)?;
             form.view.names.insert(name, id);
         }
         let mut app = Self {
@@ -390,6 +445,7 @@ impl SpatialDemo {
             saved: None,
             generation: 0,
             missing: false,
+            tile_dark: None,
             diagnostics,
             last: String::new(),
             fit_diagram: true,
@@ -737,12 +793,84 @@ impl SpatialDemo {
                 .into_iter()
                 .collect(),
         };
-        let summary = model.summary();
-        let columns = match self.kind {
-            SpatialDemoKind::Chart3D => "Ряд / точка · X; Y; Z",
-            SpatialDemoKind::Map => "Метка · долгота; широта",
-            SpatialDemoKind::Diagram => "Фигура · X; Y",
+        let mut checked = vec![];
+        let mut enabled = vec![];
+        let (summary, columns) = match model {
+            SpatialCanvasModel::Chart3D(_) => (model.summary(), "Ряд / точка · X, Y, Z".to_owned()),
+            SpatialCanvasModel::Map(m) => {
+                let mercator = m.projection() == MapProjection::WebMercator;
+                let projection = if mercator {
+                    "Web Mercator"
+                } else {
+                    "Равнопромежуточная проекция"
+                };
+                checked.extend([
+                    (4, !mercator),
+                    (5, mercator && !self.missing),
+                    (6, mercator && self.missing),
+                ]);
+                enabled.extend([(5, mercator), (6, mercator)]);
+                let layer = if !mercator {
+                    "Векторные слои"
+                } else if self.missing {
+                    "Нет локальных тайлов"
+                } else {
+                    "Локальная подложка"
+                };
+                let selected = m
+                    .markers()
+                    .iter()
+                    .find(|pt| Some(pt.id) == m.selected())
+                    .map(|pt| format!("   ·   {}", pt.label))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "{projection}   ·   Масштаб {:.1}   ·   {layer}{selected}",
+                        m.zoom()
+                    ),
+                    format!("Метки карты  ·  {}", m.markers().len()),
+                )
+            }
+            SpatialCanvasModel::Diagram(d) => {
+                let editable = !d.is_read_only();
+                checked.push((6, !editable));
+                enabled.extend([
+                    (0, editable),
+                    (1, editable),
+                    (2, editable && d.selected().len() == 2),
+                    (3, editable),
+                    (4, editable && d.can_undo()),
+                    (5, editable && d.can_redo()),
+                    (8, editable && self.saved.is_some()),
+                ]);
+                let mode = if editable {
+                    "Редактирование"
+                } else {
+                    "Только чтение"
+                };
+                (
+                    format!(
+                        "{mode}   ·   Масштаб {:.0} %   ·   Связей {}   ·   Выбрано {}",
+                        d.zoom() * 100.,
+                        d.graph().connectors.len(),
+                        d.selected().len()
+                    ),
+                    format!("Фигуры  ·  {}", d.graph().nodes.len()),
+                )
+            }
         };
+        for (index, value) in checked {
+            self.form
+                .ui
+                .commands_mut()
+                .set_checked(&format!("SpatialAction{index}").into(), Some(value));
+        }
+        for (index, value) in enabled {
+            self.form
+                .ui
+                .commands_mut()
+                .set_enabled(&format!("SpatialAction{index}").into(), value);
+        }
         self.form
             .ui
             .set_selected_keys(self.table, &selection)
@@ -771,27 +899,26 @@ impl SpatialDemo {
         if self.kind != SpatialDemoKind::Map {
             return Ok(());
         }
+        let dark = self.form.ui.theme().is_dark();
+        if self.tile_dark.is_some_and(|was| was != dark) {
+            self.form
+                .ui
+                .edit_spatial(self.canvas, |model| {
+                    if let SpatialCanvasModel::Map(map) = model {
+                        map.set_provider(map.provider().clone())?;
+                    }
+                    Ok(())
+                })
+                .map_err(err)?;
+        }
+        self.tile_dark = Some(dark);
         let missing = self.missing;
         let requests = self.form.ui.map_tile_requests(self.canvas).map_err(err)?;
         for request in requests {
             let result = if missing {
                 MapTileResult::Missing("Нет тайла в локальном наборе".into())
             } else {
-                let mut pixels = Vec::with_capacity(128 * 128 * 4);
-                for y in 0..128 {
-                    for x in 0..128 {
-                        let line = x % 32 == 0 || y % 32 == 0;
-                        let checker = (request.key.x + request.key.y) % 2 == 0;
-                        pixels.extend_from_slice(if line {
-                            &[177, 200, 216, 255]
-                        } else if checker {
-                            &[226, 238, 247, 255]
-                        } else {
-                            &[213, 232, 237, 255]
-                        });
-                    }
-                }
-                MapTileResult::Ready(Bitmap::new_rgba8(128, 128, pixels).map_err(err)?)
+                MapTileResult::Ready(tiles::raster(request.key, dark)?)
             };
             self.form
                 .ui
@@ -906,6 +1033,82 @@ impl DesktopApp for SpatialDemo {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires a hardware GPU adapter"]
+    fn render_spatial_visual_states() {
+        use rust_desktop_ui_images::encode_bitmap_png;
+        use rust_desktop_ui_render_wgpu::OffscreenRenderer;
+        use rust_desktop_ui_xaml::Theme;
+        let mut gpu = pollster::block_on(OffscreenRenderer::new()).unwrap();
+        eprintln!("GPU {:?}", gpu.adapter_info());
+        let output = std::env::var_os("UI_VISUAL_FRAME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("spatial"));
+        if let Some(dir) = &output {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        use SpatialDemoKind::{Diagram, Map};
+        for (theme, variant) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+            for (state, kind, action, key) in [
+                ("form", Map, None, None),
+                ("marker", Map, None, Some("2")),
+                ("zoom", Map, Some(2), Some("1")),
+                ("projection", Map, Some(4), None),
+                ("missing", Map, Some(6), None),
+                ("search", Map, Some(7), Some("10")),
+                ("route", Map, Some(8), None),
+                ("diagram", Diagram, None, None),
+                ("node", Diagram, None, Some("2")),
+                ("layout", Diagram, Some(3), Some("1")),
+                ("viewer", Diagram, Some(6), Some("3")),
+                ("large", Diagram, Some(11), None),
+            ] {
+                let size = if matches!(state, "missing" | "layout") {
+                    Size::new(760., 620.)
+                } else {
+                    Size::new(1200., 820.)
+                };
+                let mut definition = crate::generated_spatial::window_definition();
+                definition.theme = theme;
+                let mut app = SpatialDemo::new(definition, false, kind).unwrap();
+                app.form.ui.set_visual_transitions(false);
+                app.update(size, 1.).unwrap();
+                if let Some(index) = action {
+                    app.preview_action(index).unwrap();
+                    app.update(size, 1.).unwrap();
+                }
+                if let Some(key) = key {
+                    app.form
+                        .ui
+                        .set_selected_keys(app.table, &[key.to_owned()])
+                        .unwrap();
+                }
+                for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                    app.update(size, scale).unwrap();
+                    if let Some(key) = key {
+                        assert_eq!(app.table_selection, [key]);
+                    }
+                    let bitmap = gpu
+                        .render(
+                            app.scene(),
+                            [
+                                (size.width * scale).round() as u32,
+                                (size.height * scale).round() as u32,
+                            ],
+                            scale,
+                        )
+                        .unwrap();
+                    if let Some(dir) = &output {
+                        std::fs::write(
+                            dir.join(format!("{state}-{variant}-{}.png", (scale * 100.) as u32)),
+                            encode_bitmap_png(&bitmap).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn updates_theme_and_dpi_preserve_spatial_identity_and_accepted_state() {
         for kind in [
             SpatialDemoKind::Chart3D,
@@ -989,6 +1192,34 @@ mod tests {
         }
     }
     #[test]
+    fn map_theme_replaces_only_the_offline_raster_and_keeps_selection() {
+        let mut definition = crate::generated_spatial::window_definition();
+        definition.theme = rust_desktop_ui_xaml::Theme::Light;
+        let mut app = SpatialDemo::new(definition, false, SpatialDemoKind::Map).unwrap();
+        let size = Size::new(760., 620.);
+        app.update(size, 1.).unwrap();
+        app.form
+            .ui
+            .set_selected_keys(app.table, &["2".to_string()])
+            .unwrap();
+        app.update(size, 1.).unwrap();
+        let first = app.scene().images[0].bitmap.clone();
+        let state = app.form.ui.spatial_model(app.canvas).unwrap().summary();
+        app.update(size, 1.25).unwrap();
+        assert_eq!(app.scene().images[0].bitmap, first);
+        app.form
+            .ui
+            .set_theme(rust_desktop_ui_controls::Theme::FluentDark)
+            .unwrap();
+        app.update(size, 1.25).unwrap();
+        assert_ne!(app.scene().images[0].bitmap.pixels(), first.pixels());
+        assert_eq!(
+            app.form.ui.spatial_model(app.canvas).unwrap().summary(),
+            state
+        );
+        assert_eq!(app.table_selection, ["2"]);
+    }
+    #[test]
     fn compiled_spatial_forms_keep_canvas_tables_and_actions_after_resize() {
         for kind in [
             SpatialDemoKind::Chart3D,
@@ -1022,13 +1253,20 @@ mod tests {
                 accessible_name.strip_prefix(&full_description),
                 Some(format!(" {}", item.columns.join(" ")).as_str())
             );
+            let label = app
+                .form
+                .ui
+                .scene()
+                .texts
+                .iter()
+                .find(|run| run.text == item.columns[0])
+                .unwrap()
+                .bounds;
+            let row_bounds = app.form.ui.runtime.bounds(row).unwrap();
+            let center = |rect: rust_desktop_ui_core::Rect| rect.y + rect.height * 0.5;
             assert!(
-                app.form
-                    .ui
-                    .scene()
-                    .texts
-                    .iter()
-                    .any(|run| run.text == item.columns[0])
+                (center(label) - center(row_bounds)).abs() <= 1. && label.y > row_bounds.y + 2.,
+                "{kind:?} row {row_bounds:?} text {label:?}"
             );
             assert!(
                 !app.form
@@ -1058,16 +1296,23 @@ mod tests {
             app.update(Size::new(760.0, 620.0), 1.0).unwrap();
             let bounds = app.form.ui.runtime.bounds(app.canvas).unwrap();
             assert!(bounds.width > 100.0 && bounds.height > 100.0);
-            for index in 0..if kind == SpatialDemoKind::Chart3D {
-                8
-            } else {
-                10
+            let mut buttons = Vec::new();
+            for index in 0..match kind {
+                SpatialDemoKind::Chart3D => 8,
+                SpatialDemoKind::Map => 10,
+                SpatialDemoKind::Diagram => 12,
             } {
                 let id = app
                     .form
                     .find_name(&format!("SpatialAction{index}"))
                     .unwrap();
                 let bounds = app.form.ui.runtime.bounds(id).unwrap();
+                assert!(
+                    buttons
+                        .iter()
+                        .all(|other| bounds.intersection(*other).is_none())
+                );
+                buttons.push(bounds);
                 let clip = app.form.ui.runtime.clip(id).unwrap();
                 assert!(
                     bounds.intersection(clip).is_some_and(
