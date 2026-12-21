@@ -1,7 +1,7 @@
 use crate::form::Form;
 use rust_desktop_ui_controls::{
-    ButtonChrome, ButtonContentLayout, ButtonStyle, ChartModel, ChartRange, ChartScale,
-    ChartSeries, ChartSettings, ChartView,
+    ButtonChrome, ButtonContentLayout, ButtonStyle, ChartDataSeries, ChartModel, ChartRange,
+    ChartScale, ChartSeries, ChartSettings, ChartView,
 };
 use rust_desktop_ui_core::{Edges, LayoutStyle, Length, Size, WidgetId};
 use rust_desktop_ui_platform_winit::{DesktopApp, EventResponse, PlatformEvent, accesskit};
@@ -9,6 +9,19 @@ use rust_desktop_ui_xaml::WindowDefinition;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 #[path = "charts_family_model.rs"]
 mod family;
+fn signal(generation: u32) -> Result<ChartDataSeries, String> {
+    let mut values = (0..1_000_000)
+        .map(|i| {
+            let x = i as f64 / 1_000_000.;
+            let angle = std::f64::consts::TAU * (x * (5. + x * 14.) + 0.07 * f64::from(generation));
+            (0.65 + 0.22 * (x * 25.).sin()) * angle.sin() + 0.065 * (x * 1400.).cos()
+        })
+        .collect::<Vec<_>>();
+    values[500_001] = 1.4;
+    values[500_002] = -1.35;
+    ChartDataSeries::uniform(101, "Сигнал · 1 000 000", 0, 0., 1., values).map_err(error)
+}
+
 fn sample(generation: u32) -> Vec<ChartSeries> {
     use rust_desktop_ui_data::{
         CellValue, DataRow, DataTable, FieldSchema, FieldType, TableSchema,
@@ -163,6 +176,7 @@ impl ChartsDemo {
             ("ChartTime", "Время UTC"),
             ("ChartCalendar", "Календарь UTC"),
             ("ChartLinear", "Линейная"),
+            ("ChartSignal", "Сигнал · 1 млн"),
         ]
         .into_iter()
         .enumerate()
@@ -178,7 +192,7 @@ impl ChartsDemo {
             let group = match index {
                 4..=6 => "ChartActions",
                 7..=11 => "ChartFamilies",
-                15..=18 => "ChartScales",
+                15..=19 => "ChartScales",
                 _ => "ChartViews",
             };
             let host = form.find_name(group).unwrap();
@@ -243,6 +257,7 @@ impl ChartsDemo {
         let settings = model.settings();
         let cartesian = model.family().is_none();
         let scale = settings.x_scale;
+        let dense = model.data_series().is_some();
         let view = settings.view;
         let range = cartesian && (settings.x_range.is_some() || settings.y_range.is_some());
         let registry = self.form.ui.commands_mut();
@@ -263,7 +278,11 @@ impl ChartsDemo {
             registry.set_checked(&name.into(), Some(mode == view));
         }
         for (name, on) in [
-            ("ChartLinear", cartesian && scale == ChartScale::Linear),
+            (
+                "ChartLinear",
+                cartesian && !dense && scale == ChartScale::Linear,
+            ),
+            ("ChartSignal", dense),
             ("ChartLog", scale == ChartScale::Log10),
             (
                 "ChartTime",
@@ -283,7 +302,28 @@ impl ChartsDemo {
         for action in actions {
             let mut m = self.form.ui.chart_model(self.chart).unwrap().clone();
             let mut s = m.settings().clone();
+            let dense = m.data_series().is_some();
+            let show_signal = action == 19 || (dense && matches!(action, 0 | 3..=5));
+            if dense && !show_signal {
+                s = settings(ChartView::Line);
+            }
             match action {
+                19 => {
+                    s = settings(ChartView::Line);
+                    s.x_title = "Отсчёт".into();
+                    s.y_title = "Амплитуда".into();
+                }
+                5 if dense => {
+                    s.x_range = if s.x_range.is_some() {
+                        None
+                    } else {
+                        Some(ChartRange {
+                            minimum: 499_968.,
+                            maximum: 500_032.,
+                        })
+                    };
+                    s.y_range = None;
+                }
                 0 => s.view = ChartView::Line,
                 1 => s.view = ChartView::Scatter,
                 2 => s.view = ChartView::Bar,
@@ -355,7 +395,17 @@ impl ChartsDemo {
                 }
                 _ => {}
             }
-            if matches!(
+            if show_signal {
+                if action == 4 || !dense {
+                    m.replace_data_series(signal(self.generation)?, s)
+                        .map_err(error)?;
+                } else if action == 5 {
+                    m.set_view_ranges(s.x_range, s.y_range).map_err(error)?;
+                } else {
+                    m.replace_data_series(m.data_series().unwrap().clone(), s)
+                        .map_err(error)?;
+                }
+            } else if matches!(
                 s.view,
                 ChartView::Pie
                     | ChartView::Heatmap
@@ -394,6 +444,16 @@ impl ChartsDemo {
                 m.replace(data, s).map_err(error)?;
             }
             let cartesian = m.family().is_none();
+            let signal = m.data_series().cloned();
+            let title = if signal.is_some() {
+                "Сигнал"
+            } else {
+                "Доход и расход"
+            };
+            self.form
+                .ui
+                .set_label(self.form.find_name("SparkTitle").unwrap(), title.to_owned())
+                .map_err(error)?;
             self.form.ui.set_chart_model(self.chart, m).map_err(error)?;
             self.update_modes();
             self.update_hint(self.chart)?;
@@ -402,9 +462,15 @@ impl ChartsDemo {
                 .commands_mut()
                 .set_enabled(&"ChartRange".into(), cartesian);
             let mut spark = self.form.ui.chart_model(self.spark).unwrap().clone();
-            spark
-                .replace(sample(self.generation), settings(ChartView::Sparkline))
-                .map_err(error)?;
+            if let Some(data) = signal {
+                spark
+                    .replace_data_series(data, settings(ChartView::Sparkline))
+                    .map_err(error)?;
+            } else {
+                spark
+                    .replace(sample(self.generation), settings(ChartView::Sparkline))
+                    .map_err(error)?;
+            }
             self.form
                 .ui
                 .set_chart_model(self.spark, spark)
@@ -430,6 +496,8 @@ impl ChartsDemo {
             ui.chart_semantic_value(source).unwrap()
         } else if model.family().is_some() {
             "Выберите элемент диаграммы мышью или стрелками. Escape отменяет жест."
+        } else if model.data_series().is_some() {
+            "«Диапазон» покажет два соседних пика. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает весь сигнал."
         } else if model.settings().x_scale == ChartScale::Linear {
             "За период 3 нет данных. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает исходный вид."
         } else {
@@ -485,6 +553,12 @@ impl DesktopApp for ChartsDemo {
     }
     fn update(&mut self, size: Size, scale: f32) -> Result<(), String> {
         self.refresh()?;
+        for id in [self.chart, self.spark] {
+            self.form
+                .ui
+                .set_chart_pixel_scale(id, scale)
+                .map_err(error)?;
+        }
         self.form.update(size, scale)?;
         self.diagnostic();
         Ok(())
@@ -538,6 +612,8 @@ mod tests {
             for state in [
                 "form",
                 "selected",
+                "signal",
+                "peaks",
                 "bars",
                 "pie",
                 "heatmap",
@@ -586,12 +662,16 @@ mod tests {
                         app.form.ui.set_visual_transitions(false);
                         if let Some(command) = match state {
                             "bars" => Some("ChartBar"),
+                            "signal" | "peaks" => Some("ChartSignal"),
                             "pie" => Some("ChartPie"),
                             "heatmap" => Some("ChartHeatmap"),
                             "layers" => Some("ChartStackedArea"),
                             _ => None,
                         } {
                             assert!(app.form.ui.commands_mut().execute(&command.into()));
+                        }
+                        if state == "peaks" {
+                            assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
                         }
                         app.update(size, 1.).unwrap();
                         if state == "selected" {
@@ -643,6 +723,34 @@ mod tests {
                         )
                         .unwrap();
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signal_switches_from_overview_to_two_adjacent_spikes() {
+        let mut app = ChartsDemo::new(crate::generated_charts::window_definition(), false).unwrap();
+        let size = Size::new(1100., 900.);
+        for command in ["ChartSignal", "ChartRange", "ChartRange", "ChartBar"] {
+            assert!(app.form.ui.commands_mut().execute(&command.into()));
+            app.update(size, 1.5).unwrap();
+            let model = app.form.ui.chart_model(app.chart).unwrap();
+            if command == "ChartBar" {
+                assert!(model.data_series().is_none());
+                assert_eq!(model.settings().view, ChartView::Bar);
+                continue;
+            }
+            assert_eq!(model.data_series().unwrap().len(), 1_000_000);
+            for id in [app.chart, app.spark] {
+                let g = app.form.ui.chart_shared_geometry(id).unwrap().unwrap();
+                for i in [500_001, 500_002] {
+                    assert!(g.points.iter().any(|m| m.key.point == i));
+                }
+                if id == app.chart && model.settings().x_range.is_some() {
+                    assert_eq!(g.points.len(), 65);
+                } else {
+                    assert!(g.points.len() > 1000 && g.points.len() <= 8192);
                 }
             }
         }

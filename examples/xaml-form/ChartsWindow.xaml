@@ -24,7 +24,7 @@
     <Grid Grid.Row="3" Spacing="12">
       <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel Spacing="4" VerticalAlignment="Center">
-        <TextBlock Text="Доход и расход" FontWeight="SemiBold"/>
+        <TextBlock x:Name="SparkTitle" Text="Доход и расход" FontWeight="SemiBold"/>
         <TextBlock Text="Весь период" TextTone="Secondary"/>
       </StackPanel>
       <Grid x:Name="SparkHost" Grid.Column="1"/>

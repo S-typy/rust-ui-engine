@@ -79,7 +79,7 @@ pub(super) fn geometry(model: &ChartModel, output: &mut ChartGeometry) -> Result
         let right = model.x_range.fraction(first.points[column].x)?;
         let mut knots = vec![0.0, 1.0];
         let mut values = Vec::new();
-        for s in &model.series {
+        for s in model.series.iter() {
             let (Some(a), Some(b)) = (s.points[column - 1].y, s.points[column].y) else {
                 break;
             };

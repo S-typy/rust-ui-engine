@@ -19,7 +19,15 @@ impl ChartModel {
         let mut settings = self.settings.clone();
         settings.x_range = x;
         settings.y_range = y;
-        self.replace(self.series.clone(), settings)?;
+        if let Some(bounds) = self.bounds {
+            let (x_range, y_range) = bounds.ranges(&settings)?;
+            self.x_range = x_range;
+            self.y_range = y_range;
+            self.settings = settings;
+            self.cache = Arc::default();
+        } else {
+            self.replace(self.series.to_vec(), settings)?;
+        }
         Ok(true)
     }
 

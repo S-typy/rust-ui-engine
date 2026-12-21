@@ -4,8 +4,8 @@
 an optional selected item. Cartesian views are `Line`, `Scatter`, `Bar`, and
 `Sparkline`, `StackedBar`, `Area` and `StackedArea`. Typed `ChartFamily` observations add `Pie`, `Heatmap`, `Treemap`,
 `Sunburst` and `Sankey`. Sparkline uses the same line geometry with a compact
-presentation. Line, Scatter and Sparkline support independent linear or base-ten
-logarithmic axes. Time axes remain outside this profile.
+presentation. Line, Scatter and Sparkline support independent linear, base-ten
+logarithmic and UTC millisecond axes.
 
 `ChartSeries` has a stable `u64` ID, label and points. Each point has a full signed
 `i64` ID unique within its series, a finite `x` and optional finite `y`. Point order
@@ -45,8 +45,49 @@ the actual bar center. The same returned geometry drives drawing and hit tests.
 `hit_test` first chooses the last drawn containing bar, then the nearest marker
 within a finite nonnegative radius. Equal marker distances use series/input
 order. Plot endpoints are inclusive for hit testing. Out-of-plot input returns
-no point. Stored observations are never interpolated, decimated or aggregated;
-line and area geometry connects adjacent transformed coordinates with straight segments.
+no point. Stored observations retain their original coordinates and keys.
+Line and area geometry connects adjacent retained coordinates with straight segments.
+
+## Indexed line sources
+
+Use `ChartModel::from_data_series` for `Line` or `Sparkline`. Source construction
+validates up to 10,000,000 samples across 16 series. Choose one representation.
+
+- `ChartDataSeries::uniform(id, label, first_id, start, step, values)` stores a
+  single array of finite Y values. X is `start + step * i` with a finite positive
+  step. Keys are `first_id + i`. Arithmetic overflow rejects the source.
+- `ChartDataSeries::new(series)` accepts XY observations in nondecreasing X
+  order. Equal X preserves input order. Missing Y splits the path. More than
+  512 nonempty continuous runs across all series returns `ChartError::Capacity`.
+  Unsorted X returns `InvalidTopology`. Use the original bounded constructor
+  for a line that doubles back.
+
+Cloning a model shares its observations. `sample(key)` returns a point by value.
+The compatibility accessors `series()` and `point(key)` materialize and retain
+the full XY representation of a uniform signal on first use. Avoid those accessors
+on the rendering and selection paths. `replace_data_series` validates the candidate
+and carries over a selected key only while it has a Y value. Navigation checks the
+extrema against the new monotone projections before changing either axis.
+
+Binary searches locate the visible X interval. The adjacent observation on each
+side participates in clipping, including when a segment crosses the entire view.
+An index over blocks of 64 samples supplies extrema for dense intervals.
+Each series gets the lesser of the physical plot width rounded up and
+`floor(2048 / series_count)` columns, with a minimum of one. Up to four observations
+per column on average, the series retains every visible observation. Above that
+threshold, each run is bucketed by projected X. Buckets of up to four stay intact.
+Larger buckets retain the first, earliest minimum, earliest maximum and last
+observations in input order without repeated indices. The path never bridges
+a missing value. Multiple runs in a column can each contribute vertices.
+
+`shared_geometry(plot)` returns a shared snapshot for the last plot of this view.
+Changing the source, view or pixel scale invalidates reuse. Selection and marker
+visibility leave it intact. `geometry(plot)` returns a separate copy. Obtain
+`ChartGeometry` from the model because it retains a private source for picking.
+Its `points` are the retained anchors. `mark(key)`, hit testing and keyboard traversal
+use the original visible observations. Picking checks all candidates within the
+horizontal radius, so coincident X values can still be expensive. Page snapshots
+use page units at scale one, independently of monitor scale.
 
 ### Logarithmic axes
 
@@ -141,7 +182,7 @@ NULL is allowed only for y. Integer values outside ±2^53 are refused rather tha
 rounded; Decimal, dates, time, text and binary fields need an application-owned
 explicit conversion. The helper does not parse display text or issue a query.
 
-- At most 16 series and 4096 points in total.
+- `ChartModel::new` and `replace` accept up to 16 series and 4096 points in total.
 - Unique series IDs and point IDs within each series.
 - Series labels and axis titles at most 256 UTF-8 bytes, without control characters.
 - At most five ticks per axis; duplicate floating-point ticks are removed.

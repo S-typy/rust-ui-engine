@@ -59,6 +59,8 @@ pub fn from_chart(
         ));
     }
     let mut snapshot = model.clone();
+    // Page size, independent of the screen's device scale.
+    snapshot.set_pixel_scale(1.).map_err(invalid)?;
     if !options.include_selection {
         snapshot.select(None).map_err(invalid)?;
     }

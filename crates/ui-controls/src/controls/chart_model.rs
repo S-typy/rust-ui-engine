@@ -5,7 +5,15 @@ use super::{
 };
 use rust_desktop_ui_core::{Point, Rect};
 use rust_desktop_ui_data::{CellValue, DataTable, FieldType};
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
+#[path = "chart_series.rs"]
+mod series;
+pub use series::{
+    ChartDataSeries, ChartMarkerMode, MAX_CHART_COLUMNS, MAX_CHART_RUNS, MAX_CHART_SAMPLES,
+};
 #[path = "chart_cartesian.rs"]
 mod cartesian;
 pub use cartesian::ChartArea;
@@ -223,13 +231,18 @@ impl ChartSeries {
 
 #[derive(Clone, Debug)]
 pub struct ChartModel {
-    series: Vec<ChartSeries>,
+    series: Arc<[ChartSeries]>,
+    source: Option<ChartDataSeries>,
+    bounds: Option<series::Bounds>,
+    pixel_scale: f32,
+    markers: ChartMarkerMode,
+    cache: Arc<Mutex<Option<Arc<ChartGeometry>>>>,
     family: Option<ChartFamily>,
     settings: ChartSettings,
     x_range: ChartRange,
     y_range: ChartRange,
     selected: Option<ChartPointKey>,
-    stacks: cartesian::Stacks,
+    stacks: Arc<cartesian::Stacks>,
 }
 fn automatic(values: impl Iterator<Item = f64>, zero: bool) -> Result<ChartRange, ChartError> {
     let mut minimum = f64::INFINITY;
@@ -285,6 +298,7 @@ impl ChartModel {
         label(&settings.x_title)?;
         label(&settings.y_title)?;
         let mut identities = HashSet::new();
+        let mut bounds = series::Bounds::default();
         let mut count = 0usize;
         for s in &series {
             label(&s.label)?;
@@ -305,6 +319,10 @@ impl ChartModel {
                 if !p.x.is_finite() || p.y.is_some_and(|v| !v.is_finite()) {
                     return Err(ChartError::NonFinite);
                 }
+                bounds.x.include(p.x);
+                if let Some(y) = p.y {
+                    bounds.y.include(y);
+                }
                 for (scale, value) in [(settings.x_scale, Some(p.x)), (settings.y_scale, p.y)] {
                     if scale == ChartScale::UtcMilliseconds
                         && value.is_some_and(|v| v.fract() != 0.0)
@@ -313,6 +331,12 @@ impl ChartModel {
                     }
                 }
             }
+        }
+        if matches!(
+            settings.view,
+            ChartView::Line | ChartView::Scatter | ChartView::Sparkline
+        ) {
+            return Self::simple(series.into(), None, bounds, settings);
         }
         let stacks = cartesian::validate(&series, settings.view)?;
         let mut x_range = match settings.x_range {
@@ -377,14 +401,96 @@ impl ChartModel {
             y_range.fraction(*end)?;
         }
         Ok(Self {
-            series,
+            series: series.into(),
+            source: None,
+            bounds: None,
+            pixel_scale: 1.,
+            markers: ChartMarkerMode::Auto,
+            cache: Arc::default(),
             family: None,
             settings,
             x_range,
             y_range,
             selected: None,
-            stacks,
+            stacks: Arc::new(stacks),
         })
+    }
+    fn simple(
+        series: Arc<[ChartSeries]>,
+        source: Option<ChartDataSeries>,
+        bounds: series::Bounds,
+        settings: ChartSettings,
+    ) -> Result<Self, ChartError> {
+        let (x_range, y_range) = bounds.ranges(&settings)?;
+        Ok(Self {
+            series,
+            source,
+            bounds: Some(bounds),
+            settings,
+            x_range,
+            y_range,
+            selected: None,
+            family: None,
+            stacks: Arc::default(),
+            cache: Arc::default(),
+            markers: ChartMarkerMode::Auto,
+            pixel_scale: 1.,
+        })
+    }
+
+    /// Opt in to indexed Line or Sparkline rendering, preserving the original keys.
+    pub fn from_data_series(
+        data: ChartDataSeries,
+        settings: ChartSettings,
+    ) -> Result<Self, ChartError> {
+        if !matches!(settings.view, ChartView::Line | ChartView::Sparkline) {
+            return Err(ChartError::InvalidView);
+        }
+        label(&settings.x_title)?;
+        label(&settings.y_title)?;
+        let bounds = data.bounds;
+        Self::simple(data.series.clone(), Some(data), bounds, settings)
+    }
+    pub fn data_series(&self) -> Option<&ChartDataSeries> {
+        self.source.as_ref()
+    }
+    pub fn replace_data_series(
+        &mut self,
+        data: ChartDataSeries,
+        settings: ChartSettings,
+    ) -> Result<(), ChartError> {
+        let mut candidate = Self::from_data_series(data, settings)?;
+        candidate.selected = self.selected.filter(|key| {
+            self.family.is_none() && candidate.sample(*key).is_some_and(|p| p.y.is_some())
+        });
+        self.install(candidate);
+        Ok(())
+    }
+    fn install(&mut self, mut candidate: Self) {
+        candidate.markers = self.markers;
+        candidate.pixel_scale = self.pixel_scale;
+        *self = candidate;
+    }
+    pub fn marker_mode(&self) -> ChartMarkerMode {
+        self.markers
+    }
+    pub fn set_marker_mode(&mut self, mode: ChartMarkerMode) {
+        self.markers = mode;
+    }
+    /// Physical pixels per layout unit for indexed line reduction.
+    pub fn set_pixel_scale(&mut self, scale: f32) -> Result<bool, ChartError> {
+        if !scale.is_finite() || scale <= 0. {
+            return Err(ChartError::InvalidViewport);
+        }
+        if scale == self.pixel_scale {
+            return Ok(false);
+        }
+        self.pixel_scale = scale;
+        self.cache = Arc::default();
+        Ok(true)
+    }
+    pub fn pixel_scale(&self) -> f32 {
+        self.pixel_scale
     }
     /// Construct typed non-Cartesian data. Explicit X/Y ranges and axis titles
     /// are rejected because they do not describe these observations.
@@ -400,7 +506,12 @@ impl ChartModel {
             return Err(ChartError::InvalidRange);
         }
         Ok(Self {
-            series: vec![],
+            series: Arc::default(),
+            source: None,
+            bounds: None,
+            pixel_scale: 1.,
+            markers: ChartMarkerMode::Auto,
+            cache: Arc::default(),
             family: Some(family),
             settings,
             x_range: ChartRange {
@@ -412,7 +523,7 @@ impl ChartModel {
                 maximum: 1.0,
             },
             selected: None,
-            stacks: Vec::new(),
+            stacks: Arc::default(),
         })
     }
     pub fn family(&self) -> Option<&ChartFamily> {
@@ -431,7 +542,7 @@ impl ChartModel {
                     == std::mem::discriminant(candidate.family.as_ref().unwrap())
             }) && candidate.describe(*key).is_some()
         });
-        *self = candidate;
+        self.install(candidate);
         Ok(())
     }
     /// Human-readable values in the observation's own units; used by the view
@@ -441,7 +552,7 @@ impl ChartModel {
             return family.describe(key);
         }
         let series = self.series.iter().find(|s| s.id == key.series)?;
-        let point = self.point(key)?;
+        let point = self.sample(key)?;
         let mut description = format!(
             "{}: X {}, Y {}",
             series.label,
@@ -498,11 +609,18 @@ impl ChartModel {
         candidate.selected = self.selected.filter(|key| {
             self.family.is_none() && candidate.point(*key).is_some_and(|p| p.y.is_some())
         });
-        *self = candidate;
+        self.install(candidate);
         Ok(())
     }
-    pub fn series(&self) -> &[ChartSeries] {
+    pub(super) fn headers(&self) -> &[ChartSeries] {
         &self.series
+    }
+    /// Compatibility snapshot. A uniform signal expands into XY points once on demand.
+    /// Use sample for allocation-free reads.
+    pub fn series(&self) -> &[ChartSeries] {
+        self.source
+            .as_ref()
+            .map_or(&self.series, ChartDataSeries::expanded)
     }
     /// Tick coordinates in original units, aligned for the selected axis scale.
     pub fn x_ticks(&self) -> Result<Vec<f64>, ChartError> {
@@ -556,7 +674,18 @@ impl ChartModel {
     pub fn selected(&self) -> Option<ChartPointKey> {
         self.selected
     }
+    /// Get a single original observation without expanding compact data.
+    pub fn sample(&self, key: ChartPointKey) -> Option<ChartPoint> {
+        if let Some(data) = &self.source {
+            return data.sample(key);
+        }
+        self.point(key).copied()
+    }
+    /// Borrow an observation. Like series(), this expands a compact source on demand.
     pub fn point(&self, key: ChartPointKey) -> Option<&ChartPoint> {
+        if let Some(data) = &self.source {
+            return data.point(key);
+        }
         self.series
             .iter()
             .find(|s| s.id == key.series)?
@@ -585,7 +714,23 @@ impl ChartModel {
     }
     /// Geometry is clipped to `plot`. Positions are converted to f32 only after
     /// f64 range reduction; drawing and hit testing share these exact positions.
+    /// An independent editable copy of the current drawing geometry.
     pub fn geometry(&self, plot: Rect) -> Result<ChartGeometry, ChartError> {
+        self.shared_geometry(plot).map(|g| (*g).clone())
+    }
+    /// A one-plot cache shared across unchanged clones, selection and marker changes.
+    pub fn shared_geometry(&self, plot: Rect) -> Result<Arc<ChartGeometry>, ChartError> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(g) = cache.as_ref()
+            && g.plot == plot
+        {
+            return Ok(g.clone());
+        }
+        let g = Arc::new(self.build_geometry(plot)?);
+        *cache = Some(g.clone());
+        Ok(g)
+    }
+    fn build_geometry(&self, plot: Rect) -> Result<ChartGeometry, ChartError> {
         if [plot.x, plot.y, plot.width, plot.height]
             .iter()
             .any(|v| !v.is_finite() || v.abs() > 1e6)
@@ -609,7 +754,13 @@ impl ChartModel {
             bars: Vec::new(),
             areas: Vec::new(),
             regions: Vec::new(),
+            raw: None,
+            isolated: HashSet::new(),
         };
+        if let Some(data) = &self.source {
+            result.raw = Some(Arc::new(series::LineView::draw(self, data, &mut result)?));
+            return Ok(result);
+        }
         if let Some(family) = &self.family {
             result.x_ticks.clear();
             result.y_ticks.clear();
@@ -624,20 +775,23 @@ impl ChartModel {
                 .collect();
             return Ok(result);
         }
-        let mut xs: Vec<f64> = self
-            .series
-            .iter()
-            .flat_map(|s| &s.points)
-            .map(|p| self.x_fraction(p.x))
-            .collect::<Result<_, _>>()?;
-        xs.sort_by(f64::total_cmp);
-        xs.dedup();
-        let slot = xs
-            .windows(2)
-            .map(|w| w[1] - w[0])
-            .filter(|v| *v > 0.0)
-            .fold(0.75f64, f64::min)
-            * 0.8;
+        let slot = if matches!(self.settings.view, ChartView::Bar | ChartView::StackedBar) {
+            let mut xs: Vec<f64> = self
+                .series
+                .iter()
+                .flat_map(|s| &s.points)
+                .map(|p| self.x_fraction(p.x))
+                .collect::<Result<_, _>>()?;
+            xs.sort_by(f64::total_cmp);
+            xs.dedup();
+            xs.windows(2)
+                .map(|w| w[1] - w[0])
+                .filter(|v| *v > 0.0)
+                .fold(0.75f64, f64::min)
+                * 0.8
+        } else {
+            0.
+        };
         let stacked = matches!(
             self.settings.view,
             ChartView::StackedBar | ChartView::StackedArea
@@ -679,6 +833,15 @@ impl ChartModel {
                     && (0.0..=1.0).contains(&x)
                     && (0.0..=1.0).contains(&y)
                 {
+                    if matches!(self.settings.view, ChartView::Line | ChartView::Sparkline)
+                        && previous.is_none()
+                        && series
+                            .points
+                            .get(point_index + 1)
+                            .is_none_or(|next| next.y.is_none())
+                    {
+                        result.isolated.insert(key);
+                    }
                     result.points.push(ChartMark {
                         key,
                         position: position(x, y),
@@ -799,8 +962,47 @@ pub struct ChartGeometry {
     pub bars: Vec<ChartBar>,
     pub areas: Vec<ChartArea>,
     pub regions: Vec<ChartRegion>,
+    raw: Option<Arc<series::LineView>>,
+    pub(super) isolated: HashSet<ChartPointKey>,
 }
 impl ChartGeometry {
+    /// Resolve a visible observation, even if it is absent from the reduced path.
+    pub fn mark(&self, key: ChartPointKey) -> Option<ChartMark> {
+        if let Some(view) = &self.raw {
+            return view.mark(key);
+        }
+        self.points.iter().find(|p| p.key == key).copied()
+    }
+
+    pub(super) fn navigate(
+        &self,
+        current: Option<ChartPointKey>,
+        reverse: bool,
+    ) -> Option<ChartPointKey> {
+        if let Some(view) = &self.raw {
+            return view.navigate(current, reverse);
+        }
+        if self.points.is_empty() {
+            return None;
+        }
+        let index = match current {
+            None if reverse => self.points.len() - 1,
+            Some(k) => self
+                .points
+                .iter()
+                .position(|p| p.key == k)
+                .map(|i| {
+                    if reverse {
+                        i.saturating_sub(1)
+                    } else {
+                        (i + 1).min(self.points.len() - 1)
+                    }
+                })
+                .unwrap_or(0),
+            _ => 0,
+        };
+        Some(self.points[index].key)
+    }
     /// Bars win over markers; equal-distance marks use series/input order.
     pub fn hit_test(&self, point: Point, radius: f32) -> Option<ChartPointKey> {
         if !radius.is_finite()
@@ -813,6 +1015,9 @@ impl ChartGeometry {
             || point.y > self.plot.y + self.plot.height
         {
             return None;
+        }
+        if let Some(view) = &self.raw {
+            return view.hit(point, radius);
         }
         if !self.regions.is_empty() {
             return self

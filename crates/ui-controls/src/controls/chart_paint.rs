@@ -215,7 +215,7 @@ impl ChartPainter<'_> {
             return Ok(true);
         };
         let geometry = model
-            .geometry(plot)
+            .shared_geometry(plot)
             .map_err(|e| ControlError::Invalid(e.to_string()))?;
         let plot_clip = clip
             .intersection(plot)
@@ -404,7 +404,7 @@ impl ChartPainter<'_> {
         }
         // Fill all series before drawing lines/markers, so selection anchors
         // remain visible even where independent areas overlap.
-        for (i, series) in model.series().iter().enumerate() {
+        for (i, series) in model.headers().iter().enumerate() {
             let source = color(self.theme, i);
             let weight = if self.theme.is_high_contrast() {
                 0.22
@@ -451,7 +451,7 @@ impl ChartPainter<'_> {
         }
         // Complete all stacked spans before drawing any selection marker.
         // Otherwise a later segment can cover the marker on their shared edge.
-        for (i, series) in model.series().iter().enumerate() {
+        for (i, series) in model.headers().iter().enumerate() {
             for bar in geometry.bars.iter().filter(|v| v.key.series == series.id) {
                 self.scene.rounded_fill(
                     bar.bounds,
@@ -465,10 +465,7 @@ impl ChartPainter<'_> {
                 );
             }
         }
-        let selected = geometry
-            .points
-            .iter()
-            .find(|p| Some(p.key) == model.selected());
+        let selected = model.selected().and_then(|key| geometry.mark(key));
         if let Some(p) = selected
             && !spark
         {
@@ -493,17 +490,24 @@ impl ChartPainter<'_> {
                 self.scene.stroke_path(chunk, plot_clip, 1., ink);
             }
         }
-        for (i, s) in model.series().iter().enumerate() {
+        // Lines are grouped by series during layout. Stacked areas are emitted
+        // in category order, so only that view needs a gather pass.
+        let mut segments = geometry.segments.as_slice();
+        let mut lines = Vec::new();
+        for (i, s) in model.headers().iter().enumerate() {
             let color = color(self.theme, i);
-            let lines: Vec<_> = geometry
-                .segments
-                .iter()
-                .filter(|v| v.series == s.id)
-                .map(|v| StrokeSegment {
-                    start: v.start,
-                    end: v.end,
-                })
-                .collect();
+            lines.clear();
+            let stroke = |v: &ChartLine| StrokeSegment {
+                start: v.start,
+                end: v.end,
+            };
+            if model.settings().view == ChartView::StackedArea {
+                lines.extend(segments.iter().filter(|v| v.series == s.id).map(stroke));
+            } else {
+                let end = segments.partition_point(|v| v.series == s.id);
+                lines.extend(segments[..end].iter().map(stroke));
+                segments = &segments[end..];
+            }
             for chunk in lines.chunks(rust_desktop_ui_core::MAX_STROKE_SEGMENTS) {
                 self.scene
                     .stroke_path(chunk, plot_clip, if spark { 2. } else { 2.6 }, color)
@@ -515,16 +519,38 @@ impl ChartPainter<'_> {
             ChartView::Bar | ChartView::StackedBar
         );
         let roomy =
-            !spark && geometry.points.len() as f32 * 7. < plot.width * model.series().len() as f32;
-        for mark in geometry
+            !spark && geometry.points.len() as f32 * 7. < plot.width * model.headers().len() as f32;
+        let line = matches!(
+            model.settings().view,
+            ChartView::Line | ChartView::Sparkline
+        );
+        let isolated = &geometry.isolated;
+        let marks = geometry
             .points
-            .iter()
-            .filter(|p| Some(p.key) != model.selected() && !bars)
-            .chain(selected)
-        {
-            let Some(i) = model.series().iter().position(|s| s.id == mark.key.series) else {
-                continue;
-            };
+            .chunk_by(|a, b| a.key.series == b.key.series)
+            .flat_map(|group| {
+                let show = !line
+                    || match model.marker_mode() {
+                        ChartMarkerMode::All => true,
+                        ChartMarkerMode::Auto => group.len() as f32 * 7. < plot.width,
+                        ChartMarkerMode::Selected => false,
+                    };
+                let i = model
+                    .headers()
+                    .iter()
+                    .position(|s| s.id == group[0].key.series);
+                group.iter().filter_map(move |p| {
+                    let single =
+                        model.marker_mode() == ChartMarkerMode::Auto && isolated.contains(&p.key);
+                    (Some(p.key) != model.selected() && !bars && (show || single))
+                        .then_some((i?, *p))
+                })
+            });
+        let active = selected.and_then(|m| {
+            let i = model.headers().iter().position(|s| s.id == m.key.series)?;
+            Some((i, m))
+        });
+        for (i, mark) in marks.chain(active) {
             let ink = color(self.theme, i);
             let p = mark.position;
             let circle = |radius| Rect::new(p.x - radius, p.y - radius, radius * 2., radius * 2.);

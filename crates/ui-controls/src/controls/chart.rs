@@ -43,7 +43,7 @@ impl Controls {
         } else if model.family().is_some() {
             "Элемент не выбран".into()
         } else {
-            format!("Точка не выбрана. Серий: {}", model.series().len())
+            format!("Точка не выбрана. Серий: {}", model.headers().len())
         }
     }
     fn preflight_chart(
@@ -56,7 +56,7 @@ impl Controls {
         self.preflight_new_editor_text(&format!("Компактная диаграмма. {summary}"), style, false)?;
         let titles = model.axis_titles();
         for value in std::iter::once(summary.as_str())
-            .chain(model.series().iter().map(|s| s.label.as_str()))
+            .chain(model.headers().iter().map(|s| s.label.as_str()))
             .chain([titles[0].as_str(), titles[1].as_str()])
         {
             if value.contains(['\u{2028}', '\u{2029}']) {
@@ -64,7 +64,7 @@ impl Controls {
             }
             self.preflight_new_editor_text(value, style, false)?;
         }
-        for series in model.series() {
+        for series in model.headers() {
             self.preflight_new_editor_text(
                 &format!(
                     "Компактная диаграмма. {}: X -1.797e308, Y -1.797e308; интервал -1.797e308 … -1.797e308",
@@ -94,7 +94,7 @@ impl Controls {
             )?;
         }
         if let Some(plot) = chart_paint::plot(model, bounds) {
-            model.geometry(plot).map_err(error)?;
+            model.shared_geometry(plot).map_err(error)?;
         }
         Ok(summary)
     }
@@ -208,13 +208,34 @@ impl Controls {
         )
     }
     pub fn chart_geometry(&self, id: WidgetId) -> Result<Option<ChartGeometry>, ControlError> {
+        Ok(self.chart_shared_geometry(id)?.map(|g| (*g).clone()))
+    }
+    /// Reuse the same view snapshot used by the painter and pointer input.
+    pub fn chart_shared_geometry(
+        &self,
+        id: WidgetId,
+    ) -> Result<Option<std::sync::Arc<ChartGeometry>>, ControlError> {
         let m = self.chart_model(id).ok_or_else(|| error("Not a Chart"))?;
         let Some(bounds) = self.runtime.bounds(id) else {
             return Ok(None);
         };
         chart_paint::plot(m, bounds)
-            .map(|p| m.geometry(p).map_err(error))
+            .map(|p| m.shared_geometry(p).map_err(error))
             .transpose()
+    }
+    /// Notify the chart when the host device scale changes.
+    pub fn set_chart_pixel_scale(
+        &mut self,
+        id: WidgetId,
+        scale: f32,
+    ) -> Result<bool, ControlError> {
+        let entry = self
+            .charts
+            .get_mut(&id)
+            .ok_or_else(|| error("Not a Chart"))?;
+        let changed = entry.model.set_pixel_scale(scale).map_err(error)?;
+        self.scene_dirty |= changed;
+        Ok(changed)
     }
     pub fn set_chart_model(&mut self, id: WidgetId, model: ChartModel) -> Result<(), ControlError> {
         if !self.charts.contains_key(&id) {
@@ -392,7 +413,7 @@ impl Controls {
                             .is_some_and(|r| r.contains(position.x, position.y))
                     {
                         let hit = self
-                            .chart_geometry(p.owner)?
+                            .chart_shared_geometry(p.owner)?
                             .and_then(|g| g.hit_test(*position, 10.0));
                         if hit == p.key {
                             self.select_chart(p.owner, hit, true)?;
@@ -419,7 +440,7 @@ impl Controls {
                         return Ok(false);
                     }
                     let key = self
-                        .chart_geometry(id)?
+                        .chart_shared_geometry(id)?
                         .and_then(|g| g.hit_test(*position, 10.0));
                     if !self.try_popup_focus(id)? {
                         return Ok(false);
@@ -443,28 +464,22 @@ impl Controls {
                     .filter(|id| self.charts.contains_key(id) && self.is_enabled(*id))
                 {
                     let model = self.chart_model(id).unwrap();
-                    let points: Vec<_> = self
-                        .chart_geometry(id)?
-                        .map(|g| g.points.into_iter().map(|p| p.key).collect())
-                        .unwrap_or_default();
-                    let index = model
-                        .selected()
-                        .and_then(|k| points.iter().position(|p| *p == k));
+                    let geometry = self.chart_shared_geometry(id)?;
                     let selected = match key {
                         Key::Escape => Some(None),
-                        Key::Home => Some(points.first().copied()),
-                        Key::End => Some(points.last().copied()),
-                        Key::ArrowRight | Key::ArrowDown => Some(
-                            points
-                                .get(
-                                    index
-                                        .map(|i| (i + 1).min(points.len().saturating_sub(1)))
-                                        .unwrap_or(0),
-                                )
-                                .copied(),
+                        Key::Home | Key::End => Some(
+                            geometry
+                                .as_ref()
+                                .and_then(|g| g.navigate(None, *key == Key::End)),
                         ),
-                        Key::ArrowLeft | Key::ArrowUp => {
-                            Some(points.get(index.unwrap_or(0).saturating_sub(1)).copied())
+                        Key::ArrowRight | Key::ArrowDown | Key::ArrowLeft | Key::ArrowUp => {
+                            let back = matches!(key, Key::ArrowLeft | Key::ArrowUp)
+                                && model.selected().is_some();
+                            Some(
+                                geometry
+                                    .as_ref()
+                                    .and_then(|g| g.navigate(model.selected(), back)),
+                            )
                         }
                         _ => None,
                     };
