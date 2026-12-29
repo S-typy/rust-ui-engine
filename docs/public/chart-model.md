@@ -76,6 +76,9 @@ Each series gets the lesser of the physical plot width rounded up and
 `floor(2048 / series_count)` columns, with a minimum of one. Up to four observations
 per column on average, the series retains every visible observation. Above that
 threshold, each run is bucketed by projected X. Buckets of up to four stay intact.
+A boundary estimate uses the projected endpoints of the visible run. The
+renderer checks the adjacent samples and searches the remaining interval
+when the estimate misses, including on irregular or repeated X values.
 Larger buckets retain the first, earliest minimum, earliest maximum and last
 observations in input order without repeated indices. The path never bridges
 a missing value. Multiple runs in a column can each contribute vertices.
@@ -107,7 +110,8 @@ newest snapshot. A producer racing with acknowledgement either contributes
 to that snapshot or requests the next wake. `snapshot()` leaves the wake
 pending. Holding older snapshots or geometries keeps their storage alive.
 
-The ring uses a tree of 256-sample leaves. An append updates affected leaves,
+The ring uses a 32-way tree of 256-sample leaves with extrema cached for
+subgroups of 32 samples. An append updates affected leaves,
 ancestor extrema and the retained run list. Queries merge both sides of the
 wrap in chronological order. Point IDs survive eviction of earlier samples.
 Use `stream_capacity()` and `stream_revision()` on the snapshot for diagnostics.

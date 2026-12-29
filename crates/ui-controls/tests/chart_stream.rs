@@ -371,3 +371,87 @@ fn captured_pan_during_updates_can_be_cancelled_to_the_new_tail() {
     assert!(ui.chart_model(id).unwrap().is_following_latest());
     assert!(ui.take_chart_selection_changes().is_empty());
 }
+
+#[test]
+fn multi_level_history_crosses_index_boundaries_without_losing_tied_extrema() {
+    // Partial final leaf, a partial group, and more than 32 * 32 leaves.
+    let capacity = 262_403;
+    let stream = feed(capacity);
+    let mut samples = batch(0, capacity + 8201);
+    for p in &mut samples {
+        p.x = (p.id / 13) as f64;
+        p.y = match p.id {
+            8192 | 9000 | 262_401 | 262_433 => None,
+            16_383 | 262_404 => Some(1_000.),
+            16_384 | 262_405 => Some(-1_000.),
+            _ => p.y,
+        };
+    }
+    stream.append(&samples[..capacity]).unwrap();
+    let mut live = model(&stream);
+    let saved = live.clone();
+    stream.append(&samples[capacity..]).unwrap();
+    live.update_stream(stream.take_pending().unwrap()).unwrap();
+    assert_eq!(saved.sample(key(0)), Some(samples[0]));
+    assert_eq!(live.sample(key(0)), None);
+    for (model, src) in [(&saved, &samples[..capacity]), (&live, &samples[8201..])] {
+        let data = ChartDataSeries::new(vec![ChartSeries {
+            id: 3,
+            label: "Input".into(),
+            points: src.to_vec(),
+        }])
+        .unwrap();
+        let other = ChartModel::from_data_series(data, ChartSettings::default()).unwrap();
+        for width in [1., 127., 1280., 2048.] {
+            let rect = Rect { width, ..plot() };
+            let actual = model.shared_geometry(rect).unwrap();
+            let expected = other.shared_geometry(rect).unwrap();
+            assert_eq!(actual.points, expected.points);
+            assert_eq!(actual.segments, expected.segments);
+        }
+    }
+}
+
+#[test]
+fn vector_page_keeps_its_segments_after_the_ring_is_overwritten() {
+    use rust_desktop_ui_controls::printing::{ChartPrintOptions, export_pdf, from_chart};
+    use rust_desktop_ui_text::TextEngine;
+
+    let stream = feed(32_768);
+    stream.append(&batch(1, 32_768)).unwrap();
+    stream.append(&batch(32_769, 97)).unwrap();
+    let mut live = model(&stream);
+    let mut engine = TextEngine::new();
+    let snapshot = from_chart(
+        &live,
+        &mut engine,
+        "History",
+        ChartPrintOptions::default(),
+        || false,
+    )
+    .unwrap();
+    let paths = &snapshot.pages()[0].scene.stroke_paths;
+    let counts = paths.iter().map(|p| p.segments.len()).collect::<Vec<_>>();
+    assert!(counts.len() > 50);
+    stream.append(&batch(40_000, 32_768)).unwrap();
+    live.update_stream(stream.take_pending().unwrap()).unwrap();
+    assert!(live.sample(key(98)).is_none());
+
+    let pdf = export_pdf(&snapshot, &mut engine, || false).unwrap();
+    let parsed = lopdf::Document::load_mem(&pdf).unwrap();
+    let page = *parsed.get_pages().values().next().unwrap();
+    let content = lopdf::content::Content::decode(&parsed.get_page_content(page)).unwrap();
+    let mut strokes = Vec::new();
+    for (i, op) in content.operations.iter().enumerate() {
+        if op.operator == "S" {
+            let count = content.operations[..i]
+                .iter()
+                .rev()
+                .take_while(|item| matches!(item.operator.as_str(), "m" | "l"))
+                .count();
+            assert!(count.is_multiple_of(2));
+            strokes.push(count / 2);
+        }
+    }
+    assert_eq!(strokes, counts);
+}

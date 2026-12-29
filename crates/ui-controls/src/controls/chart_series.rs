@@ -587,13 +587,35 @@ impl LineView {
             for j in i..end {
                 push(j);
             }
-        } else {
+        } else if i < end {
             // The column function must be identical at both ends of a bucket.
             // Project before assigning columns, including logarithmic axes.
             let column = |x| ((self.x_fraction(x) * columns as f64) as usize).min(columns - 1);
+            // Estimate a column boundary from the endpoints of this run.
+            // Verify both sides with the exact same projection as the slow
+            // path. Nonuniform X, ties and rounding cannot change the result.
+            let first = i;
+            let x0 = self.x_fraction(samples.at(i).x) * columns as f64;
+            let span = self.x_fraction(samples.at(end - 1).x) * columns as f64 - x0;
+            let rate = if span > 0. {
+                (end - 1 - first) as f64 / span
+            } else {
+                0.
+            };
             while i < end {
                 let col = column(samples.at(i).x);
-                let next = samples.partition(i + 1..end, |x| column(x) == col);
+                let same = |x| column(x) == col;
+                let offset = ((col as f64 + 1. - x0) * rate).ceil() as usize;
+                let hint = first.saturating_add(offset).clamp(i + 1, end);
+                let next = if col + 1 == columns || span == 0. {
+                    end
+                } else if hint > i + 1 && !same(samples.at(hint - 1).x) {
+                    samples.partition(i + 1..hint - 1, same)
+                } else if hint < end && same(samples.at(hint).x) {
+                    samples.partition(hint + 1..end, same)
+                } else {
+                    hint
+                };
                 if next - i <= 4 {
                     for j in i..next {
                         push(j);

@@ -116,16 +116,30 @@ impl OffscreenRenderer {
         Ok(())
     }
 
-    /// Render logical Scene coordinates at `scale` into physical pixel dimensions.
-    /// Invalid input returns before submission; success returns a new bitmap ID.
-    pub fn render(
+    /// Draw a frame and wait for its GPU submission without reading pixels back.
+    /// Uses the same limits and pipelines as `render`. Suitable for headless
+    /// profiling of completed frames. No surface acquisition or presentation.
+    pub fn render_and_wait(
         &mut self,
         scene: &Scene,
         size: [u32; 2],
         scale: f32,
-    ) -> Result<Bitmap, GpuError> {
+    ) -> Result<RendererStats, GpuError> {
         self.check_device()?;
-        let (stride, bytes) = dimensions(size, self.device.limits().max_texture_dimension_2d)?;
+        dimensions(size, self.device.limits().max_texture_dimension_2d)?;
+        let (_target, encoder, stats) = self.encode_scene(scene, size, scale)?;
+        let submission = self.queue.submit([encoder.finish()]);
+        self.wait(submission)?;
+        self.stats = stats;
+        Ok(stats)
+    }
+
+    fn encode_scene(
+        &mut self,
+        scene: &Scene,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<(wgpu::Texture, wgpu::CommandEncoder, RendererStats), GpuError> {
         self.frame
             .prepare(scene, scale, size, &self.device, &self.queue)?;
         let extent = wgpu::Extent3d {
@@ -144,18 +158,42 @@ impl OffscreenRenderer {
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ui-offscreen-readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ui-offscreen-frame"),
             });
         let stats = self.frame.encode(scene, &view, &mut encoder, 1)?;
+        Ok((target, encoder, stats))
+    }
+
+    fn wait(&self, submission: wgpu::SubmissionIndex) -> Result<(), GpuError> {
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(Duration::from_secs(30)),
+            })
+            .map_err(|e| GpuError::Backend(format!("offscreen completion: {e}")))?;
+        self.check_device()
+    }
+
+    /// Render logical Scene coordinates at `scale` into physical pixel dimensions.
+    /// Invalid input returns before submission; success returns a new bitmap ID.
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<Bitmap, GpuError> {
+        self.check_device()?;
+        let (stride, bytes) = dimensions(size, self.device.limits().max_texture_dimension_2d)?;
+        let (target, mut encoder, stats) = self.encode_scene(scene, size, scale)?;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ui-offscreen-readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -166,7 +204,7 @@ impl OffscreenRenderer {
                     rows_per_image: Some(size[1]),
                 },
             },
-            extent,
+            target.size(),
         );
         let submission = self.queue.submit([encoder.finish()]);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -175,13 +213,7 @@ impl OffscreenRenderer {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(Duration::from_secs(30)),
-            })
-            .map_err(|e| GpuError::Backend(format!("offscreen completion: {e}")))?;
-        self.check_device()?;
+        self.wait(submission)?;
         receiver
             .recv_timeout(Duration::from_secs(1))
             .map_err(|e| GpuError::Backend(e.to_string()))?

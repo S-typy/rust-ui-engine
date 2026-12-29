@@ -131,6 +131,16 @@ fn offscreen_gpu_shared_scene_alpha_clip_cache_and_stride() {
         assert_eq!(stats.missing_glyphs, 0);
         assert_eq!(stats.uploaded_images, usize::from(index == 0));
         assert_eq!(scene, saved);
+        let completed = renderer.render_and_wait(&scene, size, scale).unwrap();
+        assert_eq!(completed.draw_calls, stats.draw_calls);
+        assert_eq!(completed.stroke_paths, 1);
+        assert_eq!(completed.stroke_upload_bytes(), 304);
+        assert_eq!(completed.uploaded_images, 0);
+        assert_eq!(completed.glyphs, stats.glyphs);
+        assert_eq!(scene, saved);
+        assert!(renderer.render_and_wait(&scene, [0, 1], scale).is_err());
+        assert!(renderer.render_and_wait(&scene, size, f32::NAN).is_err());
+        assert_eq!(renderer.stats().draw_calls, completed.draw_calls);
         assert!(renderer.render(&scene, [0, 1], scale).is_err());
     }
 }
@@ -244,5 +254,71 @@ fn rounded_surface_shadow_fades_once_and_respects_clip_order_and_dpi() {
             assert!(byte.abs_diff((linear_to_srgb(value) * 255.).round() as u8) <= 2);
         }
         assert_eq!(renderer.stats().rectangles, 3);
+    }
+}
+
+// Compare every pixel with all sixteen segments, independent of GPU binning.
+#[test]
+#[ignore = "requires a native hardware GPU"]
+fn dense_translucent_strokes_match_the_clipped_union_at_fractional_scales() {
+    let mut renderer = block_on(OffscreenRenderer::new()).unwrap();
+    let clip = Rect::new(8., 4., 112., 64.);
+    let segments: Vec<_> = (0..16)
+        .map(|i| {
+            let p =
+                |i: usize| Point::new(i as f32 * 8., if i.is_multiple_of(2) { 8. } else { 63. });
+            let (start, end) = match i {
+                4 => (p(5), p(4)), // backwards
+                7 => (p(7), p(7)), // dot
+                8 => (p(8), p(6)), // cross an earlier arm
+                12 => (Point::new(92., -4.), Point::new(92., 85.)),
+                _ => (p(i), p(i + 1)),
+            };
+            StrokeSegment { start, end }
+        })
+        .collect();
+    for width in [0.6, 2.6] {
+        let mut scene = Scene::default();
+        scene.stroke_path(
+            &segments,
+            clip,
+            width,
+            Color {
+                a: 0.55,
+                ..Color::rgb(0, 0, 0)
+            },
+        );
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let size = [(128. * scale) as u32, (72. * scale) as u32];
+            let bitmap = renderer.render(&scene, size, scale).unwrap();
+            for (i, pixel) in bitmap.pixels().chunks_exact(4).enumerate() {
+                let x = (i % size[0] as usize) as f32 + 0.5;
+                let y = (i / size[0] as usize) as f32 + 0.5;
+                let mut coverage = 0f32;
+                if (8. * scale..120. * scale).contains(&x) && (4. * scale..68. * scale).contains(&y)
+                {
+                    for arm in &segments {
+                        let dx = (arm.end.x - arm.start.x) * scale;
+                        let dy = (arm.end.y - arm.start.y) * scale;
+                        let px = x - arm.start.x * scale;
+                        let py = y - arm.start.y * scale;
+                        let t =
+                            ((px * dx + py * dy) / (dx * dx + dy * dy).max(1e-20)).clamp(0., 1.);
+                        let distance = (px - t * dx).hypot(py - t * dy);
+                        coverage = coverage.max(
+                            (0.5 + width * scale * 0.5 - distance)
+                                .clamp(0., 1.)
+                                .min(width * scale),
+                        );
+                    }
+                }
+                let expected =
+                    ((1.055 * (1. - 0.55 * coverage).powf(1. / 2.4) - 0.055) * 255.).round() as u8;
+                assert!(
+                    pixel[..3].iter().all(|c| c.abs_diff(expected) <= 2) && pixel[3] == 255,
+                    "{width} {scale} at {x},{y} {pixel:?} vs {expected}"
+                );
+            }
+        }
     }
 }

@@ -17,7 +17,7 @@ struct Stroke {
     color: vec4<f32>,
     half_width: f32,
     count: u32,
-    unused: vec2<f32>,
+    limits: vec2<u32>,
     segments: array<vec4<f32>, 16>,
 }
 @group(1) @binding(0) var<storage, read> paths: array<Stroke>;
@@ -44,22 +44,28 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 
 @fragment
 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
-    let path = paths[input.path];
-    var distance = 3.0e18;
-    for (var i = 0u; i < min(path.count, 16u); i += 1u) {
-        let segment = path.segments[i];
+    let id = input.path;
+    let rect = paths[id].rect;
+    let bin = u32(clamp((input.position.x - rect.x) * 8.0 / rect.z, 0.0, 7.0));
+    let limits = (paths[id].limits >> vec2<u32>(4u * bin)) & vec2<u32>(15u);
+    var squared = 3.3e38;
+    for (var i = limits.x; i <= limits.y; i += 1u) {
+        let segment = paths[id].segments[i];
         let vector = segment.zw - segment.xy;
         let relative = input.position.xy - segment.xy;
         // A zero-length segment is a round dot. A tiny denominator clamp also
         // avoids division by zero for subnormal finite endpoint differences.
         let fraction = clamp(dot(relative, vector) / max(dot(vector, vector), 1.0e-20), 0.0, 1.0);
-        distance = min(distance, length(relative - fraction * vector) - path.half_width);
+        let delta = relative - fraction * vector;
+        squared = min(squared, dot(delta, delta));
     }
     // Distances are physical pixels: a one-pixel AA transition at every DPI.
     // Union precedes coverage and blending, so intersecting translucent arms
     // have exactly the same alpha as a single arm.
-    let coverage = min(clamp(0.5 - distance, 0.0, 1.0), path.half_width * 2.0);
-    return vec4(path.color.rgb, path.color.a * coverage);
+    let radius = paths[id].half_width;
+    let color = paths[id].color;
+    let coverage = min(clamp(0.5 - (sqrt(squared) - radius), 0.0, 1.0), radius * 2.0);
+    return vec4(color.rgb, color.a * coverage);
 }
 "#;
 
@@ -70,7 +76,7 @@ struct StrokeInstance {
     rgba: [f32; 4],
     half_width: f32,
     count: u32,
-    padding: [f32; 2],
+    limits: [u32; 2],
     segments: [[f32; 4]; MAX_STROKE_SEGMENTS],
 }
 
@@ -113,7 +119,7 @@ fn instance(path: &StrokePath, scale: f32, viewport: Rect) -> StrokeInstance {
         rgba: linear_rgba(path.color),
         half_width: path.width * scale * 0.5,
         count: path.segments.len() as u32,
-        padding: [0.0; 2],
+        limits: [0; 2],
         segments: [[0.0; 4]; MAX_STROKE_SEGMENTS],
     };
     for (target, segment) in instance.segments.iter_mut().zip(&path.segments) {
@@ -124,7 +130,50 @@ fn instance(path: &StrokePath, scale: f32, viewport: Rect) -> StrokeInstance {
             segment.end.y * scale,
         ];
     }
+    instance.limits = segment_limits(&instance);
     instance
+}
+
+// Eight horizontal bins pack a first and last segment index into the two
+// spare words of the instance. One interval per bin also handles paths that
+// double back, with harmless extra candidates between disconnected arms.
+fn segment_limits(instance: &StrokeInstance) -> [u32; 2] {
+    let count = instance.count;
+    let full = [0, (count - 1) * 0x1111_1111];
+    let [left, _, width, _] = instance.position_size;
+    if count < 5 || !(8.0..=65536.).contains(&width) || left.abs() > 65536. {
+        return full;
+    }
+    let bin = |x: f32| (((x - left) * 8. / width) as u32).min(7);
+    // AA reaches half a pixel past the radius. Leave an extra half pixel
+    // for arithmetic at bin boundaries. Use the full path at extreme scales.
+    let pad = instance.half_width + 1.;
+    let mut first = u32::MAX;
+    let mut last = 0;
+    for (i, &[x, _, end, _]) in instance.segments[..count as usize].iter().enumerate() {
+        if x.abs().max(end.abs()) > 65536. {
+            return full;
+        }
+        let a = bin(x.min(end) - pad);
+        let b = bin(x.max(end) + pad);
+        for j in a..=b {
+            let shift = j * 4;
+            if (first >> shift) & 15 == 15 {
+                first = (first & !(15 << shift)) | (i as u32) << shift;
+            }
+            last = (last & !(15 << shift)) | (i as u32) << shift;
+        }
+    }
+    [first, last]
+}
+
+impl crate::RendererStats {
+    /// Bytes written to the stroke storage buffer for this frame, including
+    /// unused segment slots. Excludes the other pipelines and bitmap readback.
+    pub fn stroke_upload_bytes(&self) -> usize {
+        self.stroke_paths
+            .saturating_mul(std::mem::size_of::<StrokeInstance>())
+    }
 }
 
 pub(crate) struct StrokeRenderer {

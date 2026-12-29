@@ -11,6 +11,17 @@ struct Stats {
     high: usize,
 }
 impl Stats {
+    fn extrema(self) -> Extrema {
+        match self.bounds.y.range {
+            Some(y) => Extrema {
+                low: self.low as u32,
+                high: self.high as u32,
+                min: y.minimum,
+                max: y.maximum,
+            },
+            None => Extrema::default(),
+        }
+    }
     fn scan(start: usize, points: &[ChartPoint]) -> Self {
         let mut s = Self::default();
         for (i, p) in points.iter().enumerate() {
@@ -53,78 +64,125 @@ impl Stats {
     }
 }
 
-// Nodes outside the occupied prefix have no allocation. Positions in Stats
-// are physical slots, so moving the logical origin never renumbers the tree.
+// A 32-way tree takes at most four descents for 10 million samples.
+// The summaries of sibling blocks are contiguous. Only the two edges of
+// an extrema query need to descend another level.
+const FANOUT: usize = 32;
+const GROUP: usize = 32;
+
+#[derive(Clone, Copy, Debug)]
+struct Extrema {
+    min: f64,
+    max: f64,
+    low: u32,
+    high: u32,
+}
+impl Default for Extrema {
+    fn default() -> Self {
+        Self {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            low: 0,
+            high: 0,
+        }
+    }
+}
+impl Extrema {
+    fn merge(&mut self, other: Self) {
+        if other.min < self.min {
+            self.min = other.min;
+            self.low = other.low;
+        }
+        if other.max > self.max {
+            self.max = other.max;
+            self.high = other.high;
+        }
+    }
+    fn scan(&mut self, base: usize, points: &[ChartPoint]) {
+        for (i, p) in points.iter().enumerate() {
+            if let Some(y) = p.y {
+                let key = (base + i) as u32;
+                self.merge(Self {
+                    min: y,
+                    max: y,
+                    low: key,
+                    high: key,
+                });
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Node {
     stats: Stats,
-    children: [Option<Arc<Node>>; 2],
+    children: Vec<Arc<Node>>,
     points: Vec<ChartPoint>,
+    peaks: Vec<Extrema>,
 }
+
 impl Node {
-    fn write(&mut self, base: usize, width: usize, start: usize, batch: &[ChartPoint]) {
+    fn write(&mut self, base: usize, width: usize, start: usize, mut batch: &[ChartPoint]) {
         if width == LEAF {
             let offset = start - base;
             let overwrite = (self.points.len() - offset).min(batch.len());
             self.points[offset..offset + overwrite].copy_from_slice(&batch[..overwrite]);
             self.points.extend_from_slice(&batch[overwrite..]);
-            self.stats = Stats::scan(base, &self.points);
+            self.stats = Stats::default();
+            self.peaks.clear();
+            for (i, group) in self.points.chunks(GROUP).enumerate() {
+                let part = Stats::scan(base + i * GROUP, group);
+                self.stats = self.stats.then(part);
+                self.peaks.push(part.extrema());
+            }
             return;
         }
-        let half = width / 2;
-        let left = (base + half).saturating_sub(start).min(batch.len());
-        for (i, part) in [0..left, left..batch.len()].into_iter().enumerate() {
-            if part.is_empty() {
-                continue;
+        let step = width / FANOUT;
+        let mut cursor = start;
+        while !batch.is_empty() {
+            let i = (cursor - base) / step;
+            let child_base = base + i * step;
+            let count = (child_base + step - cursor).min(batch.len());
+            if i == self.children.len() {
+                self.children.push(Arc::default());
+                self.peaks.push(Extrema::default());
             }
-            let node = Arc::make_mut(self.children[i].get_or_insert_with(Arc::default));
-            node.write(base + i * half, half, start + part.start, &batch[part]);
+            let child = Arc::make_mut(&mut self.children[i]);
+            child.write(child_base, step, cursor, &batch[..count]);
+            self.peaks[i] = child.stats.extrema();
+            cursor += count;
+            batch = &batch[count..];
         }
-        let child = |i: usize| {
-            self.children[i]
-                .as_ref()
-                .map_or_else(Stats::default, |c| c.stats)
-        };
-        self.stats = child(0).then(child(1));
+        self.stats = self
+            .children
+            .iter()
+            .fold(Stats::default(), |s, n| s.then(n.stats));
     }
     fn at(&self, mut width: usize, mut i: usize) -> ChartPoint {
         let mut node = self;
         while width > LEAF {
-            width /= 2;
-            let side = usize::from(i >= width);
-            node = node.children[side].as_deref().unwrap();
-            i -= side * width;
+            width /= FANOUT;
+            node = &node.children[i / width];
+            i %= width;
         }
         node.points[i]
     }
-    fn query(&self, base: usize, width: usize, range: Range<usize>) -> Stats {
-        if range.start == base && range.end == base + width {
-            return self.stats;
+    fn query(&self, base: usize, width: usize, range: Range<usize>, out: &mut Extrema) {
+        let step = if width == LEAF { GROUP } else { width / FANOUT };
+        let mut start = range.start;
+        while start < range.end {
+            let i = (start - base) / step;
+            let child_base = base + i * step;
+            let end = (child_base + step).min(range.end);
+            if start == child_base && end == child_base + step {
+                out.merge(self.peaks[i]);
+            } else if width == LEAF {
+                out.scan(start, &self.points[start - base..end - base]);
+            } else {
+                self.children[i].query(child_base, step, start..end, out);
+            }
+            start = end;
         }
-        if width == LEAF {
-            return Stats::scan(
-                range.start,
-                &self.points[range.start - base..range.end - base],
-            );
-        }
-        let half = width / 2;
-        let mid = base + half;
-        if range.end <= mid {
-            return self.children[0].as_ref().unwrap().query(base, half, range);
-        }
-        if range.start >= mid {
-            return self.children[1].as_ref().unwrap().query(mid, half, range);
-        }
-        self.children[0]
-            .as_ref()
-            .unwrap()
-            .query(base, half, range.start..mid)
-            .then(
-                self.children[1]
-                    .as_ref()
-                    .unwrap()
-                    .query(mid, half, mid..range.end),
-            )
     }
 }
 
@@ -140,7 +198,11 @@ pub(super) struct Ring {
 }
 impl Ring {
     fn width(&self) -> usize {
-        self.capacity.next_power_of_two().max(LEAF)
+        let mut width = LEAF;
+        while width < self.capacity {
+            width *= FANOUT;
+        }
+        width
     }
     pub(super) fn at(&self, i: usize) -> ChartPoint {
         self.root.at(self.width(), (self.head + i) % self.capacity)
@@ -160,13 +222,15 @@ impl Ring {
     pub(super) fn peaks(&self, range: Range<usize>) -> Peaks {
         let start = (self.head + range.start) % self.capacity;
         let end = start + range.len();
-        let mut stats = self
-            .root
-            .query(0, self.width(), start..end.min(self.capacity));
+        let mut stats = Extrema::default();
+        self.root
+            .query(0, self.width(), start..end.min(self.capacity), &mut stats);
         if end > self.capacity {
-            stats = stats.then(self.root.query(0, self.width(), 0..end - self.capacity));
+            self.root
+                .query(0, self.width(), 0..end - self.capacity, &mut stats);
         }
-        let logical = |slot| ((slot + self.capacity - self.head) % self.capacity) as u32;
+        let logical =
+            |slot: u32| ((slot as usize + self.capacity - self.head) % self.capacity) as u32;
         Peaks {
             low: logical(stats.low),
             high: logical(stats.high),
