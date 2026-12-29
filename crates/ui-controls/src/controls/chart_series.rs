@@ -6,6 +6,9 @@ pub const MAX_CHART_SAMPLES: usize = 10_000_000;
 pub const MAX_CHART_RUNS: usize = 512;
 pub const MAX_CHART_COLUMNS: usize = 2048;
 const BLOCK: usize = 64;
+#[path = "chart_stream.rs"]
+mod stream;
+pub use stream::{ChartAppend, ChartStream};
 
 /// Marker visibility for Line and Sparkline. Selection is drawn last in all modes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,6 +134,7 @@ pub struct ChartDataSeries {
     pub(super) series: Arc<[ChartSeries]>,
     uniform: Option<Arc<Uniform>>,
     indexes: Arc<[Index]>,
+    ring: Option<Arc<stream::Ring>>,
     pub(super) bounds: Bounds,
     count: usize,
 }
@@ -139,15 +143,25 @@ pub struct ChartDataSeries {
 struct Samples<'a> {
     points: &'a [ChartPoint],
     uniform: Option<&'a Uniform>,
+    ring: Option<&'a stream::Ring>,
 }
 impl Samples<'_> {
     fn len(self) -> usize {
+        if let Some(r) = self.ring {
+            return r.len;
+        }
         self.uniform.map_or(self.points.len(), |u| u.values.len())
     }
     fn at(self, i: usize) -> ChartPoint {
+        if let Some(r) = self.ring {
+            return r.at(i);
+        }
         self.uniform.map_or_else(|| self.points[i], |u| u.at(i))
     }
     fn y(self, i: usize) -> f64 {
+        if let Some(r) = self.ring {
+            return r.at(i).y.unwrap();
+        }
         self.uniform
             .map_or_else(|| self.points[i].y.unwrap(), |u| u.values[i])
     }
@@ -184,6 +198,9 @@ impl Samples<'_> {
         peaks
     }
     fn peaks(self, index: &Index, range: Range<usize>) -> Peaks {
+        if let Some(r) = self.ring {
+            return r.peaks(range);
+        }
         if range.len() <= BLOCK {
             return self.scan(range);
         }
@@ -253,6 +270,7 @@ impl ChartDataSeries {
             series: series.into(),
             uniform,
             indexes: Arc::default(),
+            ring: None,
             bounds: Bounds::default(),
             count: 0,
         };
@@ -344,6 +362,7 @@ impl ChartDataSeries {
         Samples {
             points: &self.series[row].points,
             uniform: self.uniform.as_deref(),
+            ring: self.ring.as_deref(),
         }
     }
     pub fn len(&self) -> usize {
@@ -354,6 +373,9 @@ impl ChartDataSeries {
     }
     fn locate(&self, key: ChartPointKey) -> Option<(usize, usize)> {
         let row = self.series.iter().position(|s| s.id == key.series)?;
+        if let Some(r) = &self.ring {
+            return r.locate(key.point).map(|i| (row, i));
+        }
         let i = if let Some(u) = &self.uniform {
             usize::try_from(key.point.checked_sub(u.first_id)?)
                 .ok()
@@ -373,12 +395,17 @@ impl ChartDataSeries {
         Some(self.samples(row).at(i))
     }
     pub(super) fn expanded(&self) -> &[ChartSeries] {
-        let Some(u) = &self.uniform else {
+        let expanded = if let Some(r) = &self.ring {
+            &r.expanded
+        } else if let Some(u) = &self.uniform {
+            &u.expanded
+        } else {
             return &self.series;
         };
-        u.expanded.get_or_init(|| {
+        expanded.get_or_init(|| {
+            let samples = self.samples(0);
             [ChartSeries {
-                points: (0..u.values.len()).map(|i| u.at(i)).collect(),
+                points: (0..self.count).map(|i| samples.at(i)).collect(),
                 ..self.series[0].clone()
             }]
         })

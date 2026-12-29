@@ -9,6 +9,8 @@ use rust_desktop_ui_xaml::WindowDefinition;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 #[path = "charts_family_model.rs"]
 mod family;
+#[path = "charts_live.rs"]
+mod live;
 fn signal(generation: u32) -> Result<ChartDataSeries, String> {
     let mut values = (0..1_000_000)
         .map(|i| {
@@ -114,6 +116,7 @@ pub struct ChartsDemo {
     actions: Rc<RefCell<VecDeque<u8>>>,
     generation: u32,
     time_calendar: bool,
+    live: Option<live::Live>,
     diagnostics: bool,
     last: String,
 }
@@ -177,6 +180,9 @@ impl ChartsDemo {
             ("ChartCalendar", "Календарь UTC"),
             ("ChartLinear", "Линейная"),
             ("ChartSignal", "Сигнал · 1 млн"),
+            ("ChartLive", "Поток"),
+            ("ChartPause", "Пауза"),
+            ("ChartLatest", "К последним"),
         ]
         .into_iter()
         .enumerate()
@@ -192,7 +198,7 @@ impl ChartsDemo {
             let group = match index {
                 4..=6 => "ChartActions",
                 7..=11 => "ChartFamilies",
-                15..=19 => "ChartScales",
+                15..=22 => "ChartScales",
                 _ => "ChartViews",
             };
             let host = form.find_name(group).unwrap();
@@ -202,7 +208,11 @@ impl ChartsDemo {
             } else {
                 form.ui
                     .measure_button_content(
-                        label,
+                        if index == 21 {
+                            "Продолжить"
+                        } else {
+                            label
+                        },
                         &style,
                         None,
                         ButtonContentLayout::Leading,
@@ -246,6 +256,7 @@ impl ChartsDemo {
             actions,
             generation: 0,
             time_calendar: false,
+            live: None,
             diagnostics,
             last: String::new(),
         };
@@ -259,8 +270,15 @@ impl ChartsDemo {
         let scale = settings.x_scale;
         let dense = model.data_series().is_some();
         let view = settings.view;
-        let range = cartesian && (settings.x_range.is_some() || settings.y_range.is_some());
+        let live = self.live.is_some();
+        let range = if live {
+            !model.is_following_latest()
+        } else {
+            cartesian && (settings.x_range.is_some() || settings.y_range.is_some())
+        };
         let registry = self.form.ui.commands_mut();
+        registry.set_enabled(&"ChartPause".into(), live);
+        registry.set_enabled(&"ChartLatest".into(), live);
         for (name, mode) in [
             ("ChartLine", ChartView::Line),
             ("ChartScatter", ChartView::Scatter),
@@ -282,7 +300,12 @@ impl ChartsDemo {
                 "ChartLinear",
                 cartesian && !dense && scale == ChartScale::Linear,
             ),
-            ("ChartSignal", dense),
+            ("ChartSignal", dense && !live),
+            ("ChartLive", live),
+            (
+                "ChartPause",
+                self.live.as_ref().is_some_and(|s| s.deadline.is_none()),
+            ),
             ("ChartLog", scale == ChartScale::Log10),
             (
                 "ChartTime",
@@ -300,6 +323,27 @@ impl ChartsDemo {
     fn refresh(&mut self) -> Result<(), String> {
         let actions = self.actions.borrow_mut().drain(..).collect::<Vec<_>>();
         for action in actions {
+            if self.live_command(action)? {
+                continue;
+            }
+            if self.live.take().is_some() {
+                self.form
+                    .ui
+                    .set_label(self.form.find_name("ChartPause").unwrap(), "Пауза")
+                    .map_err(error)?;
+                self.form
+                    .ui
+                    .set_label(self.form.find_name("SparkSubtitle").unwrap(), "Весь период")
+                    .map_err(error)?;
+                self.form
+                    .ui
+                    .set_chart_model(
+                        self.chart,
+                        ChartModel::new(sample(self.generation), settings(ChartView::Line))
+                            .map_err(error)?,
+                    )
+                    .map_err(error)?;
+            }
             let mut m = self.form.ui.chart_model(self.chart).unwrap().clone();
             let mut s = m.settings().clone();
             let dense = m.data_series().is_some();
@@ -479,12 +523,20 @@ impl ChartsDemo {
         if let Some(event) = self.form.ui.take_chart_selection_changes().last() {
             self.update_hint(event.control)?;
         }
-        // Navigation can change the range without executing a toolbar command.
-        let settings = self.form.ui.chart_model(self.chart).unwrap().settings();
-        let range = settings.x_range.is_some() || settings.y_range.is_some();
+        let model = self.form.ui.chart_model(self.chart).unwrap();
+        let settings = model.settings();
+        let range = if self.live.is_some() {
+            !model.is_following_latest()
+        } else {
+            settings.x_range.is_some() || settings.y_range.is_some()
+        };
         let id = "ChartRange".into();
-        if self.form.ui.commands().checked(&id) != Some(range) {
+        let changed = self.form.ui.commands().checked(&id) != Some(range);
+        if changed {
             self.form.ui.commands_mut().set_checked(&id, Some(range));
+        }
+        if self.history_expired() || (changed && self.live.is_some()) {
+            self.update_hint(self.chart)?;
         }
         Ok(())
     }
@@ -492,6 +544,16 @@ impl ChartsDemo {
         let ui = &self.form.ui;
         let model = ui.chart_model(source).unwrap();
         // Full charts already show the selected value. A sparkline has no caption.
+        if self.live.is_some() {
+            return self
+                .form
+                .ui
+                .set_label(
+                    self.form.find_name("ChartResult").unwrap(),
+                    self.stream_hint(),
+                )
+                .map_err(error);
+        }
         let hint = if model.settings().view == ChartView::Sparkline && model.selected().is_some() {
             ui.chart_semantic_value(source).unwrap()
         } else if model.family().is_some() {
@@ -564,6 +626,9 @@ impl DesktopApp for ChartsDemo {
         Ok(())
     }
     fn event(&mut self, event: PlatformEvent) -> Result<EventResponse, String> {
+        if matches!(event, PlatformEvent::Tick) {
+            self.live_tick(std::time::Instant::now())?;
+        }
         let mut response = self.form.event(event)?;
         self.refresh()?;
         response.redraw = true;
@@ -576,7 +641,13 @@ impl DesktopApp for ChartsDemo {
         self.form.pointer_capture_lost()
     }
     fn wake_after(&self) -> Option<std::time::Duration> {
-        self.form.wake_after()
+        let delay = self.form.wake_after();
+        if let Some(deadline) = self.live.as_ref().and_then(|s| s.deadline) {
+            let due = deadline.saturating_duration_since(std::time::Instant::now());
+            Some(delay.map_or(due, |d| d.min(due)))
+        } else {
+            delay
+        }
     }
     fn ime_cursor(&self) -> Option<rust_desktop_ui_core::Rect> {
         self.form.ime_cursor()
@@ -614,6 +685,8 @@ mod tests {
                 "selected",
                 "signal",
                 "peaks",
+                "stream",
+                "history",
                 "bars",
                 "pie",
                 "heatmap",
@@ -663,12 +736,18 @@ mod tests {
                         if let Some(command) = match state {
                             "bars" => Some("ChartBar"),
                             "signal" | "peaks" => Some("ChartSignal"),
+                            "stream" | "history" => Some("ChartLive"),
                             "pie" => Some("ChartPie"),
                             "heatmap" => Some("ChartHeatmap"),
                             "layers" => Some("ChartStackedArea"),
                             _ => None,
                         } {
                             assert!(app.form.ui.commands_mut().execute(&command.into()));
+                        }
+                        if state == "history" {
+                            app.update(size, 1.).unwrap();
+                            assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
+                            assert!(app.form.ui.commands_mut().execute(&"ChartPause".into()));
                         }
                         if state == "peaks" {
                             assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));

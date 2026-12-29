@@ -64,14 +64,14 @@ validates up to 10,000,000 samples across 16 series. Choose one representation.
 
 Cloning a model shares its observations. `sample(key)` returns a point by value.
 The compatibility accessors `series()` and `point(key)` materialize and retain
-the full XY representation of a uniform signal on first use. Avoid those accessors
+the full XY representation of a uniform signal or ring snapshot on first use. Avoid those accessors
 on the rendering and selection paths. `replace_data_series` validates the candidate
 and carries over a selected key only while it has a Y value. Navigation checks the
 extrema against the new monotone projections before changing either axis.
 
 Binary searches locate the visible X interval. The adjacent observation on each
 side participates in clipping, including when a segment crosses the entire view.
-An index over blocks of 64 samples supplies extrema for dense intervals.
+For static sources an index over blocks of 64 samples supplies extrema for dense intervals.
 Each series gets the lesser of the physical plot width rounded up and
 `floor(2048 / series_count)` columns, with a minimum of one. Up to four observations
 per column on average, the series retains every visible observation. Above that
@@ -88,6 +88,42 @@ Its `points` are the retained anchors. `mark(key)`, hit testing and keyboard tra
 use the original visible observations. Picking checks all candidates within the
 horizontal radius, so coincident X values can still be expensive. Page snapshots
 use page units at scale one, independently of monitor scale.
+
+### Streaming line sources
+
+`ChartStream::new(series_id, label, capacity)` creates a bounded FIFO for
+one XY series. Capacity is 1 through 10,000,000 samples. Initialize the
+model from `stream.snapshot()`. Clones of the stream share a publisher.
+Producers serialize through a mutex. Publish batches with strictly increasing
+point IDs and nondecreasing X, including across batch boundaries. Finite
+coordinates and the 512-run limit apply to the retained history. Missing Y
+breaks a run. A batch longer than capacity fails. An empty batch does nothing.
+
+A successful nonempty `append` advances the revision once. `ChartAppend`
+reports the revision, retained and evicted counts and a `request_frame` flag.
+Wake the host only when this flag is true. A single UI consumer atomically
+acknowledges the wake with `take_pending()` and distributes clones of the
+newest snapshot. A producer racing with acknowledgement either contributes
+to that snapshot or requests the next wake. `snapshot()` leaves the wake
+pending. Holding older snapshots or geometries keeps their storage alive.
+
+The ring uses a tree of 256-sample leaves. An append updates affected leaves,
+ancestor extrema and the retained run list. Queries merge both sides of the
+wrap in chronological order. Point IDs survive eviction of earlier samples.
+Use `stream_capacity()` and `stream_revision()` on the snapshot for diagnostics.
+
+`ChartModel::update_stream` and `Controls::update_chart_stream` preserve
+the view and drop a selection when its key expires. Reapplying the same
+revision returns `Ok(false)`. A stale revision or a different stream, even
+with the same numeric series ID, fails. An incompatible axis projection
+leaves the view unchanged. The publisher still holds its accepted data.
+Handle the error before retrying or applying a newer snapshot.
+
+Automatic X spans the retained history by default. `follow_latest(count)`
+chooses the last 1 through capacity samples, including gaps. An explicit X
+range suspends following while the ring advances. The viewport can become
+empty. Resetting X to automatic resumes the chosen window. Automatic Y
+continues to use the entire retained history. An explicit Y remains fixed.
 
 ### Logarithmic axes
 

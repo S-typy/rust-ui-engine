@@ -237,6 +237,45 @@ impl Controls {
         self.scene_dirty |= changed;
         Ok(changed)
     }
+    /// Apply a coalesced stream frame, retaining the current gesture and view.
+    pub fn update_chart_stream(
+        &mut self,
+        id: WidgetId,
+        data: ChartDataSeries,
+    ) -> Result<bool, ControlError> {
+        let mut next = self
+            .chart_model(id)
+            .ok_or_else(|| error("Not a Chart"))?
+            .clone();
+        if !next.update_stream(data).map_err(error)? {
+            return Ok(false);
+        }
+        self.publish_chart_view(id, next, false)?;
+        let entry = self.charts.get_mut(&id).unwrap();
+        if entry
+            .event
+            .is_some_and(|e| e.selected != entry.model.selected())
+        {
+            entry.event = None;
+        }
+        Ok(true)
+    }
+    /// Return the X viewport to the newest samples and cancel any captured gesture.
+    pub fn follow_chart_latest(
+        &mut self,
+        id: WidgetId,
+        count: usize,
+    ) -> Result<bool, ControlError> {
+        let mut next = self
+            .chart_model(id)
+            .ok_or_else(|| error("Not a Chart"))?
+            .clone();
+        if !next.follow_latest(count).map_err(error)? {
+            return Ok(false);
+        }
+        self.publish_chart_view(id, next, true)?;
+        Ok(true)
+    }
     pub fn set_chart_model(&mut self, id: WidgetId, model: ChartModel) -> Result<(), ControlError> {
         if !self.charts.contains_key(&id) {
             return Err(error("Not a Chart"));

@@ -15,7 +15,7 @@
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <TextBlock Text="График" TextTone="Secondary" VerticalAlignment="Center"/>
       <TextBlock Text="Структура" TextTone="Secondary" Grid.Row="1" VerticalAlignment="Center"/>
-      <TextBlock Text="Шкала" TextTone="Secondary" Grid.Row="2" VerticalAlignment="Center"/>
+      <TextBlock Text="Данные" TextTone="Secondary" Grid.Row="2" VerticalAlignment="Center"/>
       <WrapPanel x:Name="ChartViews" Grid.Column="1" Spacing="4"/>
       <WrapPanel x:Name="ChartFamilies" Grid.Row="1" Grid.Column="1" Spacing="4"/>
       <WrapPanel x:Name="ChartScales" Grid.Row="2" Grid.Column="1" Spacing="4"/>
@@ -25,7 +25,7 @@
       <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel Spacing="4" VerticalAlignment="Center">
         <TextBlock x:Name="SparkTitle" Text="Доход и расход" FontWeight="SemiBold"/>
-        <TextBlock Text="Весь период" TextTone="Secondary"/>
+        <TextBlock x:Name="SparkSubtitle" Text="Весь период" TextTone="Secondary"/>
       </StackPanel>
       <Grid x:Name="SparkHost" Grid.Column="1"/>
     </Grid>

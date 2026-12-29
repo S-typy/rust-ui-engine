@@ -20,7 +20,10 @@ impl ChartModel {
         settings.x_range = x;
         settings.y_range = y;
         if let Some(bounds) = self.bounds {
-            let (x_range, y_range) = bounds.ranges(&settings)?;
+            let (x_range, y_range) = match &self.source {
+                Some(data) => data.view_ranges(&settings, self.latest)?,
+                None => bounds.ranges(&settings)?,
+            };
             self.x_range = x_range;
             self.y_range = y_range;
             self.settings = settings;

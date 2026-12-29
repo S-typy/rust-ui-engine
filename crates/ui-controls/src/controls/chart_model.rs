@@ -12,7 +12,8 @@ use std::{
 #[path = "chart_series.rs"]
 mod series;
 pub use series::{
-    ChartDataSeries, ChartMarkerMode, MAX_CHART_COLUMNS, MAX_CHART_RUNS, MAX_CHART_SAMPLES,
+    ChartAppend, ChartDataSeries, ChartMarkerMode, ChartStream, MAX_CHART_COLUMNS, MAX_CHART_RUNS,
+    MAX_CHART_SAMPLES,
 };
 #[path = "chart_cartesian.rs"]
 mod cartesian;
@@ -149,6 +150,8 @@ pub enum ChartError {
     InvalidWeight,
     InvalidTopology,
     DuplicateCategory,
+    StreamMismatch,
+    StaleSnapshot,
 }
 impl std::fmt::Display for ChartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -232,8 +235,9 @@ impl ChartSeries {
 #[derive(Clone, Debug)]
 pub struct ChartModel {
     series: Arc<[ChartSeries]>,
-    source: Option<ChartDataSeries>,
+    source: Option<Arc<ChartDataSeries>>,
     bounds: Option<series::Bounds>,
+    latest: Option<usize>,
     pixel_scale: f32,
     markers: ChartMarkerMode,
     cache: Arc<Mutex<Option<Arc<ChartGeometry>>>>,
@@ -406,6 +410,7 @@ impl ChartModel {
             bounds: None,
             pixel_scale: 1.,
             markers: ChartMarkerMode::Auto,
+            latest: None,
             cache: Arc::default(),
             family: None,
             settings,
@@ -424,7 +429,7 @@ impl ChartModel {
         let (x_range, y_range) = bounds.ranges(&settings)?;
         Ok(Self {
             series,
-            source,
+            source: source.map(Arc::new),
             bounds: Some(bounds),
             settings,
             x_range,
@@ -432,6 +437,7 @@ impl ChartModel {
             selected: None,
             family: None,
             stacks: Arc::default(),
+            latest: None,
             cache: Arc::default(),
             markers: ChartMarkerMode::Auto,
             pixel_scale: 1.,
@@ -452,7 +458,7 @@ impl ChartModel {
         Self::simple(data.series.clone(), Some(data), bounds, settings)
     }
     pub fn data_series(&self) -> Option<&ChartDataSeries> {
-        self.source.as_ref()
+        self.source.as_deref()
     }
     pub fn replace_data_series(
         &mut self,
@@ -511,6 +517,7 @@ impl ChartModel {
             bounds: None,
             pixel_scale: 1.,
             markers: ChartMarkerMode::Auto,
+            latest: None,
             cache: Arc::default(),
             family: Some(family),
             settings,
@@ -615,11 +622,11 @@ impl ChartModel {
     pub(super) fn headers(&self) -> &[ChartSeries] {
         &self.series
     }
-    /// Compatibility snapshot. A uniform signal expands into XY points once on demand.
+    /// Compatibility snapshot. A uniform signal or ring expands into XY points on demand.
     /// Use sample for allocation-free reads.
     pub fn series(&self) -> &[ChartSeries] {
         self.source
-            .as_ref()
+            .as_deref()
             .map_or(&self.series, ChartDataSeries::expanded)
     }
     /// Tick coordinates in original units, aligned for the selected axis scale.
