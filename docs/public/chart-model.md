@@ -347,6 +347,50 @@ original OHLC and volume. `sample(key)` and `mark(key)` use the original close.
 `series()` and `point(key)` materialize an XY snapshot of all closes on demand.
 For large histories use `candle_series().unwrap().get(index)` or `candle(key)`.
 
+## Technical indicators
+
+`ChartModel::set_indicators(Some(ChartIndicators::default()))` enables five
+close-based calculations on a Candlestick or OHLC model. New models start with
+indicators off. A field set to `None` skips that calculation and its visual
+elements. Pass `None` to the setter to disable all studies. An empty set, a
+period outside 1 through `MAX_CHART_SAMPLES`, a nonpositive or nonfinite band
+multiplier, and a fast period at least as long as the slow period are invalid.
+Failed configuration leaves the previous model intact.
+
+| Field | Default | Value at observation t |
+| --- | --- | --- |
+| `sma` | 20 | Arithmetic mean of the last n closes |
+| `ema` | 20 | Mean of the first n closes, then exponential smoothing with weight 2 / (n + 1) |
+| `bollinger` | (20, 2.0) | Mean and mean ± multiplier times the population standard deviation of n closes |
+| `rsi` | 14 | Average gains and losses over n changes followed by Wilder smoothing with weight 1 / n, scaled to 0–100 |
+| `macd` | (12, 26, 9) | Fast EMA minus slow EMA, its signal EMA and their difference as a histogram |
+
+Each output remains absent during warm-up. RSI requires n + 1 closes.
+Equal average gain and loss produce 50. Gains alone produce 100 and losses
+alone produce 0. MACD starts with the first available slow EMA. Its signal and
+histogram require an additional signal period minus one observations.
+
+`indicators_at(key)` uses the series ID and original UTC timestamp. The
+calculation includes history before the visible range. Missing time intervals
+add no synthetic inputs. `ChartCandleGlyph::indicators` reports the last raw
+close in its bucket, including the actual timestamp. Zoom changes bucket
+membership. It preserves the calculation at a given raw key.
+
+The price panel fits visible overlays unless its Y range is fixed. Log price
+plots omit nonpositive overlay values. `ChartCandlePlot::rsi` uses 0–100.
+`macd` uses a symmetric range around zero based on displayed values. Both
+panels share the candle X axis, selection, zoom, pan and cursor.
+`ChartCursor::oscillator` identifies the axis and its value in Crosshair mode.
+`ChartCursor::indicators` carries the bucket readout in Rollover mode.
+
+Enabling or changing the configuration builds a synchronous index over all
+closes. Every 128 sealed observations a checkpoint stores the smoothing state
+and price overlay bounds. Corrections replay the open suffix. Appends extend
+the index across newly sealed blocks. Automatic price fitting visits visible
+block summaries and their partial edges. One raw lookup replays at most 128
+closes after locating the key. Switching candle styles on the same snapshot
+shares the index. Replacing the history rebuilds it with the current settings.
+
 ## Live candles
 
 Create a `ChartCandleStream` from validated history. Use its `snapshot()` as the

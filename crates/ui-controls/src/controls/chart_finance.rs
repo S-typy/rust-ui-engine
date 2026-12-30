@@ -16,6 +16,10 @@ pub struct ChartCandle {
 mod stream;
 pub use stream::ChartCandleStream;
 use stream::Column;
+#[path = "chart_indicators.rs"]
+mod indicators;
+pub(super) use indicators::Index as StudyIndex;
+pub use indicators::{ChartIndicatorPanel, ChartIndicatorValues, ChartIndicators};
 
 impl ChartCandle {
     fn validate(self) -> Result<(), ChartError> {
@@ -322,7 +326,21 @@ impl ChartModel {
         data: ChartCandleSeries,
         settings: ChartSettings,
     ) -> Result<(), ChartError> {
+        let same = self
+            .candles
+            .as_ref()
+            .is_some_and(|prior| Arc::ptr_eq(&prior.0, &data.0));
         let mut next = Self::from_candles(data, settings)?;
+        if same {
+            next.studies = self.studies.clone();
+            (next.x_range, next.y_range) = next
+                .candles
+                .as_ref()
+                .unwrap()
+                .study_ranges(&next.settings, next.studies.as_deref())?;
+        } else if self.studies.is_some() {
+            next.set_indicators(self.indicators())?;
+        }
         next.selected = self
             .selected
             .filter(|k| self.candles.is_some() && next.candle(*k).is_some());
@@ -350,6 +368,8 @@ impl ChartModel {
 pub struct ChartCandleGlyph {
     pub bucket: ChartCandleBucket,
     pub center: f32,
+    /// Values at the last original close in this displayed UTC bucket.
+    pub indicators: Option<ChartIndicatorValues>,
     pub wick: Option<Rect>,
     pub body: Option<Rect>,
     pub open_tick: Option<Rect>,
@@ -362,6 +382,8 @@ pub struct ChartCandleGlyph {
 #[derive(Clone, Debug)]
 pub struct ChartCandlePlot {
     pub price: Rect,
+    pub rsi: Option<ChartIndicatorPanel>,
+    pub macd: Option<ChartIndicatorPanel>,
     pub volume: Rect,
     pub max_volume: u128,
     pub interval_ms: i64,
@@ -448,13 +470,33 @@ impl ChartCandlePlot {
         data: &ChartCandleSeries,
         plot: Rect,
     ) -> Result<Self, ChartError> {
-        let price = Rect::new(plot.x, plot.y, plot.width, plot.height * 0.74);
-        let volume = Rect::new(
-            plot.x,
-            plot.y + plot.height * 0.8,
-            plot.width,
-            plot.height * 0.2,
-        );
+        let rsi = model.indicators().and_then(|cfg| cfg.rsi).is_some();
+        let macd = model.indicators().and_then(|cfg| cfg.macd).is_some();
+        let count = u8::from(rsi) + u8::from(macd);
+        let section = |top: f32, height: f32| {
+            Rect::new(
+                plot.x,
+                plot.y + plot.height * top,
+                plot.width,
+                plot.height * height,
+            )
+        };
+        let (price, volume) = match count {
+            0 => (section(0., 0.74), section(0.8, 0.2)),
+            1 => (section(0., 0.53), section(0.57, 0.13)),
+            _ => (section(0., 0.43), section(0.46, 0.10)),
+        };
+        let rsi = rsi.then(|| ChartIndicatorPanel {
+            bounds: if count == 1 {
+                section(0.74, 0.26)
+            } else {
+                section(0.59, 0.18)
+            },
+            range: ChartRange {
+                minimum: 0.,
+                maximum: 100.,
+            },
+        });
         let x = model.x_range;
         let visible = data.visible(x);
         let span = x.maximum - x.minimum;
@@ -523,6 +565,10 @@ impl ChartCandlePlot {
             };
             glyphs.push(ChartCandleGlyph {
                 indices: indices.clone(),
+                indicators: model
+                    .studies
+                    .as_ref()
+                    .map(|index| index.at(data, indices.end - 1)),
                 bucket: *bucket,
                 center: cx,
                 volume: vol,
@@ -540,8 +586,36 @@ impl ChartCandlePlot {
                 close_tick: tick(cx, bucket.close)?,
             });
         }
+        let macd = if macd {
+            let peak = glyphs
+                .iter()
+                .filter_map(|g| g.indicators)
+                .flat_map(|v| [v.macd, v.signal, v.histogram])
+                .flatten()
+                .map(f64::abs)
+                .fold(0., f64::max);
+            let max = if peak > 0. { peak * 1.12 } else { 1. };
+            if !(max * 2.).is_finite() {
+                return Err(ChartError::CoordinateOverflow);
+            }
+            Some(ChartIndicatorPanel {
+                bounds: if count == 1 {
+                    section(0.74, 0.26)
+                } else {
+                    section(0.8, 0.20)
+                },
+                range: ChartRange {
+                    minimum: -max,
+                    maximum: max,
+                },
+            })
+        } else {
+            None
+        };
         Ok(Self {
             price,
+            rsi,
+            macd,
             volume,
             max_volume,
             interval_ms,
@@ -598,9 +672,21 @@ impl ChartCandlePlot {
         }))
     }
     pub(super) fn hit(&self, q: Point, radius: f32) -> Option<ChartPointKey> {
+        let oscillator = [self.rsi, self.macd]
+            .into_iter()
+            .flatten()
+            .any(|axis| axis.bounds.contains(q.x, q.y));
         let mut best = None;
         let mut distance = f32::INFINITY;
         for g in &self.glyphs {
+            if oscillator {
+                let dx = (q.x - g.center).abs();
+                if dx <= radius.max(0.5) && dx < distance {
+                    best = Some(g);
+                    distance = dx;
+                }
+                continue;
+            }
             for r in [g.wick, g.body, g.open_tick, g.close_tick, g.volume]
                 .into_iter()
                 .flatten()

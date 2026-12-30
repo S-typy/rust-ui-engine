@@ -287,6 +287,7 @@ impl ChartsDemo {
             ("ChartOhlc", "OHLC"),
             ("ChartCrosshair", "Перекрестие"),
             ("ChartRollover", "По точкам"),
+            ("ChartIndicators", "Индикаторы"),
         ]
         .into_iter()
         .enumerate()
@@ -378,6 +379,7 @@ impl ChartsDemo {
         let dense = model.data_series().is_some();
         let cloud = model.is_indexed_scatter();
         let financial = model.candle_series().is_some();
+        let studies = model.indicators().is_some();
         let view = settings.view;
         let live = self.live.is_some();
         let range = if live {
@@ -437,6 +439,7 @@ impl ChartsDemo {
             ),
             ("ChartSignal", dense && !live),
             ("ChartCloud", cloud),
+            ("ChartIndicators", studies),
             ("ChartLive", live),
             (
                 "ChartPause",
@@ -475,6 +478,7 @@ impl ChartsDemo {
         match action {
             24 => s.view = ChartView::Candlestick,
             25 => s.view = ChartView::Ohlc,
+            28 => {}
             5 => s.x_range = s.x_range.is_none().then_some(detail),
             4 => self.generation = (self.generation + 1) % 5,
             _ => unreachable!(),
@@ -511,6 +515,12 @@ impl ChartsDemo {
             data
         };
         model.replace_candles(data, s).map_err(error)?;
+        if action == 28 {
+            let enabled = model.indicators().is_none();
+            model
+                .set_indicators(enabled.then(Default::default))
+                .map_err(error)?;
+        }
         self.form
             .ui
             .set_chart_model(self.chart, model)
@@ -608,7 +618,7 @@ impl ChartsDemo {
                 self.quote_command(action)?;
                 continue;
             }
-            if !matches!(action, 4 | 5 | 24 | 25) && self.quotes.take().is_some() {
+            if !matches!(action, 4 | 5 | 24 | 25 | 28) && self.quotes.take().is_some() {
                 self.form
                     .ui
                     .set_label(self.form.find_name("ChartPause").unwrap(), "Пауза")
@@ -640,7 +650,8 @@ impl ChartsDemo {
                 self.show_cloud(action)?;
                 continue;
             }
-            if matches!(action, 24 | 25) || (m.candle_series().is_some() && matches!(action, 4 | 5))
+            if matches!(action, 24 | 25 | 28)
+                || (m.candle_series().is_some() && matches!(action, 4 | 5))
             {
                 self.show_prices(action)?;
                 continue;
@@ -1022,6 +1033,9 @@ mod tests {
                 "crosshair",
                 "rollover",
                 "quote",
+                "indicators",
+                "indicator-readout",
+                "indicator-scope",
                 "candles-history",
                 "bars",
                 "pie",
@@ -1077,6 +1091,9 @@ mod tests {
                             "candles" | "candles-history" | "quote" => Some("ChartCandles"),
                             "crosshair" => Some("ChartCrosshair"),
                             "ohlc" => Some("ChartOhlc"),
+                            "indicators" | "indicator-readout" | "indicator-scope" => {
+                                Some("ChartIndicators")
+                            }
                             "pie" => Some("ChartPie"),
                             "heatmap" => Some("ChartHeatmap"),
                             "layers" => Some("ChartStackedArea"),
@@ -1127,6 +1144,44 @@ mod tests {
                                     .selected()
                                     .is_none()
                             );
+                        }
+                        if state.starts_with("indicator") {
+                            if state == "indicator-scope" {
+                                assert!(
+                                    app.form.ui.commands_mut().execute(&"ChartCrosshair".into())
+                                );
+                                assert!(app.form.ui.commands_mut().execute(&"ChartOhlc".into()));
+                                app.update(size, 1.).unwrap();
+                            }
+                            let geo = app
+                                .form
+                                .ui
+                                .chart_shared_geometry(app.chart)
+                                .unwrap()
+                                .unwrap();
+                            let panel = geo.candle_plot().unwrap();
+                            assert!(panel.rsi.is_some() && panel.macd.is_some());
+                            if state != "indicators" {
+                                let axis = panel.macd.unwrap().bounds;
+                                let position = rust_desktop_ui_core::Point::new(
+                                    panel.glyphs[49].center,
+                                    axis.y + axis.height * 0.37,
+                                );
+                                app.event(PlatformEvent::Input(InputEvent::PointerMoved {
+                                    position,
+                                }))
+                                .unwrap();
+                                let c = app.form.ui.chart_cursor(app.chart).unwrap().unwrap();
+                                if state == "indicator-scope" {
+                                    assert_eq!(c.oscillator.unwrap().0, "MACD");
+                                } else {
+                                    assert!(c.indicators.unwrap().histogram.is_some());
+                                }
+                                assert_eq!(
+                                    app.form.ui.chart_cursor(app.spark).unwrap().unwrap().x,
+                                    c.x
+                                );
+                            }
                         }
                         if state == "ohlc" {
                             let geo = app
@@ -1408,6 +1463,7 @@ mod tests {
                     "Кольца дерева",
                     "Потоки",
                     "Логарифм",
+                    "Индикаторы",
                     "Курсор",
                     "Перекрестие",
                     "По точкам",

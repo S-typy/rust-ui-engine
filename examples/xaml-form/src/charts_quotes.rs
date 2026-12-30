@@ -174,11 +174,35 @@ mod tests {
         command(&mut app, "ChartCandles");
         assert!(app.quotes.as_ref().unwrap().deadline.is_none());
         let start = app.quotes.as_ref().unwrap().last();
+        command(&mut app, "ChartIndicators");
+        let key = rust_desktop_ui_controls::ChartPointKey {
+            series: 105,
+            point: END,
+        };
+        app.form
+            .ui
+            .set_chart_selected(app.chart, Some(key))
+            .unwrap();
+        let before = app
+            .form
+            .ui
+            .chart_model(app.chart)
+            .unwrap()
+            .indicators_at(key)
+            .unwrap();
         command(&mut app, "ChartPause");
         tick(&mut app);
         let last = app.quotes.as_ref().unwrap().last();
         assert_eq!(last.time, start.time);
         assert!(last.volume > start.volume);
+        let after = app
+            .form
+            .ui
+            .chart_model(app.chart)
+            .unwrap()
+            .indicators_at(key)
+            .unwrap();
+        assert_ne!(before.ema, after.ema);
         assert_eq!(
             app.form
                 .ui
@@ -196,6 +220,17 @@ mod tests {
             tick(&mut app);
         }
         assert_eq!(app.quotes.as_ref().unwrap().last().time, END + MINUTE);
+        let m = app.form.ui.chart_model(app.chart).unwrap();
+        assert_eq!(m.selected(), Some(key));
+        assert!(
+            m.indicators_at(rust_desktop_ui_controls::ChartPointKey {
+                point: END + MINUTE,
+                ..key
+            })
+            .unwrap()
+            .signal
+            .is_some()
+        );
         assert_eq!(
             app.form
                 .ui
@@ -243,6 +278,23 @@ mod tests {
         command(&mut app, "ChartUpdate");
         assert_eq!(app.quotes.as_ref().unwrap().last().time, END);
         assert!(app.quotes.as_ref().unwrap().deadline.is_none());
+        assert!(
+            app.form
+                .ui
+                .chart_model(app.chart)
+                .unwrap()
+                .indicators()
+                .is_some()
+        );
+        command(&mut app, "ChartIndicators");
+        assert!(
+            app.form
+                .ui
+                .chart_model(app.chart)
+                .unwrap()
+                .indicators()
+                .is_none()
+        );
         command(&mut app, "ChartLive");
         assert!(app.quotes.is_none());
         command(&mut app, "ChartCandles");

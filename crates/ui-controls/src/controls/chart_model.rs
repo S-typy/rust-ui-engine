@@ -27,7 +27,7 @@ pub use scale::ChartScale;
 mod finance;
 pub use finance::{
     ChartCandle, ChartCandleBucket, ChartCandleGlyph, ChartCandlePlot, ChartCandleSeries,
-    ChartCandleStream,
+    ChartCandleStream, ChartIndicatorPanel, ChartIndicatorValues, ChartIndicators,
 };
 #[path = "chart_scatter.rs"]
 mod scatter;
@@ -250,6 +250,7 @@ pub struct ChartModel {
     series: Arc<[ChartSeries]>,
     source: Option<Arc<ChartDataSeries>>,
     candles: Option<ChartCandleSeries>,
+    studies: Option<Arc<finance::StudyIndex>>,
     scatter: Option<Arc<scatter::Index>>,
     bounds: Option<series::Bounds>,
     latest: Option<usize>,
@@ -423,6 +424,7 @@ impl ChartModel {
             series: series.into(),
             source: None,
             candles: None,
+            studies: None,
             scatter: None,
             bounds: None,
             pixel_scale: 1.,
@@ -448,6 +450,7 @@ impl ChartModel {
             series,
             source: source.map(Arc::new),
             candles: None,
+            studies: None,
             scatter: None,
             bounds: Some(bounds),
             settings,
@@ -534,6 +537,7 @@ impl ChartModel {
             series: Arc::default(),
             source: None,
             candles: None,
+            studies: None,
             scatter: None,
             bounds: None,
             pixel_scale: 1.,

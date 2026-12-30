@@ -23,7 +23,7 @@ impl ChartModel {
             let (x_range, y_range) = match &self.source {
                 Some(data) => data.view_ranges(&settings, self.latest)?,
                 None => match &self.candles {
-                    Some(data) => data.ranges(&settings)?,
+                    Some(data) => data.study_ranges(&settings, self.studies.as_deref())?,
                     None => bounds.ranges(&settings)?,
                 },
             };

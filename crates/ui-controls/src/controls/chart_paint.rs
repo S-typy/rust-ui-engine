@@ -1,4 +1,6 @@
 use super::*;
+#[path = "chart_indicator_paint.rs"]
+mod indicator_paint;
 use rust_desktop_ui_core::StrokeSegment;
 pub(crate) fn plot(model: &ChartModel, b: Rect) -> Option<Rect> {
     if model.settings().view == ChartView::Sparkline {
@@ -350,6 +352,8 @@ impl ChartPainter<'_> {
                         .map_err(|e| ControlError::Invalid(e.to_string()))?,
                     ink,
                 ));
+            } else if let Some((name, value)) = cursor.oscillator {
+                rows.push((name.into(), fmt(value), ink));
             } else if let Some(value) = cursor.volume {
                 rows.push(("Объём".to_owned(), fmt(value), ink));
             }
@@ -372,6 +376,9 @@ impl ChartPainter<'_> {
             ]);
             if b.count > 1 {
                 rows.push(("Записей".into(), b.count.to_string(), tokens.muted));
+            }
+            if let Some(values) = cursor.indicators {
+                self.study_rows(&mut rows, values);
             }
             let geometry = model
                 .shared_geometry(area)
@@ -582,6 +589,10 @@ impl ChartPainter<'_> {
                     rows.sort_by(f64::total_cmp);
                 }
             }
+            if model.indicators().is_some() && rows.len() > 2 {
+                let every = (((rows.len() - 1) as f32 * 23. / price_height).ceil() as usize).max(1);
+                rows = rows.into_iter().step_by(every).collect();
+            }
             for value in &rows {
                 let fraction = model
                     .y_fraction(*value)
@@ -680,7 +691,12 @@ impl ChartPainter<'_> {
             )?;
             if model.settings().legend {
                 let labels = model.legend_labels();
-                let width = ((bounds.width - 32.) / labels.len().clamp(1, 4) as f32).min(186.);
+                let columns = if model.indicators().is_some() {
+                    4
+                } else {
+                    labels.len().clamp(1, 4)
+                };
+                let width = ((bounds.width - 32.) / columns as f32).min(186.);
                 for (i, label) in labels.iter().enumerate() {
                     let x = bounds.x + 16.0 + (i % 4) as f32 * width;
                     let y = bounds.y + 28. + (i / 4) as f32 * 26.;
@@ -770,6 +786,7 @@ impl ChartPainter<'_> {
         }
         if let Some(panel) = geometry.candle_plot() {
             paint_candles(self.scene, self.theme, panel, plot_clip);
+            self.paint_indicators(model, panel, bounds, clip)?;
             let area = panel.volume;
             if area.height >= 56. && panel.max_volume > 0 {
                 let max = ChartModel::format_number(panel.max_volume as f64);

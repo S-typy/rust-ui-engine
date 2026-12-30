@@ -40,6 +40,10 @@ pub struct ChartCursor {
     pub volume: Option<f64>,
     pub marks: Vec<ChartMark>,
     pub candle: Option<ChartCandleBucket>,
+    /// Original close values sampled at the end of the hovered bucket.
+    pub indicators: Option<ChartIndicatorValues>,
+    /// Crosshair readout in the active oscillator's own units.
+    pub oscillator: Option<(&'static str, f64)>,
 }
 
 impl Controls {
@@ -164,6 +168,8 @@ impl Controls {
             cursor.volume = None;
             cursor.marks.clear();
             cursor.candle = None;
+            cursor.indicators = None;
+            cursor.oscillator = None;
         }
         Ok(Some(cursor))
     }
@@ -188,6 +194,8 @@ fn resolve(
         volume: None,
         marks: vec![],
         candle: None,
+        indicators: None,
+        oscillator: None,
     };
     if state.cursor.mode == ChartCursorMode::Crosshair {
         let price = g.candle_plot().map_or(plot, |panel| panel.price);
@@ -205,6 +213,15 @@ fn resolve(
                     * panel.max_volume as f64,
             );
             c.screen_y = Some(p.y);
+        } else if let Some(panel) = g.candle_plot() {
+            for (name, axis) in [("RSI", panel.rsi), ("MACD", panel.macd)] {
+                if let Some(axis) = axis
+                    && axis.bounds.contains(p.x, p.y)
+                {
+                    c.oscillator = Some((name, axis.value_at(p.y)));
+                    c.screen_y = Some(p.y);
+                }
+            }
         }
         return Ok(Some(c));
     }
@@ -219,6 +236,7 @@ fn resolve(
         c.screen_x = glyph.center;
         c.x = (glyph.bucket.first_time + glyph.bucket.last_time) as f64 * 0.5;
         c.candle = Some(glyph.bucket);
+        c.indicators = glyph.indicators;
         return Ok(Some(c));
     }
     if m.is_indexed_scatter() {

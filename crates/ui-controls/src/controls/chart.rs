@@ -151,6 +151,17 @@ impl Controls {
         {
             value.push_str(&format!(". {description}"));
         }
+        if let Some(m) = self.chart_model(id)
+            && let Some(key) = m.selected()
+            && let Some(row) = m.indicators_at(key)
+            && let Some(value) = &mut value
+        {
+            for (name, number) in row.entries() {
+                if let Some(n) = number {
+                    value.push_str(&format!(". {name} {}", ChartModel::format_number(n)));
+                }
+            }
+        }
         if let Some(range) = self.chart_view_description(id)
             && let Some(value) = &mut value
         {

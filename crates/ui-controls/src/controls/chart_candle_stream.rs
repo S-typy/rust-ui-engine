@@ -61,7 +61,7 @@ impl<T: Copy> Column<T> {
         lo
     }
     // The index is either the open item or the next item.
-    fn write(&mut self, i: usize, item: T) {
+    pub(super) fn write(&mut self, i: usize, item: T) {
         debug_assert!(i == self.len || i + 1 == self.len);
         if self.tail.is_empty()
             && i == self.len
@@ -229,7 +229,12 @@ impl ChartModel {
         if stamp.revision == current.revision {
             return Ok(false);
         }
-        let (x, y) = next.ranges(&self.settings)?;
+        let mut studies = self.studies.clone();
+        if let Some(index) = &mut studies {
+            Arc::make_mut(index).extend(&next)?;
+        }
+        let (x, y) = next.study_ranges(&self.settings, studies.as_deref())?;
+        self.studies = studies;
         self.x_range = x;
         self.y_range = y;
         self.bounds = Some(next.0.bounds);
