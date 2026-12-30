@@ -54,6 +54,64 @@ fn color(theme: Theme, index: usize) -> Color {
         light[index % light.len()]
     }
 }
+fn price_ink(theme: Theme, rising: bool) -> Color {
+    if theme.is_high_contrast() {
+        return theme.tokens().text;
+    }
+    match (theme.is_dark(), rising) {
+        (false, true) => Color::rgb(0, 122, 105),
+        (false, false) => Color::rgb(200, 62, 70),
+        (true, true) => Color::rgb(66, 214, 177),
+        (true, false) => Color::rgb(255, 123, 128),
+    }
+}
+fn paint_candles(scene: &mut Scene, theme: Theme, panel: &ChartCandlePlot, clip: Rect) {
+    let tokens = theme.tokens();
+    let mut fill = |r: Rect, c: Color| {
+        if let Some(r) = r.intersection(clip) {
+            scene.fill(r, c);
+        }
+    };
+    let v = panel.volume;
+    fill(
+        Rect::new(v.x, v.y - 1., v.width, 1.),
+        theme.chrome().divider,
+    );
+    fill(
+        Rect::new(v.x, v.y + v.height - 1., v.width, 1.),
+        theme.chrome().divider,
+    );
+    for g in &panel.glyphs {
+        let rising = g.bucket.close > g.bucket.open;
+        let ink = if g.bucket.close == g.bucket.open {
+            tokens.muted
+        } else {
+            price_ink(theme, rising)
+        };
+        for rect in [g.wick, g.open_tick, g.close_tick].into_iter().flatten() {
+            fill(rect, ink);
+        }
+        if let Some(r) = g.body {
+            fill(r, ink);
+            if rising && r.width >= 4. && r.height >= 4. {
+                fill(
+                    Rect::new(r.x + 1.4, r.y + 1.4, r.width - 2.8, r.height - 2.8),
+                    tokens.surface,
+                );
+            }
+        }
+        if let Some(r) = g.volume {
+            fill(
+                r,
+                Color {
+                    a: if theme.is_high_contrast() { 1. } else { 0.58 },
+                    ..ink
+                },
+            );
+        }
+    }
+}
+
 // A logarithmic ramp keeps sparse tails visible alongside concentrated peaks.
 fn density_color(theme: Theme, t: f32) -> Color {
     let stops = if theme.is_high_contrast() {
@@ -258,6 +316,9 @@ impl ChartPainter<'_> {
             .unwrap_or(Rect::new(plot.x, plot.y, 0.0, 0.0));
         let spark = model.settings().view == ChartView::Sparkline;
         if !spark {
+            let price_height = geometry
+                .candle_plot()
+                .map_or(plot.height, |p| p.price.height);
             let mut rows = geometry.y_ticks.clone();
             let yr = model.y_range();
             if model.family().is_none()
@@ -266,7 +327,7 @@ impl ChartPainter<'_> {
                 && yr.maximum > 0.
                 && !rows.contains(&0.)
             {
-                let separation = (yr.maximum - yr.minimum) * 22. / f64::from(plot.height);
+                let separation = (yr.maximum - yr.minimum) * 22. / f64::from(price_height);
                 if yr.minimum.abs().min(yr.maximum) >= separation {
                     rows.retain(|v| v.abs() >= separation);
                     rows.push(0.);
@@ -277,7 +338,7 @@ impl ChartPainter<'_> {
                 let fraction = model
                     .y_fraction(*value)
                     .map_err(|e| ControlError::Invalid(e.to_string()))?;
-                let y = plot.y + (1.0 - fraction) as f32 * plot.height;
+                let y = plot.y + (1.0 - fraction) as f32 * price_height;
                 self.scene.stroke_path(
                     &[StrokeSegment {
                         start: Point::new(plot.x, y),
@@ -376,7 +437,23 @@ impl ChartPainter<'_> {
                     let x = bounds.x + 16.0 + (i % 4) as f32 * width;
                     let y = bounds.y + 28. + (i / 4) as f32 * 26.;
                     let ink = color(self.theme, i);
-                    if matches!(
+                    if geometry.candle_plot().is_some() {
+                        for (offset, up) in [(0., true), (10., false)] {
+                            let ink = price_ink(self.theme, up);
+                            self.scene.rounded_fill(
+                                Rect::new(x + offset + 3., y + 4., 1.4, 18.),
+                                clip,
+                                0.,
+                                ink,
+                            );
+                            self.scene.rounded_fill(
+                                Rect::new(x + offset, y + 7. + offset * 0.3, 7.4, 9.),
+                                clip,
+                                0.,
+                                ink,
+                            );
+                        }
+                    } else if matches!(
                         model.settings().view,
                         ChartView::Line | ChartView::Area | ChartView::StackedArea
                     ) {
@@ -419,7 +496,9 @@ impl ChartPainter<'_> {
                 0.,
                 chrome.divider,
             );
-            let info = geometry.scatter_description();
+            let info = geometry
+                .scatter_description()
+                .or_else(|| geometry.candle_description());
             let caption = if model.selected().is_none() {
                 info.as_deref().unwrap_or(summary)
             } else {
@@ -439,6 +518,45 @@ impl ChartPainter<'_> {
                 tokens.muted,
                 12.0,
                 TextAlign::Start,
+            )?;
+        }
+        if let Some(panel) = geometry.candle_plot() {
+            paint_candles(self.scene, self.theme, panel, plot_clip);
+            let area = panel.volume;
+            if area.height >= 56. && panel.max_volume > 0 {
+                let max = ChartModel::format_number(panel.max_volume as f64);
+                for (value, y) in [(max.as_str(), area.y), ("0", area.y + area.height - 1.)] {
+                    text(
+                        self.scene,
+                        self.engine,
+                        value,
+                        Rect::new(bounds.x + 2., y - 10., plot.x - bounds.x - 10., 20.),
+                        clip,
+                        tokens.muted,
+                        11.,
+                        TextAlign::End,
+                    )?;
+                }
+            }
+            let name = if area.height >= 34. {
+                "Объём"
+            } else {
+                "V"
+            };
+            text(
+                self.scene,
+                self.engine,
+                name,
+                Rect::new(
+                    bounds.x + 2.,
+                    area.y + (area.height - 20.) * 0.5,
+                    plot.x - bounds.x - 10.,
+                    20.,
+                ),
+                clip,
+                tokens.muted,
+                12.,
+                TextAlign::End,
             )?;
         }
         if model.family().is_some() {

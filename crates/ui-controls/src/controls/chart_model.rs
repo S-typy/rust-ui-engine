@@ -23,6 +23,11 @@ mod navigation;
 #[path = "chart_scale.rs"]
 mod scale;
 pub use scale::ChartScale;
+#[path = "chart_finance.rs"]
+mod finance;
+pub use finance::{
+    ChartCandle, ChartCandleBucket, ChartCandleGlyph, ChartCandlePlot, ChartCandleSeries,
+};
 #[path = "chart_scatter.rs"]
 mod scatter;
 pub use scatter::{ChartDensityCell, MAX_CHART_DENSITY_CELLS};
@@ -39,6 +44,10 @@ pub enum ChartView {
     #[default]
     Line,
     Scatter,
+    /// Price candles and volume, constructed with ChartModel::from_candles.
+    Candlestick,
+    /// Open-left and close-right ticks on the high to low stem.
+    Ohlc,
     Bar,
     /// Positive and negative observations accumulate separately at each X.
     StackedBar,
@@ -239,6 +248,7 @@ impl ChartSeries {
 pub struct ChartModel {
     series: Arc<[ChartSeries]>,
     source: Option<Arc<ChartDataSeries>>,
+    candles: Option<ChartCandleSeries>,
     scatter: Option<Arc<scatter::Index>>,
     bounds: Option<series::Bounds>,
     latest: Option<usize>,
@@ -411,6 +421,7 @@ impl ChartModel {
         Ok(Self {
             series: series.into(),
             source: None,
+            candles: None,
             scatter: None,
             bounds: None,
             pixel_scale: 1.,
@@ -435,6 +446,7 @@ impl ChartModel {
         Ok(Self {
             series,
             source: source.map(Arc::new),
+            candles: None,
             scatter: None,
             bounds: Some(bounds),
             settings,
@@ -520,6 +532,7 @@ impl ChartModel {
         Ok(Self {
             series: Arc::default(),
             source: None,
+            candles: None,
             scatter: None,
             bounds: None,
             pixel_scale: 1.,
@@ -564,6 +577,9 @@ impl ChartModel {
     pub fn describe(&self, key: ChartPointKey) -> Option<String> {
         if let Some(family) = &self.family {
             return family.describe(key);
+        }
+        if self.candles.is_some() {
+            return self.describe_candle(key);
         }
         let series = self.series.iter().find(|s| s.id == key.series)?;
         let point = self.sample(key)?;
@@ -629,9 +645,12 @@ impl ChartModel {
     pub(super) fn headers(&self) -> &[ChartSeries] {
         &self.series
     }
-    /// Compatibility snapshot. A uniform signal or ring expands into XY points on demand.
+    /// Compatibility snapshot. Uniform signals, rings and candle closes expand on demand.
     /// Use sample for allocation-free reads.
     pub fn series(&self) -> &[ChartSeries] {
+        if let Some(data) = &self.candles {
+            return data.expanded();
+        }
         self.source
             .as_deref()
             .map_or(&self.series, ChartDataSeries::expanded)
@@ -641,6 +660,12 @@ impl ChartModel {
         self.settings.x_scale.ticks(self.x_range)
     }
     pub fn y_ticks(&self) -> Result<Vec<f64>, ChartError> {
+        if self.candles.is_some()
+            && self.settings.y_scale == ChartScale::Linear
+            && let Some(ticks) = finance::price_ticks(self.y_range)
+        {
+            return Ok(ticks);
+        }
         self.settings.y_scale.ticks(self.y_range)
     }
     /// Compact axis label; UTC context and dates are also present in the title.
@@ -690,6 +715,9 @@ impl ChartModel {
     }
     /// Get a single original observation without expanding compact data.
     pub fn sample(&self, key: ChartPointKey) -> Option<ChartPoint> {
+        if self.candles.is_some() {
+            return self.candle(key).copied().map(ChartCandle::point);
+        }
         if let Some(data) = &self.source {
             return data.sample(key);
         }
@@ -697,6 +725,9 @@ impl ChartModel {
     }
     /// Borrow an observation. Like series(), this expands a compact source on demand.
     pub fn point(&self, key: ChartPointKey) -> Option<&ChartPoint> {
+        if let Some(data) = &self.candles {
+            return data.point(key);
+        }
         if let Some(index) = &self.scatter {
             return index
                 .locate(&self.series[0], key)
@@ -774,10 +805,15 @@ impl ChartModel {
             areas: Vec::new(),
             regions: Vec::new(),
             raw: None,
+            candles: None,
             scatter: None,
             density: Vec::new(),
             isolated: HashSet::new(),
         };
+        if let Some(data) = &self.candles {
+            result.candles = Some(Arc::new(ChartCandlePlot::draw(self, data, plot)?));
+            return Ok(result);
+        }
         if let Some(index) = &self.scatter {
             result.scatter = Some(Arc::new(scatter::View::draw(self, index, &mut result)?));
             return Ok(result);
@@ -989,6 +1025,7 @@ pub struct ChartGeometry {
     pub regions: Vec<ChartRegion>,
     /// Nonempty cells instead of individual markers for a dense scatter viewport.
     pub density: Vec<ChartDensityCell>,
+    candles: Option<Arc<ChartCandlePlot>>,
     scatter: Option<Arc<scatter::View>>,
     raw: Option<Arc<series::LineView>>,
     pub(super) isolated: HashSet<ChartPointKey>,
@@ -996,6 +1033,9 @@ pub struct ChartGeometry {
 impl ChartGeometry {
     /// Resolve a visible observation, even if it is absent from the reduced path.
     pub fn mark(&self, key: ChartPointKey) -> Option<ChartMark> {
+        if let Some(view) = &self.candles {
+            return view.mark(key);
+        }
         if let Some(view) = &self.scatter {
             return view.mark(key);
         }
@@ -1010,6 +1050,9 @@ impl ChartGeometry {
         current: Option<ChartPointKey>,
         reverse: bool,
     ) -> Option<ChartPointKey> {
+        if let Some(view) = &self.candles {
+            return view.navigate(current, reverse);
+        }
         if let Some(view) = &self.scatter {
             return view.navigate(current, reverse);
         }
@@ -1049,6 +1092,9 @@ impl ChartGeometry {
             || point.y > self.plot.y + self.plot.height
         {
             return None;
+        }
+        if let Some(view) = &self.candles {
+            return view.hit(point, radius);
         }
         if let Some(view) = &self.scatter {
             return view.hit(point, radius);

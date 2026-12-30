@@ -104,8 +104,12 @@ impl Controls {
                         next.set_view_ranges(pan.original_x, pan.original_y)
                             .map_err(error)?;
                     } else {
-                        next.set_view_ranges(Some(pan.x), Some(pan.y))
-                            .map_err(error)?;
+                        let y = if next.candle_series().is_some() {
+                            pan.original_y
+                        } else {
+                            Some(pan.y)
+                        };
+                        next.set_view_ranges(Some(pan.x), y).map_err(error)?;
                     }
                     let x = -f64::from(position.x - pan.start.x) / f64::from(pan.plot.width);
                     let y = f64::from(position.y - pan.start.y) / f64::from(pan.plot.height);

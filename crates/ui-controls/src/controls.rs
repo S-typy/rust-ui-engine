@@ -48,9 +48,10 @@ pub use chart_family::{
 pub use chart_family_geometry::{ChartRegion, ChartRegionShape};
 mod gauge;
 pub use chart_model::{
-    ChartAppend, ChartArea, ChartBar, ChartDataSeries, ChartDensityCell, ChartError, ChartGeometry,
-    ChartLine, ChartMark, ChartMarkerMode, ChartModel, ChartPoint, ChartPointKey, ChartRange,
-    ChartScale, ChartSeries, ChartSettings, ChartStream, ChartView, MAX_CHART_COLUMNS,
+    ChartAppend, ChartArea, ChartBar, ChartCandle, ChartCandleBucket, ChartCandleGlyph,
+    ChartCandlePlot, ChartCandleSeries, ChartDataSeries, ChartDensityCell, ChartError,
+    ChartGeometry, ChartLine, ChartMark, ChartMarkerMode, ChartModel, ChartPoint, ChartPointKey,
+    ChartRange, ChartScale, ChartSeries, ChartSettings, ChartStream, ChartView, MAX_CHART_COLUMNS,
     MAX_CHART_DENSITY_CELLS, MAX_CHART_POINTS, MAX_CHART_RUNS, MAX_CHART_SAMPLES, MAX_CHART_SERIES,
 };
 pub(crate) mod chart_paint;

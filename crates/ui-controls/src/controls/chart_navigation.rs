@@ -22,7 +22,10 @@ impl ChartModel {
         if let Some(bounds) = self.bounds {
             let (x_range, y_range) = match &self.source {
                 Some(data) => data.view_ranges(&settings, self.latest)?,
-                None => bounds.ranges(&settings)?,
+                None => match &self.candles {
+                    Some(data) => data.ranges(&settings)?,
+                    None => bounds.ranges(&settings)?,
+                },
             };
             self.x_range = x_range;
             self.y_range = y_range;
@@ -34,7 +37,12 @@ impl ChartModel {
         Ok(true)
     }
 
-    /// Zoom both axes by a positive factor around a normalized axis-space anchor.
+    fn auto_price(&self) -> bool {
+        self.candles.is_some() && self.settings.y_range.is_none()
+    }
+
+    /// Automatic candle prices follow the visible time window. Otherwise
+    /// zoom both axes by a positive factor around a normalized axis-space anchor.
     /// A factor above one zooms in. (0,0) is the lower-left plot corner; (1,1)
     /// is the upper-right. Invalid or ill-conditioned candidates are atomic.
     pub fn zoom_at(&mut self, factor: f64, anchor: (f64, f64)) -> Result<bool, ChartError> {
@@ -66,11 +74,15 @@ impl ChartModel {
                     .x_scale
                     .raw(zoom(self.settings.x_scale.domain(self.x_range)?, anchor.0))?,
             ),
-            Some(
-                self.settings
-                    .y_scale
-                    .raw(zoom(self.settings.y_scale.domain(self.y_range)?, anchor.1))?,
-            ),
+            if self.auto_price() {
+                None
+            } else {
+                Some(
+                    self.settings
+                        .y_scale
+                        .raw(zoom(self.settings.y_scale.domain(self.y_range)?, anchor.1))?,
+                )
+            },
         )
     }
 
@@ -83,7 +95,7 @@ impl ChartModel {
         if !x.is_finite() || !y.is_finite() {
             return Err(ChartError::InvalidRange);
         }
-        if x == 0.0 && y == 0.0 {
+        if x == 0.0 && (y == 0.0 || self.auto_price()) {
             return Ok(false);
         }
         let shift = |range: ChartRange, offset: f64| {
@@ -101,13 +113,17 @@ impl ChartModel {
                     .x_scale
                     .raw(shift(self.settings.x_scale.domain(self.x_range)?, x))?
             }),
-            Some(if y == 0.0 {
-                self.y_range
+            if self.auto_price() {
+                None
             } else {
-                self.settings
-                    .y_scale
-                    .raw(shift(self.settings.y_scale.domain(self.y_range)?, y))?
-            }),
+                Some(if y == 0.0 {
+                    self.y_range
+                } else {
+                    self.settings
+                        .y_scale
+                        .raw(shift(self.settings.y_scale.domain(self.y_range)?, y))?
+                })
+            },
         )
     }
 }

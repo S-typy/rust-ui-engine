@@ -2,8 +2,8 @@
 use super::*;
 use rust_desktop_ui_data::{DateValue, ScheduleInstant, TimeValue};
 
-const MIN: f64 = -62_135_596_800_000.0;
-const MAX: f64 = 253_402_300_799_999.0;
+pub(super) const MIN: f64 = -62_135_596_800_000.0;
+pub(super) const MAX: f64 = 253_402_300_799_999.0;
 const DAY: i64 = 86_400_000;
 
 pub(super) fn validate(value: f64) -> Result<(), ChartError> {

@@ -1,8 +1,8 @@
 # Chart data and geometry
 
 `ChartModel` contains a bounded accepted snapshot of numeric series, settings and
-an optional selected item. Cartesian views are `Line`, `Scatter`, `Bar`, and
-`Sparkline`, `StackedBar`, `Area` and `StackedArea`. Typed `ChartFamily` observations add `Pie`, `Heatmap`, `Treemap`,
+an optional selected item. Cartesian views include `Line`, `Scatter`, `Bar`,
+`Sparkline`, `StackedBar`, `Area`, `StackedArea`, `Candlestick` and `Ohlc`. Typed `ChartFamily` observations add `Pie`, `Heatmap`, `Treemap`,
 `Sunburst` and `Sankey`. Sparkline uses the same line geometry with a compact
 presentation. Line, Scatter and Sparkline support independent linear, base-ten
 logarithmic and UTC millisecond axes.
@@ -307,6 +307,45 @@ not select empty space. `points` contains keyboard anchors, not fabricated X/Y
 observations. Subpixel regions may collapse at the final f32 conversion; zero and
 missing partitions are omitted. The shared renderer's per-frame path budget also
 applies when composing multiple diagrams.
+
+## Candlestick and OHLC
+
+`ChartModel::from_candles` accepts a single `ChartCandleSeries` and settings with
+`ChartView::Candlestick` or `ChartView::Ohlc`, UTC milliseconds on X and linear or
+logarithmic prices on Y. Supply up to `MAX_CHART_SAMPLES` observations in strictly
+increasing timestamp order. All four prices must be finite. Low and high must
+enclose both open and close. Logarithmic prices require positive lows throughout
+the series. Volume is an unsigned 64-bit quantity and can be zero.
+
+The series owns immutable samples. Construction validates them and builds a
+hierarchy of summaries synchronously. Clones share both. `aggregate(start..end)`
+returns the first open, highest high, lowest low, last close, total volume as
+`u128`, count and first/last timestamps. It combines complete blocks in order and
+reads at most two partial blocks of 32 records. Empty and invalid ranges return
+`None`. Use `replace_candles` to change data or switch views atomically.
+
+The automatic time range adds half of each edge interval where the calendar
+permits. The price range follows the visible highs and lows during horizontal
+zoom and pan. If the time window is empty the full price range provides the axis.
+An explicit Y range enables two-axis navigation. Volume has a separate zero-based
+scale with the largest visible bucket as its maximum.
+
+`ChartGeometry::candle_plot()` exposes the panels, interval in milliseconds,
+visible count and clipped glyphs used for rendering and hit testing. The interval
+targets eight layout units per glyph and limits output to `MAX_CHART_COLUMNS`.
+Fixed intervals align to integer multiples of the step from the Unix epoch,
+including before 1970. Each bucket includes its left boundary and excludes its
+right boundary. Both ends of the viewport are inclusive. Only visible samples
+contribute to partially visible buckets. Empty intervals stay blank. No exchange
+session calendar or interpolation is applied.
+
+Each glyph is centered between its first and last sample times. The pointer
+selects the nearest original timestamp inside the hit glyph, preferring the
+earlier observation on ties. The time is the point ID. Selection survives a
+replacement with the same series ID and timestamp. `candle(key)` returns the
+original OHLC and volume. `sample(key)` and `mark(key)` use the original close.
+`series()` and `point(key)` materialize an XY snapshot of all closes on demand.
+For large histories prefer `candle_series().unwrap().bars()` or `candle(key)`.
 
 ## UTC calendar axes
 

@@ -1,7 +1,8 @@
 use crate::form::Form;
 use rust_desktop_ui_controls::{
-    ButtonChrome, ButtonContentLayout, ButtonStyle, ChartDataSeries, ChartModel, ChartPoint,
-    ChartRange, ChartScale, ChartSeries, ChartSettings, ChartView,
+    ButtonChrome, ButtonContentLayout, ButtonStyle, ChartCandle, ChartCandleSeries,
+    ChartDataSeries, ChartModel, ChartPoint, ChartRange, ChartScale, ChartSeries, ChartSettings,
+    ChartView,
 };
 use rust_desktop_ui_core::{Edges, LayoutStyle, Length, Size, WidgetId};
 use rust_desktop_ui_platform_winit::{DesktopApp, EventResponse, PlatformEvent, accesskit};
@@ -22,6 +23,55 @@ fn signal(generation: u32) -> Result<ChartDataSeries, String> {
     values[500_001] = 1.4;
     values[500_002] = -1.35;
     ChartDataSeries::uniform(101, "Сигнал · 1 000 000", 0, 0., 1., values).map_err(error)
+}
+
+const MINUTE: i64 = 60_000;
+const END: i64 = 1_767_225_600_000;
+const HISTORY: usize = 1_000_000;
+fn prices(generation: u32) -> Result<(ChartCandleSeries, ChartModel), String> {
+    let mut seed = u64::from(generation) + 17;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as f64 / u32::MAX as f64
+    };
+    let mut open = 12500_i64;
+    let mut bars = Vec::with_capacity(HISTORY);
+    let mut closes = Vec::with_capacity(HISTORY);
+    let start = END - (HISTORY - 1) as i64 * MINUTE;
+    for i in 0..HISTORY {
+        let trend = 12500. + 2200. * (i as f64 / 56000.).sin() + 900. * (i as f64 / 9300.).cos();
+        let delta =
+            ((random() + random() - 1.) * 48. + (trend - open as f64) * 0.004).round() as i64;
+        let close = open + delta;
+        let high = open.max(close) + (random() * 15.) as i64;
+        let low = open.min(close) - (random() * 15.) as i64;
+        // Vary activity over longer periods so weekly totals retain structure.
+        let activity = 1.0 + 0.38 * (i as f64 / 24800.).sin() + 0.27 * (i as f64 / 4990.).cos();
+        bars.push(ChartCandle {
+            time: start + i as i64 * MINUTE,
+            open: open as f64 / 100.,
+            high: high as f64 / 100.,
+            low: low as f64 / 100.,
+            close: close as f64 / 100.,
+            volume: ((100. + delta.abs() as f64 * 18. + random() * 600.) * activity).round() as u64,
+        });
+        closes.push(close as f64 / 100.);
+        open = close;
+    }
+    let spark = ChartDataSeries::uniform(106, "Закрытие", 0, start as f64, MINUTE as f64, closes)
+        .map_err(error)?;
+    Ok((
+        ChartCandleSeries::new(105, "Демо · 1 млн минут", bars).map_err(error)?,
+        ChartModel::from_data_series(
+            spark,
+            ChartSettings {
+                view: ChartView::Sparkline,
+                x_scale: ChartScale::UtcMilliseconds,
+                ..Default::default()
+            },
+        )
+        .map_err(error)?,
+    ))
 }
 
 // Deterministic two-arm cloud and a marginal histogram in original X units.
@@ -229,6 +279,8 @@ impl ChartsDemo {
             ("ChartPause", "Пауза"),
             ("ChartLatest", "К последним"),
             ("ChartCloud", "Облако · 1 млн"),
+            ("ChartCandles", "Свечи"),
+            ("ChartOhlc", "OHLC"),
         ]
         .into_iter()
         .enumerate()
@@ -316,6 +368,7 @@ impl ChartsDemo {
         let scale = settings.x_scale;
         let dense = model.data_series().is_some();
         let cloud = model.is_indexed_scatter();
+        let financial = model.candle_series().is_some();
         let view = settings.view;
         let live = self.live.is_some();
         let range = if live {
@@ -339,6 +392,8 @@ impl ChartsDemo {
             ("ChartTreemap", ChartView::Treemap),
             ("ChartSunburst", ChartView::Sunburst),
             ("ChartSankey", ChartView::Sankey),
+            ("ChartCandles", ChartView::Candlestick),
+            ("ChartOhlc", ChartView::Ohlc),
         ] {
             registry.set_checked(&name.into(), Some(mode == view));
         }
@@ -357,16 +412,74 @@ impl ChartsDemo {
             ("ChartLog", scale == ChartScale::Log10),
             (
                 "ChartTime",
-                scale == ChartScale::UtcMilliseconds && !self.time_calendar,
+                !financial && scale == ChartScale::UtcMilliseconds && !self.time_calendar,
             ),
             (
                 "ChartCalendar",
-                scale == ChartScale::UtcMilliseconds && self.time_calendar,
+                !financial && scale == ChartScale::UtcMilliseconds && self.time_calendar,
             ),
             ("ChartRange", range),
         ] {
             registry.set_checked(&name.into(), Some(on));
         }
+    }
+    fn show_prices(&mut self, action: u8) -> Result<(), String> {
+        let mut model = self.form.ui.chart_model(self.chart).unwrap().clone();
+        let detail = ChartRange {
+            minimum: (END - 72 * MINUTE) as f64 + 30_000.,
+            maximum: END as f64 + 30_000.,
+        };
+        let mut s = if model.candle_series().is_some() {
+            model.settings().clone()
+        } else {
+            ChartSettings {
+                view: ChartView::Candlestick,
+                x_scale: ChartScale::UtcMilliseconds,
+                x_range: Some(detail),
+                x_title: "Время".into(),
+                y_title: "Цена".into(),
+                ..Default::default()
+            }
+        };
+        match action {
+            24 => s.view = ChartView::Candlestick,
+            25 => s.view = ChartView::Ohlc,
+            5 => s.x_range = s.x_range.is_none().then_some(detail),
+            4 => self.generation = (self.generation + 1) % 5,
+            _ => unreachable!(),
+        }
+        let data = if let Some(source) = model.candle_series()
+            && action != 4
+        {
+            source.clone()
+        } else {
+            let (source, overview) = prices(self.generation)?;
+            self.form
+                .ui
+                .set_chart_model(self.spark, overview)
+                .map_err(error)?;
+            for (name, label) in [
+                ("SparkTitle", "Цена закрытия"),
+                ("SparkSubtitle", "Весь период"),
+            ] {
+                self.form
+                    .ui
+                    .set_label(self.form.find_name(name).unwrap(), label)
+                    .map_err(error)?;
+            }
+            source
+        };
+        model.replace_candles(data, s).map_err(error)?;
+        self.form
+            .ui
+            .set_chart_model(self.chart, model)
+            .map_err(error)?;
+        self.form
+            .ui
+            .commands_mut()
+            .set_enabled(&"ChartRange".into(), true);
+        self.update_modes();
+        self.update_hint(self.chart)
     }
     fn show_cloud(&mut self, action: u8) -> Result<(), String> {
         let mut model = self.form.ui.chart_model(self.chart).unwrap().clone();
@@ -462,8 +575,13 @@ impl ChartsDemo {
                 self.show_cloud(action)?;
                 continue;
             }
+            if matches!(action, 24 | 25) || (m.candle_series().is_some() && matches!(action, 4 | 5))
+            {
+                self.show_prices(action)?;
+                continue;
+            }
             let mut s = m.settings().clone();
-            if m.is_indexed_scatter() {
+            if m.is_indexed_scatter() || m.candle_series().is_some() {
                 s = settings(ChartView::Line);
                 self.form
                     .ui
@@ -682,7 +800,9 @@ impl ChartsDemo {
             ui.chart_semantic_value(source).unwrap()
         } else if model.family().is_some() {
             "Выберите элемент диаграммы мышью или стрелками. Escape отменяет жест."
-        } else if ui.chart_model(self.chart).unwrap().is_indexed_scatter() {
+        } else if model.candle_series().is_some() {
+ "«Диапазон» переключает 72 минуты и всю историю. Ctrl + колесо меняет масштаб. Выберите свечу или столбец объёма."
+ } else if ui.chart_model(self.chart).unwrap().is_indexed_scatter() {
             "Цвет показывает число точек в ячейке. «Диапазон» приближает центр. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает обзор."
         } else if model.data_series().is_some() {
             "«Диапазон» покажет два соседних пика. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает весь сигнал."
@@ -815,6 +935,9 @@ mod tests {
                 "history",
                 "cloud",
                 "cloud-detail",
+                "candles",
+                "ohlc",
+                "candles-history",
                 "bars",
                 "pie",
                 "heatmap",
@@ -866,6 +989,8 @@ mod tests {
                             "signal" | "peaks" => Some("ChartSignal"),
                             "stream" | "history" => Some("ChartLive"),
                             "cloud" | "cloud-detail" => Some("ChartCloud"),
+                            "candles" | "candles-history" => Some("ChartCandles"),
+                            "ohlc" => Some("ChartOhlc"),
                             "pie" => Some("ChartPie"),
                             "heatmap" => Some("ChartHeatmap"),
                             "layers" => Some("ChartStackedArea"),
@@ -878,10 +1003,48 @@ mod tests {
                             assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
                             assert!(app.form.ui.commands_mut().execute(&"ChartPause".into()));
                         }
-                        if matches!(state, "peaks" | "cloud-detail") {
+                        if matches!(state, "peaks" | "cloud-detail" | "candles-history") {
                             assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
                         }
                         app.update(size, 1.).unwrap();
+                        if state == "ohlc" {
+                            let geo = app
+                                .form
+                                .ui
+                                .chart_shared_geometry(app.chart)
+                                .unwrap()
+                                .unwrap();
+                            let g = &geo.candle_plot().unwrap().glyphs[35];
+                            let rect = g.close_tick.unwrap();
+                            let position = rust_desktop_ui_core::Point::new(
+                                rect.x + rect.width * 0.5,
+                                rect.y + rect.height * 0.5,
+                            );
+                            for input in [
+                                InputEvent::PointerDown {
+                                    position,
+                                    button: PointerButton::Primary,
+                                    modifiers: Default::default(),
+                                },
+                                InputEvent::PointerUp {
+                                    position,
+                                    button: PointerButton::Primary,
+                                    modifiers: Default::default(),
+                                },
+                            ] {
+                                app.event(PlatformEvent::Input(input)).unwrap();
+                            }
+                            assert_eq!(
+                                app.form
+                                    .ui
+                                    .chart_model(app.chart)
+                                    .unwrap()
+                                    .selected()
+                                    .unwrap()
+                                    .point,
+                                g.bucket.first_time
+                            );
+                        }
                         if matches!(state, "selected" | "cloud-detail") {
                             let p = app
                                 .form
@@ -931,6 +1094,74 @@ mod tests {
                         )
                         .unwrap();
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn price_modes_keep_source_selection_and_restore_other_demos() {
+        let mut app = ChartsDemo::new(crate::generated_charts::window_definition(), false).unwrap();
+        let size = Size::new(1100., 900.);
+        let mut selected = None;
+        let mut source = None;
+        for cmd in [
+            "ChartPie",
+            "ChartCandles",
+            "ChartOhlc",
+            "ChartRange",
+            "ChartUpdate",
+            "ChartRange",
+            "ChartLine",
+            "ChartLive",
+            "ChartReset",
+        ] {
+            assert!(app.form.ui.commands_mut().execute(&cmd.into()));
+            app.update(size, 1.25).unwrap();
+            let ui = &mut app.form.ui;
+            let model = ui.chart_model(app.chart).unwrap();
+            if let Some(data) = model.candle_series() {
+                assert_eq!(model.selected(), selected);
+                assert_eq!(data.bars().len(), HISTORY);
+                assert_eq!(ui.commands().checked(&"ChartTime".into()), Some(false));
+                assert!(ui.commands().enabled(&"ChartRange".into()));
+                let geo = ui.chart_shared_geometry(app.chart).unwrap().unwrap();
+                let p = geo.candle_plot().unwrap();
+                assert_eq!(
+                    p.visible_count(),
+                    if model.settings().x_range.is_some() {
+                        72
+                    } else {
+                        HISTORY
+                    }
+                );
+                if cmd == "ChartCandles" {
+                    source = Some(data.clone());
+                    let glyph = &p.glyphs[12];
+                    let r = glyph.volume.unwrap();
+                    selected = geo.hit_test(
+                        rust_desktop_ui_core::Point::new(glyph.center, r.y + 0.5),
+                        0.,
+                    );
+                    assert_eq!(selected.unwrap().point, glyph.bucket.first_time);
+                    ui.set_chart_selected(app.chart, selected).unwrap();
+                } else if cmd == "ChartOhlc" {
+                    assert!(std::ptr::eq(source.as_ref().unwrap().bars(), data.bars()));
+                    assert!(p.glyphs.iter().all(|g| g.body.is_none()
+                        && g.open_tick.is_some()
+                        && g.close_tick.is_some()));
+                } else if cmd == "ChartUpdate" {
+                    let key = selected.unwrap();
+                    assert_ne!(source.as_ref().unwrap().bars().last(), data.bars().last());
+                    assert!(model.describe(key).unwrap().contains(" V "));
+                }
+            } else {
+                assert!(matches!(
+                    cmd,
+                    "ChartPie" | "ChartLine" | "ChartLive" | "ChartReset"
+                ));
+                if cmd == "ChartLine" {
+                    assert_eq!(model.settings().x_scale, ChartScale::Linear);
                 }
             }
         }

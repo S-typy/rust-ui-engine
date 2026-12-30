@@ -40,6 +40,8 @@ impl Controls {
     fn chart_summary(model: &ChartModel) -> String {
         if let Some(key) = model.selected() {
             model.describe(key).unwrap()
+        } else if let Some(data) = model.candle_series() {
+            format!("{} · Записей {}", data.label(), data.bars().len())
         } else if model.family().is_some() {
             "Элемент не выбран".into()
         } else {
@@ -135,9 +137,11 @@ impl Controls {
         let mut value = self.chart_semantic_value(id).map(str::to_owned);
         if self
             .chart_model(id)
-            .is_some_and(ChartModel::is_indexed_scatter)
+            .is_some_and(|m| m.is_indexed_scatter() || m.candle_series().is_some())
             && let Ok(Some(geometry)) = self.chart_shared_geometry(id)
-            && let Some(description) = geometry.scatter_description()
+            && let Some(description) = geometry
+                .scatter_description()
+                .or_else(|| geometry.candle_description())
             && let Some(value) = &mut value
         {
             value.push_str(&format!(". {description}"));
