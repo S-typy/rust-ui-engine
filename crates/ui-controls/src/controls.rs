@@ -49,15 +49,18 @@ pub use chart_family_geometry::{ChartRegion, ChartRegionShape};
 mod gauge;
 pub use chart_model::{
     ChartAppend, ChartArea, ChartBar, ChartCandle, ChartCandleBucket, ChartCandleGlyph,
-    ChartCandlePlot, ChartCandleSeries, ChartDataSeries, ChartDensityCell, ChartError,
-    ChartGeometry, ChartLine, ChartMark, ChartMarkerMode, ChartModel, ChartPoint, ChartPointKey,
-    ChartRange, ChartScale, ChartSeries, ChartSettings, ChartStream, ChartView, MAX_CHART_COLUMNS,
-    MAX_CHART_DENSITY_CELLS, MAX_CHART_POINTS, MAX_CHART_RUNS, MAX_CHART_SAMPLES, MAX_CHART_SERIES,
+    ChartCandlePlot, ChartCandleSeries, ChartCandleStream, ChartDataSeries, ChartDensityCell,
+    ChartError, ChartGeometry, ChartLine, ChartMark, ChartMarkerMode, ChartModel, ChartPoint,
+    ChartPointKey, ChartRange, ChartScale, ChartSeries, ChartSettings, ChartStream, ChartView,
+    MAX_CHART_COLUMNS, MAX_CHART_DENSITY_CELLS, MAX_CHART_POINTS, MAX_CHART_RUNS,
+    MAX_CHART_SAMPLES, MAX_CHART_SERIES,
 };
 pub(crate) mod chart_paint;
 #[cfg(test)]
 mod chart_tests;
-pub use chart::{ChartDisplayStatus, ChartSelectionChange};
+pub use chart::{
+    ChartCursor, ChartCursorMode, ChartCursorSettings, ChartDisplayStatus, ChartSelectionChange,
+};
 mod gauge_model;
 mod gauge_paint;
 #[cfg(test)]
@@ -692,6 +695,7 @@ pub struct Controls {
     gauges: HashMap<WidgetId, gauge::GaugeState>,
     charts: HashMap<WidgetId, chart::ChartState>,
     chart_press: Option<chart::ChartPress>,
+    chart_hover: Option<(WidgetId, Point)>,
     spatial_canvases: HashMap<WidgetId, spatial::SpatialState>,
     spatial_press: Option<spatial::SpatialPress>,
     barcodes: HashMap<WidgetId, barcode::BarcodeState>,
@@ -824,6 +828,7 @@ impl Controls {
             gauges: Default::default(),
             charts: Default::default(),
             chart_press: None,
+            chart_hover: None,
             spatial_canvases: Default::default(),
             spatial_press: None,
             barcodes: Default::default(),
@@ -2760,6 +2765,7 @@ impl Controls {
         self.selecting = None;
         self.scroll_drag = None;
         self.scroll_pointer = None;
+        self.chart_hover = None;
         if !self.keyboard_pressed {
             self.pressed = None;
         }
@@ -2809,6 +2815,7 @@ impl Controls {
             }
             _ => {}
         }
+        self.track_chart_cursor(&event);
         // Entering a track can leave the underlying hovered widget unchanged.
         if self.scroll_pointer != previous_pointer {
             self.scene_dirty |= self.scroll_tracks.iter().any(|track| {

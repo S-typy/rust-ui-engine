@@ -1,7 +1,10 @@
 //! Read-only chart data with independent pointer/keyboard point selection.
 use super::*;
+#[path = "chart_cursor.rs"]
+mod cursor;
 #[path = "chart_navigation_view.rs"]
 mod navigation;
+pub use cursor::{ChartCursor, ChartCursorMode, ChartCursorSettings};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartDisplayStatus {
     Full,
@@ -15,6 +18,7 @@ pub struct ChartSelectionChange {
 }
 pub(super) struct ChartState {
     pub model: ChartModel,
+    pub cursor: ChartCursorSettings,
     pub summary: String,
     pub event: Option<ChartSelectionChange>,
 }
@@ -41,7 +45,7 @@ impl Controls {
         if let Some(key) = model.selected() {
             model.describe(key).unwrap()
         } else if let Some(data) = model.candle_series() {
-            format!("{} · Записей {}", data.label(), data.bars().len())
+            format!("{} · Записей {}", data.label(), data.len())
         } else if model.family().is_some() {
             "Элемент не выбран".into()
         } else {
@@ -125,6 +129,7 @@ impl Controls {
         self.charts.insert(
             id,
             ChartState {
+                cursor: ChartCursorSettings::default(),
                 model,
                 summary,
                 event: None,
@@ -250,6 +255,22 @@ impl Controls {
         self.scene_dirty |= changed;
         Ok(changed)
     }
+    /// Apply the latest complete OHLC snapshot from the same stream.
+    pub fn update_chart_candles(
+        &mut self,
+        id: WidgetId,
+        data: ChartCandleSeries,
+    ) -> Result<bool, ControlError> {
+        let mut next = self
+            .chart_model(id)
+            .ok_or_else(|| error("Not a Chart"))?
+            .clone();
+        if !next.update_candle_stream(data).map_err(error)? {
+            return Ok(false);
+        }
+        self.publish_chart_view(id, next, false)?;
+        Ok(true)
+    }
     /// Apply a coalesced stream frame, retaining the current gesture and view.
     pub fn update_chart_stream(
         &mut self,
@@ -312,6 +333,7 @@ impl Controls {
         self.charts.insert(
             id,
             ChartState {
+                cursor: self.charts[&id].cursor,
                 model,
                 summary,
                 event: None,
@@ -405,6 +427,7 @@ impl Controls {
         Ok(())
     }
     pub(super) fn sync_charts(&mut self) -> Result<(), ControlError> {
+        self.prune_chart_cursor();
         if let Some(p) = self.chart_press
             && (!self.is_enabled(p.owner)
                 || self.runtime.captured() != Some(p.owner)

@@ -345,7 +345,51 @@ earlier observation on ties. The time is the point ID. Selection survives a
 replacement with the same series ID and timestamp. `candle(key)` returns the
 original OHLC and volume. `sample(key)` and `mark(key)` use the original close.
 `series()` and `point(key)` materialize an XY snapshot of all closes on demand.
-For large histories prefer `candle_series().unwrap().bars()` or `candle(key)`.
+For large histories use `candle_series().unwrap().get(index)` or `candle(key)`.
+
+## Live candles
+
+Create a `ChartCandleStream` from validated history. Use its `snapshot()` as the
+initial series in `ChartModel::from_candles`. Each `publish(&[ChartCandle])`
+applies an ordered batch atomically. An equal time replaces the complete last
+record including volume. A newer time appends a record and seals its predecessor.
+An older timestamp, malformed record or growth beyond `MAX_CHART_SAMPLES`
+rejects the whole batch. At capacity the last record can still be corrected.
+There is no automatic eviction.
+
+Clones of the publisher share one pending notification. Schedule a UI frame
+when `ChartAppend::request_frame` is true. On that frame call `take_pending()`
+once and pass clones of the result to all observers. `snapshot()` does not
+acknowledge the notification. `ChartModel::update_candle_stream` and
+`Controls::update_chart_candles` accept newer snapshots of the same stream,
+ignore a repeated revision and reject older or unrelated snapshots. Selection
+and manual ranges survive. Automatic price limits follow the visible data.
+A log price axis still requires strictly positive prices.
+
+Snapshots share the initial history and completed pages. A correction updates
+the last block and its ancestors. `get`, `len` and `aggregate` read this index
+directly. `bars()` materializes a contiguous array on first access to each
+updated snapshot. Keep this compatibility operation outside the frame loop.
+
+## Cursor readout
+
+Set `ChartCursorSettings` on a mounted Cartesian chart with
+`Controls::set_chart_cursor`. The default mode is `Off`.
+`Crosshair` inverts the current scales under the pointer. The volume panel
+has its own readout. `Rollover` uses the nearest available X and reports one
+visible observation per series at that X. Indexed lines inspect neighboring
+source timestamps, including points omitted by screen reduction. Missing
+values are never interpolated. Indexed scatter uses a two-dimensional hit
+within ten layout units. Financial plots report the complete displayed bucket
+with its time span, count, OHLC and total volume.
+
+`Controls::chart_cursor` resolves against the current frame even when the
+pointer is stationary. Charts in the same `Controls` with the same nonempty
+`group` project the source X through their own axes when in range. Use the
+same units across the group. Numeric and UTC axes stay separate. Linked views
+draw only the vertical guide. Set `tooltip` to false to hide the floating
+panel on the source. Hover leaves focus, selection and print output unchanged.
+Pointer exit, capture loss and window deactivation clear the readout.
 
 ## UTC calendar axes
 

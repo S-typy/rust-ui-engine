@@ -17,7 +17,14 @@
       <TextBlock Text="Структура" TextTone="Secondary" Grid.Row="1" VerticalAlignment="Center"/>
       <TextBlock Text="Данные" TextTone="Secondary" Grid.Row="2" VerticalAlignment="Center"/>
       <WrapPanel x:Name="ChartViews" Grid.Column="1" Spacing="4"/>
-      <WrapPanel x:Name="ChartFamilies" Grid.Row="1" Grid.Column="1" Spacing="4"/>
+      <Grid Grid.Row="1" Grid.Column="1" Spacing="10">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/><ColumnDefinition Width="60"/><ColumnDefinition Width="210"/>
+        </Grid.ColumnDefinitions>
+        <WrapPanel x:Name="ChartFamilies" Spacing="4"/>
+        <TextBlock Text="Курсор" TextTone="Secondary" Grid.Column="1" VerticalAlignment="Center"/>
+        <WrapPanel x:Name="ChartCursorModes" Grid.Column="2" VerticalAlignment="Center" Spacing="4"/>
+      </Grid>
       <WrapPanel x:Name="ChartScales" Grid.Row="2" Grid.Column="1" Spacing="4"/>
     </Grid>
     <Grid x:Name="ChartHost" Grid.Row="2"/>

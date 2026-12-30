@@ -462,6 +462,42 @@ impl LineView {
             position: self.position(self.fractions(p)),
         })
     }
+    // Inspect at most the two neighboring timestamps per ordered series, even
+    // when the renderer has reduced a million original observations to a line.
+    pub(super) fn rollover(&self, x: f64) -> Vec<ChartMark> {
+        let mut candidates = Vec::new();
+        for (row, s) in self.data.series.iter().enumerate() {
+            let samples = self.data.samples(row);
+            let visible = samples.visible(self.x);
+            let right = samples.partition(visible.clone(), |v| v < x);
+            let left = if right > visible.start {
+                let prev = samples.at(right - 1).x;
+                samples.partition(visible.start..right, |v| v < prev)
+            } else {
+                right
+            };
+            for i in [left, right] {
+                if i >= visible.end {
+                    continue;
+                }
+                let p = samples.at(i);
+                if self.contains(p) {
+                    candidates.push(ChartMark {
+                        key: ChartPointKey {
+                            series: s.id,
+                            point: p.id,
+                        },
+                        position: self.position(self.fractions(p)),
+                    });
+                }
+                if left == right {
+                    break;
+                }
+            }
+        }
+        candidates
+    }
+
     pub(super) fn hit(&self, q: Point, radius: f32) -> Option<ChartPointKey> {
         let mut nearest = None;
         let mut distance = f64::from(radius).powi(2);

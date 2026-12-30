@@ -27,6 +27,7 @@ pub use scale::ChartScale;
 mod finance;
 pub use finance::{
     ChartCandle, ChartCandleBucket, ChartCandleGlyph, ChartCandlePlot, ChartCandleSeries,
+    ChartCandleStream,
 };
 #[path = "chart_scatter.rs"]
 mod scatter;
@@ -675,6 +676,25 @@ impl ChartModel {
     pub fn y_tick_label(&self, value: f64) -> Result<String, ChartError> {
         self.settings.y_scale.tick_label(self.y_range, value)
     }
+    pub(super) fn cursor_coordinate(
+        &self,
+        horizontal: bool,
+        fraction: f64,
+    ) -> Result<f64, ChartError> {
+        let (scale, range) = if horizontal {
+            (self.settings.x_scale, self.x_range)
+        } else {
+            (self.settings.y_scale, self.y_range)
+        };
+        if fraction <= 0. {
+            return Ok(range.minimum);
+        }
+        if fraction >= 1. {
+            return Ok(range.maximum);
+        }
+        let d = scale.domain(range)?;
+        scale.unproject(d.minimum + (d.maximum - d.minimum) * fraction)
+    }
     pub(super) fn x_fraction(&self, value: f64) -> Result<f64, ChartError> {
         self.settings.x_scale.fraction(self.x_range, value)
     }
@@ -1031,6 +1051,10 @@ pub struct ChartGeometry {
     pub(super) isolated: HashSet<ChartPointKey>,
 }
 impl ChartGeometry {
+    pub(super) fn indexed_rollover(&self, x: f64) -> Option<Vec<ChartMark>> {
+        Some(self.raw.as_ref()?.rollover(x))
+    }
+
     /// Resolve a visible observation, even if it is absent from the reduced path.
     pub fn mark(&self, key: ChartPointKey) -> Option<ChartMark> {
         if let Some(view) = &self.candles {

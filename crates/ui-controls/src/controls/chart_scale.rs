@@ -35,7 +35,7 @@ impl ChartScale {
             Self::UtcMilliseconds => time::validate(value).map(|()| value),
         }
     }
-    fn unproject(self, value: f64) -> Result<f64, ChartError> {
+    pub(super) fn unproject(self, value: f64) -> Result<f64, ChartError> {
         if !value.is_finite() {
             return Err(ChartError::InvalidRange);
         }

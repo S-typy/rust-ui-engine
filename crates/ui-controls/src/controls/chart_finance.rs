@@ -12,7 +12,26 @@ pub struct ChartCandle {
     pub close: f64,
     pub volume: u64,
 }
+#[path = "chart_candle_stream.rs"]
+mod stream;
+pub use stream::ChartCandleStream;
+use stream::Column;
+
 impl ChartCandle {
+    fn validate(self) -> Result<(), ChartError> {
+        time::validate(self.time as f64)?;
+        if ![self.open, self.high, self.low, self.close]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return Err(ChartError::NonFinite);
+        }
+        if self.low > self.open.min(self.close) || self.high < self.open.max(self.close) {
+            return Err(ChartError::InvalidRange);
+        }
+        Ok(())
+    }
+
     pub(super) fn point(self) -> ChartPoint {
         ChartPoint {
             id: self.time,
@@ -67,15 +86,16 @@ const FANOUT: usize = 8;
 #[derive(Debug)]
 struct Data {
     header: Arc<[ChartSeries]>,
-    bars: Vec<ChartCandle>,
-    levels: Vec<Vec<ChartCandleBucket>>,
+    bars: Column<ChartCandle>,
+    flat: OnceLock<Vec<ChartCandle>>,
+    levels: Vec<Column<ChartCandleBucket>>,
     expanded: OnceLock<[ChartSeries; 1]>,
     bounds: series::Bounds,
 }
 
 /// Shared, time-ordered history. Cloning a series shares its index and samples.
 #[derive(Clone, Debug)]
-pub struct ChartCandleSeries(Arc<Data>);
+pub struct ChartCandleSeries(Arc<Data>, Option<stream::Stamp>);
 
 impl ChartCandleSeries {
     /// Validate the complete history and build a compact hierarchy of summaries.
@@ -92,7 +112,6 @@ impl ChartCandleSeries {
         let mut previous = None;
         let mut bounds = series::Bounds::default();
         for c in &bars {
-            time::validate(c.time as f64)?;
             if previous == Some(c.time) {
                 return Err(ChartError::DuplicateIdentity);
             }
@@ -100,15 +119,7 @@ impl ChartCandleSeries {
                 return Err(ChartError::InvalidRange);
             }
             previous = Some(c.time);
-            if ![c.open, c.high, c.low, c.close]
-                .into_iter()
-                .all(f64::is_finite)
-            {
-                return Err(ChartError::NonFinite);
-            }
-            if c.low > c.open.min(c.close) || c.high < c.open.max(c.close) {
-                return Err(ChartError::InvalidRange);
-            }
+            c.validate()?;
             bounds.x.include(c.time as f64);
             bounds.y.include(c.low);
             bounds.y.include(c.high);
@@ -133,17 +144,21 @@ impl ChartCandleSeries {
                 .collect();
             levels.push(next);
         }
-        Ok(Self(Arc::new(Data {
-            header: Arc::from([ChartSeries {
-                id,
-                label: name,
-                points: vec![],
-            }]),
-            bars,
-            levels,
-            expanded: OnceLock::new(),
-            bounds,
-        })))
+        Ok(Self(
+            Arc::new(Data {
+                header: Arc::from([ChartSeries {
+                    id,
+                    label: name,
+                    points: vec![],
+                }]),
+                bars: bars.into(),
+                flat: OnceLock::new(),
+                levels: levels.into_iter().map(Column::from).collect(),
+                expanded: OnceLock::new(),
+                bounds,
+            }),
+            None,
+        ))
     }
     pub fn id(&self) -> u64 {
         self.0.header[0].id
@@ -151,23 +166,33 @@ impl ChartCandleSeries {
     pub fn label(&self) -> &str {
         &self.0.header[0].label
     }
+    pub fn len(&self) -> usize {
+        self.0.bars.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Read one bar without materializing a streamed snapshot.
+    pub fn get(&self, index: usize) -> Option<&ChartCandle> {
+        (index < self.len()).then(|| &self.0.bars[index])
+    }
+    /// Contiguous view. A streamed tail is flattened lazily once per snapshot.
     pub fn bars(&self) -> &[ChartCandle] {
-        &self.0.bars
+        self.0.bars.slice(&self.0.flat)
     }
     fn locate(&self, key: ChartPointKey) -> Option<usize> {
         if self.id() != key.series {
             return None;
         }
-        self.bars()
-            .binary_search_by_key(&key.point, |c| c.time)
-            .ok()
+        let i = self.0.bars.partition(0..self.len(), |c| c.time < key.point);
+        self.get(i).filter(|c| c.time == key.point).map(|_| i)
     }
     pub(super) fn expanded(&self) -> &[ChartSeries] {
         self.0.expanded.get_or_init(|| {
             [ChartSeries {
                 id: self.id(),
                 label: self.label().into(),
-                points: self.bars().iter().map(|c| c.point()).collect(),
+                points: (0..self.len()).map(|i| self.0.bars[i].point()).collect(),
             }]
         })
     }
@@ -178,7 +203,7 @@ impl ChartCandleSeries {
     /// Exact OHLC and total volume on a half-open index range. Empty or invalid
     /// ranges return None. Only two partial blocks need individual samples.
     pub fn aggregate(&self, range: Range<usize>) -> Option<ChartCandleBucket> {
-        if range.is_empty() || range.end > self.bars().len() {
+        if range.is_empty() || range.end > self.len() {
             return None;
         }
         let (mut a, mut b) = (range.start, range.end);
@@ -190,7 +215,7 @@ impl ChartCandleSeries {
         {
             let get = |j: usize| {
                 if i == 0 {
-                    self.bars()[j].into()
+                    self.0.bars[j].into()
                 } else {
                     self.0.levels[i - 1][j]
                 }
@@ -216,16 +241,32 @@ impl ChartCandleSeries {
             _ => left.or(right),
         }
     }
-    fn visible(&self, x: ChartRange) -> Range<usize> {
-        self.bars().partition_point(|c| (c.time as f64) < x.minimum)
-            ..self.bars().partition_point(|c| c.time as f64 <= x.maximum)
+    pub(super) fn nearest_time(&self, range: Range<usize>, t: f64) -> usize {
+        let bars = &self.0.bars;
+        let i = bars.partition(range.clone(), |c| (c.time as f64) < t);
+        if i > range.start
+            && (i == range.end || t - bars[i - 1].time as f64 <= bars[i].time as f64 - t)
+        {
+            i - 1
+        } else {
+            i
+        }
+    }
+    pub(super) fn visible(&self, x: ChartRange) -> Range<usize> {
+        self.0
+            .bars
+            .partition(0..self.len(), |c| (c.time as f64) < x.minimum)
+            ..self
+                .0
+                .bars
+                .partition(0..self.len(), |c| c.time as f64 <= x.maximum)
     }
     pub(super) fn ranges(
         &self,
         settings: &ChartSettings,
     ) -> Result<(ChartRange, ChartRange), ChartError> {
         let (mut x, mut y) = self.0.bounds.ranges(settings)?;
-        let bars = self.bars();
+        let bars = &self.0.bars;
         if settings.x_range.is_none() && bars.len() >= 2 {
             let n = bars.len();
             x.minimum = (x.minimum - (bars[1].time - bars[0].time) as f64 * 0.5).max(time::MIN);
@@ -274,7 +315,7 @@ impl ChartModel {
     }
     pub fn candle(&self, key: ChartPointKey) -> Option<&ChartCandle> {
         let data = self.candles.as_ref()?;
-        Some(&data.bars()[data.locate(key)?])
+        data.get(data.locate(key)?)
     }
     pub fn replace_candles(
         &mut self,
@@ -419,12 +460,12 @@ impl ChartCandlePlot {
         let span = x.maximum - x.minimum;
         let interval_ms = interval(span, plot.width);
         let mut start = visible.start;
-        let bars = data.bars();
+        let bars = &data.0.bars;
         let mut groups = Vec::new();
         let mut max_volume = 0;
         while start < visible.end {
             let end_time = (bars[start].time.div_euclid(interval_ms) + 1) * interval_ms;
-            let end = start + bars[start..visible.end].partition_point(|c| c.time < end_time);
+            let end = bars.partition(start..visible.end, |c| c.time < end_time);
             let bucket = data.aggregate(start..end).unwrap();
             let middle = (bucket.first_time + bucket.last_time) as f64 * 0.5;
             let center = price.x + price.width * x.fraction(middle)? as f32;
@@ -515,7 +556,7 @@ impl ChartCandlePlot {
     fn key(&self, i: usize) -> ChartPointKey {
         ChartPointKey {
             series: self.data.id(),
-            point: self.data.bars()[i].time,
+            point: self.data.0.bars[i].time,
         }
     }
     pub(super) fn mark(&self, key: ChartPointKey) -> Option<ChartMark> {
@@ -523,7 +564,7 @@ impl ChartCandlePlot {
         if !self.visible.contains(&i) {
             return None;
         }
-        let c = self.data.bars()[i];
+        let c = self.data.0.bars[i];
         let f = self.scale.fraction(self.y, c.close).ok()?;
         if !(0.0..=1.0).contains(&f) {
             return None;
@@ -577,16 +618,7 @@ impl ChartCandlePlot {
         let t = self.x.minimum
             + (self.x.maximum - self.x.minimum)
                 * f64::from((q.x - self.price.x) / self.price.width);
-        let bars = &self.data.bars()[range.clone()];
-        let i = bars.partition_point(|c| (c.time as f64) < t);
-        let nearest = if i > 0
-            && (i == bars.len() || t - bars[i - 1].time as f64 <= bars[i].time as f64 - t)
-        {
-            i - 1
-        } else {
-            i
-        };
-        Some(self.key(range.start + nearest))
+        Some(self.key(self.data.nearest_time(range, t)))
     }
 }
 impl ChartGeometry {

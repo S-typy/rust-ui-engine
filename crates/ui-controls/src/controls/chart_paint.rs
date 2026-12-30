@@ -191,18 +191,31 @@ impl Controls {
         let Some(entry) = self.charts.get(&id) else {
             return Ok(false);
         };
-        ChartPainter {
+        let cursor = self.chart_cursor(id)?;
+        let mut painter = ChartPainter {
             scene: &mut self.scene,
             engine: &mut self.engine,
             theme: self.theme,
-        }
-        .paint(
+        };
+        painter.paint(
             &entry.model,
             bounds,
             clip,
             &entry.summary,
             self.runtime.focused() == Some(id),
-        )
+        )?;
+        if let Some(cursor) = cursor
+            && let Some(area) = plot(&entry.model, bounds)
+        {
+            painter.paint_cursor(
+                &entry.model,
+                &cursor,
+                area,
+                clip,
+                entry.cursor.tooltip && id == cursor.source,
+            )?;
+        }
+        Ok(true)
     }
 }
 
@@ -266,6 +279,241 @@ struct ChartPainter<'a> {
     theme: Theme,
 }
 impl ChartPainter<'_> {
+    fn paint_cursor(
+        &mut self,
+        model: &ChartModel,
+        cursor: &ChartCursor,
+        area: Rect,
+        clip: Rect,
+        tooltip: bool,
+    ) -> Result<(), ControlError> {
+        let Some(clip) = clip.intersection(area) else {
+            return Ok(());
+        };
+        let tokens = self.theme.tokens();
+        let ink = if self.theme.is_high_contrast() {
+            tokens.text
+        } else {
+            tokens.focus
+        };
+        let x = cursor.screen_x;
+        let mut lines = vec![StrokeSegment {
+            start: Point::new(x, area.y),
+            end: Point::new(x, area.y + area.height),
+        }];
+        if let Some(y) = cursor.screen_y {
+            lines.push(StrokeSegment {
+                start: Point::new(area.x, y),
+                end: Point::new(area.x + area.width, y),
+            });
+        }
+        self.scene.stroke_path(&lines, clip, 1.2, ink);
+        if cursor.screen_y.is_none()
+            && cursor.marks.is_empty()
+            && cursor.candle.is_none()
+            && !tooltip
+        {
+            return Ok(());
+        }
+        let mut rows = Vec::new();
+        let fmt = ChartModel::format_number;
+        let timestamp = |x| {
+            model
+                .settings()
+                .x_scale
+                .format_value(x)
+                .map_err(|e| ControlError::Invalid(e.to_string()))
+        };
+        let mut title = if model.settings().x_scale == ChartScale::UtcMilliseconds {
+            timestamp(cursor.x)?
+        } else {
+            format!("X   {}", timestamp(cursor.x)?)
+        };
+        let dot = |scene: &mut Scene, p: Point, color| {
+            scene.rounded_fill(
+                Rect::new(p.x - 5., p.y - 5., 10., 10.),
+                clip,
+                5.,
+                tokens.surface,
+            );
+            scene.rounded_fill(Rect::new(p.x - 3.5, p.y - 3.5, 7., 7.), clip, 3.5, color);
+        };
+        if let Some(y) = cursor.screen_y {
+            dot(self.scene, Point::new(x, y), ink);
+            if let Some(value) = cursor.y {
+                rows.push((
+                    "Y".to_owned(),
+                    model
+                        .settings()
+                        .y_scale
+                        .format_value(value)
+                        .map_err(|e| ControlError::Invalid(e.to_string()))?,
+                    ink,
+                ));
+            } else if let Some(value) = cursor.volume {
+                rows.push(("Объём".to_owned(), fmt(value), ink));
+            }
+        }
+        if let Some(b) = cursor.candle {
+            let color = price_ink(self.theme, b.close >= b.open);
+            if b.count > 1 {
+                title = format!(
+                    "{} — {}",
+                    &timestamp(b.first_time as f64)?[..19],
+                    &timestamp(b.last_time as f64)?[..19]
+                );
+            }
+            rows.extend([
+                ("Открытие".into(), fmt(b.open), color),
+                ("Максимум".into(), fmt(b.high), color),
+                ("Минимум".into(), fmt(b.low), color),
+                ("Закрытие".into(), fmt(b.close), color),
+                ("Объём".into(), b.volume.to_string(), tokens.muted),
+            ]);
+            if b.count > 1 {
+                rows.push(("Записей".into(), b.count.to_string(), tokens.muted));
+            }
+            let geometry = model
+                .shared_geometry(area)
+                .map_err(|e| ControlError::Invalid(e.to_string()))?;
+            let price_height = geometry.candle_plot().unwrap().price.height;
+            if let Ok(f) = model.y_fraction(b.close)
+                && (0.0..=1.0).contains(&f)
+            {
+                dot(
+                    self.scene,
+                    Point::new(x, area.y + price_height * (1. - f as f32)),
+                    color,
+                );
+            }
+        }
+        for mark in &cursor.marks {
+            let Some((i, series)) = model
+                .headers()
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.id == mark.key.series)
+            else {
+                continue;
+            };
+            let source = color(self.theme, i);
+            dot(self.scene, mark.position, source);
+            if let Some(y) = model.sample(mark.key).and_then(|p| p.y) {
+                rows.push((
+                    series.label.clone(),
+                    model
+                        .settings()
+                        .y_scale
+                        .format_value(y)
+                        .map_err(|e| ControlError::Invalid(e.to_string()))?,
+                    source,
+                ));
+            }
+        }
+        if !tooltip || clip.height < 58. || clip.width < 144. {
+            return Ok(());
+        }
+        let limit = (((clip.height - 44.) / 21.).floor() as usize).max(1);
+        if rows.len() > limit {
+            let hidden = rows.len() + 1 - limit;
+            rows.truncate(limit - 1);
+            rows.push(("Ещё".into(), hidden.to_string(), tokens.muted));
+        }
+        let wide = cursor.candle.is_some_and(|b| b.count > 1);
+        let width = (if wide {
+            294_f32
+        } else if model.settings().x_scale == ChartScale::UtcMilliseconds {
+            232.
+        } else {
+            205.
+        })
+        .min(clip.width - 8.);
+        let height = 36. + rows.len() as f32 * 21.;
+        let left = if x + 14. + width <= clip.x + clip.width - 4. {
+            x + 14.
+        } else {
+            x - 14. - width
+        };
+        let top = cursor.screen_y.map_or(clip.y + 9., |y| y - height * 0.5);
+        let popup = Rect::new(
+            left.clamp(
+                clip.x + 4.,
+                (clip.x + clip.width - width - 4.).max(clip.x + 4.),
+            ),
+            top.clamp(
+                clip.y + 1.,
+                (clip.y + clip.height - height - 1.).max(clip.y + 1.),
+            ),
+            width,
+            height,
+        );
+        let x = popup.x;
+        let y = popup.y;
+        let radius = 7.;
+        if !self.theme.is_high_contrast() {
+            self.scene.rounded_fill(
+                Rect::new(x - 2., y + 2., width + 4., height + 3.),
+                clip,
+                radius + 2.,
+                Color {
+                    r: 0.,
+                    g: 0.,
+                    b: 0.,
+                    a: 0.11,
+                },
+            );
+        }
+        self.scene.rounded_fill(popup, clip, radius, tokens.surface);
+        self.scene
+            .rounded_stroke(popup, clip, radius, 1., self.theme.chrome().control_border);
+        self.scene.rounded_fill(
+            Rect::new(x + 10., y + 28., width - 20., 1.),
+            clip,
+            0.,
+            self.theme.chrome().divider,
+        );
+        text(
+            self.scene,
+            self.engine,
+            &title,
+            Rect::new(x + 11., y + 3., width - 22., 23.),
+            clip,
+            tokens.text,
+            12.,
+            TextAlign::Start,
+        )?;
+        for (i, (label, value, source)) in rows.into_iter().enumerate() {
+            let row = y + 31. + 21. * i as f32;
+            self.scene
+                .rounded_fill(Rect::new(x + 11., row + 7., 7., 7.), clip, 3.5, source);
+            let split = if cursor.mode == ChartCursorMode::Crosshair && cursor.y.is_some() {
+                40.
+            } else {
+                width * 0.53
+            };
+            text(
+                self.scene,
+                self.engine,
+                &label,
+                Rect::new(x + 25., row, split - 27., 21.),
+                clip,
+                tokens.muted,
+                12.,
+                TextAlign::Start,
+            )?;
+            text(
+                self.scene,
+                self.engine,
+                &value,
+                Rect::new(x + split, row, width - split - 11., 21.),
+                clip,
+                tokens.text,
+                12.,
+                TextAlign::End,
+            )?;
+        }
+        Ok(())
+    }
     fn paint(
         &mut self,
         model: &ChartModel,

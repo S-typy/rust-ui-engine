@@ -1,8 +1,8 @@
 use crate::form::Form;
 use rust_desktop_ui_controls::{
     ButtonChrome, ButtonContentLayout, ButtonStyle, ChartCandle, ChartCandleSeries,
-    ChartDataSeries, ChartModel, ChartPoint, ChartRange, ChartScale, ChartSeries, ChartSettings,
-    ChartView,
+    ChartCursorMode, ChartCursorSettings, ChartDataSeries, ChartModel, ChartPoint, ChartRange,
+    ChartScale, ChartSeries, ChartSettings, ChartView,
 };
 use rust_desktop_ui_core::{Edges, LayoutStyle, Length, Size, WidgetId};
 use rust_desktop_ui_platform_winit::{DesktopApp, EventResponse, PlatformEvent, accesskit};
@@ -12,6 +12,8 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 mod family;
 #[path = "charts_live.rs"]
 mod live;
+#[path = "charts_quotes.rs"]
+mod quotes;
 fn signal(generation: u32) -> Result<ChartDataSeries, String> {
     let mut values = (0..1_000_000)
         .map(|i| {
@@ -212,6 +214,8 @@ pub struct ChartsDemo {
     generation: u32,
     time_calendar: bool,
     live: Option<live::Live>,
+    quotes: Option<quotes::Quotes>,
+    cursor: ChartCursorMode,
     diagnostics: bool,
     last: String,
 }
@@ -281,6 +285,8 @@ impl ChartsDemo {
             ("ChartCloud", "Облако · 1 млн"),
             ("ChartCandles", "Свечи"),
             ("ChartOhlc", "OHLC"),
+            ("ChartCrosshair", "Перекрестие"),
+            ("ChartRollover", "По точкам"),
         ]
         .into_iter()
         .enumerate()
@@ -296,6 +302,7 @@ impl ChartsDemo {
             let group = match index {
                 4..=6 => "ChartActions",
                 7..=11 => "ChartFamilies",
+                26..=27 => "ChartCursorModes",
                 15..=23 => "ChartScales",
                 _ => "ChartViews",
             };
@@ -355,6 +362,8 @@ impl ChartsDemo {
             generation: 0,
             time_calendar: false,
             live: None,
+            quotes: None,
+            cursor: ChartCursorMode::Rollover,
             diagnostics,
             last: String::new(),
         };
@@ -376,9 +385,33 @@ impl ChartsDemo {
         } else {
             cartesian && (settings.x_range.is_some() || settings.y_range.is_some())
         };
+        for id in [self.chart, self.spark] {
+            self.form
+                .ui
+                .set_chart_cursor(
+                    id,
+                    ChartCursorSettings {
+                        mode: if cartesian {
+                            self.cursor
+                        } else {
+                            ChartCursorMode::Off
+                        },
+                        group: Some(1),
+                        tooltip: id == self.chart,
+                    },
+                )
+                .expect("mounted chart");
+        }
         let registry = self.form.ui.commands_mut();
-        registry.set_enabled(&"ChartPause".into(), live);
-        registry.set_enabled(&"ChartLatest".into(), live);
+        for (name, mode) in [
+            ("ChartCrosshair", ChartCursorMode::Crosshair),
+            ("ChartRollover", ChartCursorMode::Rollover),
+        ] {
+            registry.set_enabled(&name.into(), cartesian);
+            registry.set_checked(&name.into(), Some(cartesian && self.cursor == mode));
+        }
+        registry.set_enabled(&"ChartPause".into(), live || financial);
+        registry.set_enabled(&"ChartLatest".into(), live || financial);
         for (name, mode) in [
             ("ChartLine", ChartView::Line),
             ("ChartScatter", ChartView::Scatter),
@@ -407,7 +440,8 @@ impl ChartsDemo {
             ("ChartLive", live),
             (
                 "ChartPause",
-                self.live.as_ref().is_some_and(|s| s.deadline.is_none()),
+                self.live.as_ref().is_some_and(|s| s.deadline.is_none())
+                    || self.quotes.as_ref().is_some_and(|s| s.paused()),
             ),
             ("ChartLog", scale == ChartScale::Log10),
             (
@@ -425,10 +459,7 @@ impl ChartsDemo {
     }
     fn show_prices(&mut self, action: u8) -> Result<(), String> {
         let mut model = self.form.ui.chart_model(self.chart).unwrap().clone();
-        let detail = ChartRange {
-            minimum: (END - 72 * MINUTE) as f64 + 30_000.,
-            maximum: END as f64 + 30_000.,
-        };
+        let detail = quotes::detail(self.quotes.as_ref().map_or(END, |q| q.last().time));
         let mut s = if model.candle_series().is_some() {
             model.settings().clone()
         } else {
@@ -467,7 +498,17 @@ impl ChartsDemo {
                     .set_label(self.form.find_name(name).unwrap(), label)
                     .map_err(error)?;
             }
-            source
+            if s.x_range == Some(detail) {
+                s.x_range = Some(quotes::detail(END));
+            }
+            let quotes = quotes::Quotes::new(source);
+            let data = quotes.stream.snapshot();
+            self.quotes = Some(quotes);
+            self.form
+                .ui
+                .set_label(self.form.find_name("ChartPause").unwrap(), "Запустить")
+                .map_err(error)?;
+            data
         };
         model.replace_candles(data, s).map_err(error)?;
         self.form
@@ -549,6 +590,30 @@ impl ChartsDemo {
     fn refresh(&mut self) -> Result<(), String> {
         let actions = self.actions.borrow_mut().drain(..).collect::<Vec<_>>();
         for action in actions {
+            if matches!(action, 26 | 27) {
+                let mode = if action == 26 {
+                    ChartCursorMode::Crosshair
+                } else {
+                    ChartCursorMode::Rollover
+                };
+                self.cursor = if self.cursor == mode {
+                    ChartCursorMode::Off
+                } else {
+                    mode
+                };
+                self.update_modes();
+                continue;
+            }
+            if self.quotes.is_some() && matches!(action, 21 | 22) {
+                self.quote_command(action)?;
+                continue;
+            }
+            if !matches!(action, 4 | 5 | 24 | 25) && self.quotes.take().is_some() {
+                self.form
+                    .ui
+                    .set_label(self.form.find_name("ChartPause").unwrap(), "Пауза")
+                    .map_err(error)?;
+            }
             if self.live_command(action)? {
                 continue;
             }
@@ -753,9 +818,16 @@ impl ChartsDemo {
                     .replace_data_series(data, settings(ChartView::Sparkline))
                     .map_err(error)?;
             } else {
-                spark
-                    .replace(sample(self.generation), settings(ChartView::Sparkline))
-                    .map_err(error)?;
+                let main = self.form.ui.chart_model(self.chart).unwrap();
+                let mut config = settings(ChartView::Sparkline);
+                let data = if cartesian {
+                    config.x_scale = main.settings().x_scale;
+                    config.y_scale = main.settings().y_scale;
+                    main.series().to_vec()
+                } else {
+                    sample(self.generation)
+                };
+                spark.replace(data, config).map_err(error)?;
             }
             self.form
                 .ui
@@ -801,7 +873,10 @@ impl ChartsDemo {
         } else if model.family().is_some() {
             "Выберите элемент диаграммы мышью или стрелками. Escape отменяет жест."
         } else if model.candle_series().is_some() {
- "«Диапазон» переключает 72 минуты и всю историю. Ctrl + колесо меняет масштаб. Выберите свечу или столбец объёма."
+ match self.quotes.as_ref(){
+ Some(q) if q.deadline.is_some()=>"Идёт демонстрация котировок. Новая свеча каждые 4 секунды. «К последним» возвращает последние 72 минуты.",
+ Some(q) if q.paused()=>"Поток остановлен. «Продолжить» возобновляет обновление свечей.",
+ _=>"«Запустить» включает демонстрацию котировок. «Диапазон» переключает 72 минуты и всю историю."}
  } else if ui.chart_model(self.chart).unwrap().is_indexed_scatter() {
             "Цвет показывает число точек в ячейке. «Диапазон» приближает центр. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает обзор."
         } else if model.data_series().is_some() {
@@ -873,7 +948,9 @@ impl DesktopApp for ChartsDemo {
     }
     fn event(&mut self, event: PlatformEvent) -> Result<EventResponse, String> {
         if matches!(event, PlatformEvent::Tick) {
-            self.live_tick(std::time::Instant::now())?;
+            let now = std::time::Instant::now();
+            self.live_tick(now)?;
+            self.quote_tick(now)?;
         }
         let mut response = self.form.event(event)?;
         self.refresh()?;
@@ -888,7 +965,12 @@ impl DesktopApp for ChartsDemo {
     }
     fn wake_after(&self) -> Option<std::time::Duration> {
         let delay = self.form.wake_after();
-        if let Some(deadline) = self.live.as_ref().and_then(|s| s.deadline) {
+        if let Some(deadline) = self
+            .live
+            .as_ref()
+            .and_then(|s| s.deadline)
+            .or_else(|| self.quotes.as_ref().and_then(|q| q.deadline))
+        {
             let due = deadline.saturating_duration_since(std::time::Instant::now());
             Some(delay.map_or(due, |d| d.min(due)))
         } else {
@@ -937,6 +1019,9 @@ mod tests {
                 "cloud-detail",
                 "candles",
                 "ohlc",
+                "crosshair",
+                "rollover",
+                "quote",
                 "candles-history",
                 "bars",
                 "pie",
@@ -989,7 +1074,8 @@ mod tests {
                             "signal" | "peaks" => Some("ChartSignal"),
                             "stream" | "history" => Some("ChartLive"),
                             "cloud" | "cloud-detail" => Some("ChartCloud"),
-                            "candles" | "candles-history" => Some("ChartCandles"),
+                            "candles" | "candles-history" | "quote" => Some("ChartCandles"),
+                            "crosshair" => Some("ChartCrosshair"),
                             "ohlc" => Some("ChartOhlc"),
                             "pie" => Some("ChartPie"),
                             "heatmap" => Some("ChartHeatmap"),
@@ -1007,6 +1093,41 @@ mod tests {
                             assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
                         }
                         app.update(size, 1.).unwrap();
+                        if state == "quote" {
+                            assert!(app.form.ui.commands_mut().execute(&"ChartPause".into()));
+                            app.update(size, 1.).unwrap();
+                            let due = app.quotes.as_ref().unwrap().deadline.unwrap();
+                            app.quote_tick(due).unwrap();
+                            app.update(size, 1.).unwrap();
+                        }
+                        if matches!(state, "quote" | "rollover" | "crosshair") {
+                            let plot = app
+                                .form
+                                .ui
+                                .chart_shared_geometry(app.chart)
+                                .unwrap()
+                                .unwrap()
+                                .plot;
+                            let fx = if state == "quote" { 0.994 } else { 0.337 };
+                            let position = rust_desktop_ui_core::Point::new(
+                                plot.x + fx * plot.width,
+                                plot.y + 0.38 * plot.height,
+                            );
+                            app.event(PlatformEvent::Input(InputEvent::PointerMoved { position }))
+                                .unwrap();
+                            let cursor = app.form.ui.chart_cursor(app.chart).unwrap().unwrap();
+                            let linked = app.form.ui.chart_cursor(app.spark).unwrap().unwrap();
+                            assert_eq!(cursor.x, linked.x);
+                            assert_eq!(cursor.candle.is_some(), state == "quote");
+                            assert!(
+                                app.form
+                                    .ui
+                                    .chart_model(app.chart)
+                                    .unwrap()
+                                    .selected()
+                                    .is_none()
+                            );
+                        }
                         if state == "ohlc" {
                             let geo = app
                                 .form
@@ -1287,6 +1408,9 @@ mod tests {
                     "Кольца дерева",
                     "Потоки",
                     "Логарифм",
+                    "Курсор",
+                    "Перекрестие",
+                    "По точкам",
                 ] {
                     assert!(
                         app.form
