@@ -1,7 +1,7 @@
 use crate::form::Form;
 use rust_desktop_ui_controls::{
-    ButtonChrome, ButtonContentLayout, ButtonStyle, ChartDataSeries, ChartModel, ChartRange,
-    ChartScale, ChartSeries, ChartSettings, ChartView,
+    ButtonChrome, ButtonContentLayout, ButtonStyle, ChartDataSeries, ChartModel, ChartPoint,
+    ChartRange, ChartScale, ChartSeries, ChartSettings, ChartView,
 };
 use rust_desktop_ui_core::{Edges, LayoutStyle, Length, Size, WidgetId};
 use rust_desktop_ui_platform_winit::{DesktopApp, EventResponse, PlatformEvent, accesskit};
@@ -22,6 +22,51 @@ fn signal(generation: u32) -> Result<ChartDataSeries, String> {
     values[500_001] = 1.4;
     values[500_002] = -1.35;
     ChartDataSeries::uniform(101, "Сигнал · 1 000 000", 0, 0., 1., values).map_err(error)
+}
+
+// Deterministic two-arm cloud and a marginal histogram in original X units.
+fn cloud(generation: u32) -> (ChartSeries, ChartSeries) {
+    let mut state = 73u32;
+    let mut unit = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(state) / 4294967296.
+    };
+    let mut bins = [0u32; 160];
+    let points = (0..1_000_000)
+        .map(|id| {
+            let r = unit().powf(1.45);
+            let spread = (unit() + unit() + unit() - 1.5) * (0.65 + 0.38 * r);
+            let angle = 5.8 * r
+                + spread
+                + 0.28 * f64::from(generation)
+                + std::f64::consts::PI * (id % 2) as f64;
+            let (s, c) = angle.sin_cos();
+            let x = 92. * r * c + 7. * (unit() - 0.5);
+            let y = 45. * r * s + 4. * (unit() - 0.5);
+            bins[((x + 100.) / 1.25) as usize] += 1;
+            ChartPoint { id, x, y: Some(y) }
+        })
+        .collect();
+    (
+        ChartSeries {
+            id: 103,
+            label: "Облако · 1 000 000".into(),
+            points,
+        },
+        ChartSeries {
+            id: 104,
+            label: "Число точек".into(),
+            points: bins
+                .into_iter()
+                .enumerate()
+                .map(|(i, count)| ChartPoint {
+                    id: i as i64,
+                    x: -100. + (i as f64 + 0.5) * 1.25,
+                    y: Some(f64::from(count)),
+                })
+                .collect(),
+        },
+    )
 }
 
 fn sample(generation: u32) -> Vec<ChartSeries> {
@@ -183,6 +228,7 @@ impl ChartsDemo {
             ("ChartLive", "Поток"),
             ("ChartPause", "Пауза"),
             ("ChartLatest", "К последним"),
+            ("ChartCloud", "Облако · 1 млн"),
         ]
         .into_iter()
         .enumerate()
@@ -198,7 +244,7 @@ impl ChartsDemo {
             let group = match index {
                 4..=6 => "ChartActions",
                 7..=11 => "ChartFamilies",
-                15..=22 => "ChartScales",
+                15..=23 => "ChartScales",
                 _ => "ChartViews",
             };
             let host = form.find_name(group).unwrap();
@@ -269,6 +315,7 @@ impl ChartsDemo {
         let cartesian = model.family().is_none();
         let scale = settings.x_scale;
         let dense = model.data_series().is_some();
+        let cloud = model.is_indexed_scatter();
         let view = settings.view;
         let live = self.live.is_some();
         let range = if live {
@@ -298,9 +345,10 @@ impl ChartsDemo {
         for (name, on) in [
             (
                 "ChartLinear",
-                cartesian && !dense && scale == ChartScale::Linear,
+                cartesian && !dense && !cloud && scale == ChartScale::Linear,
             ),
             ("ChartSignal", dense && !live),
+            ("ChartCloud", cloud),
             ("ChartLive", live),
             (
                 "ChartPause",
@@ -320,6 +368,71 @@ impl ChartsDemo {
             registry.set_checked(&name.into(), Some(on));
         }
     }
+    fn show_cloud(&mut self, action: u8) -> Result<(), String> {
+        let mut model = self.form.ui.chart_model(self.chart).unwrap().clone();
+        if action == 5 {
+            let overview = model.settings().x_range.is_none() && model.settings().y_range.is_none();
+            model
+                .set_view_ranges(
+                    overview.then_some(ChartRange {
+                        minimum: -0.36,
+                        maximum: 0.36,
+                    }),
+                    overview.then_some(ChartRange {
+                        minimum: -0.18,
+                        maximum: 0.18,
+                    }),
+                )
+                .map_err(error)?;
+        } else {
+            let mut s = if action == 4 {
+                model.settings().clone()
+            } else {
+                ChartSettings {
+                    view: ChartView::Scatter,
+                    ..Default::default()
+                }
+            };
+            s.x_title = "X".into();
+            s.y_title = "Y".into();
+            if action == 4 {
+                self.generation = (self.generation + 1) % 5;
+            }
+            let (points, histogram) = cloud(self.generation);
+            model.replace_scatter(points, s).map_err(error)?;
+            let overview =
+                ChartModel::new(vec![histogram], settings(ChartView::Sparkline)).map_err(error)?;
+            self.form
+                .ui
+                .set_chart_model(self.spark, overview)
+                .map_err(error)?;
+            self.form
+                .ui
+                .set_label(
+                    self.form.find_name("SparkTitle").unwrap(),
+                    "Распределение X",
+                )
+                .map_err(error)?;
+            self.form
+                .ui
+                .set_label(
+                    self.form.find_name("SparkSubtitle").unwrap(),
+                    "160 интервалов",
+                )
+                .map_err(error)?;
+            self.form
+                .ui
+                .commands_mut()
+                .set_enabled(&"ChartRange".into(), true);
+        }
+        self.form
+            .ui
+            .set_chart_model(self.chart, model)
+            .map_err(error)?;
+        self.update_modes();
+        self.update_hint(self.chart)
+    }
+
     fn refresh(&mut self) -> Result<(), String> {
         let actions = self.actions.borrow_mut().drain(..).collect::<Vec<_>>();
         for action in actions {
@@ -345,7 +458,18 @@ impl ChartsDemo {
                     .map_err(error)?;
             }
             let mut m = self.form.ui.chart_model(self.chart).unwrap().clone();
+            if action == 23 || (m.is_indexed_scatter() && matches!(action, 4 | 5)) {
+                self.show_cloud(action)?;
+                continue;
+            }
             let mut s = m.settings().clone();
+            if m.is_indexed_scatter() {
+                s = settings(ChartView::Line);
+                self.form
+                    .ui
+                    .set_label(self.form.find_name("SparkSubtitle").unwrap(), "Весь период")
+                    .map_err(error)?;
+            }
             let dense = m.data_series().is_some();
             let show_signal = action == 19 || (dense && matches!(action, 0 | 3..=5));
             if dense && !show_signal {
@@ -558,6 +682,8 @@ impl ChartsDemo {
             ui.chart_semantic_value(source).unwrap()
         } else if model.family().is_some() {
             "Выберите элемент диаграммы мышью или стрелками. Escape отменяет жест."
+        } else if ui.chart_model(self.chart).unwrap().is_indexed_scatter() {
+            "Цвет показывает число точек в ячейке. «Диапазон» приближает центр. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает обзор."
         } else if model.data_series().is_some() {
             "«Диапазон» покажет два соседних пика. Ctrl + колесо меняет масштаб, Ctrl + 0 возвращает весь сигнал."
         } else if model.settings().x_scale == ChartScale::Linear {
@@ -687,6 +813,8 @@ mod tests {
                 "peaks",
                 "stream",
                 "history",
+                "cloud",
+                "cloud-detail",
                 "bars",
                 "pie",
                 "heatmap",
@@ -737,6 +865,7 @@ mod tests {
                             "bars" => Some("ChartBar"),
                             "signal" | "peaks" => Some("ChartSignal"),
                             "stream" | "history" => Some("ChartLive"),
+                            "cloud" | "cloud-detail" => Some("ChartCloud"),
                             "pie" => Some("ChartPie"),
                             "heatmap" => Some("ChartHeatmap"),
                             "layers" => Some("ChartStackedArea"),
@@ -749,11 +878,11 @@ mod tests {
                             assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
                             assert!(app.form.ui.commands_mut().execute(&"ChartPause".into()));
                         }
-                        if state == "peaks" {
+                        if matches!(state, "peaks" | "cloud-detail") {
                             assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
                         }
                         app.update(size, 1.).unwrap();
-                        if state == "selected" {
+                        if matches!(state, "selected" | "cloud-detail") {
                             let p = app
                                 .form
                                 .ui
@@ -802,6 +931,45 @@ mod tests {
                         )
                         .unwrap();
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_preserves_selection_and_leaves_the_histogram_on_mode_change() {
+        let mut app = ChartsDemo::new(crate::generated_charts::window_definition(), false).unwrap();
+        let size = Size::new(760., 900.);
+        let mut selected = None;
+        for cmd in [
+            "ChartCloud",
+            "ChartRange",
+            "ChartRange",
+            "ChartUpdate",
+            "ChartScatter",
+            "ChartLive",
+            "ChartReset",
+        ] {
+            assert!(app.form.ui.commands_mut().execute(&cmd.into()));
+            app.update(size, 1.25).unwrap();
+            let ui = &mut app.form.ui;
+            let g = ui.chart_shared_geometry(app.chart).unwrap().unwrap();
+            if let Some(count) = g.scatter_count() {
+                if g.density.is_empty() {
+                    assert!((1..=4096).contains(&count));
+                    selected = Some(g.points[0].key);
+                    ui.set_chart_selected(app.chart, selected).unwrap();
+                } else {
+                    assert_eq!(count, 1_000_000);
+                }
+                assert_eq!(ui.chart_model(app.chart).unwrap().selected(), selected);
+                let bins = &ui.chart_model(app.spark).unwrap().series()[0].points;
+                assert_eq!(bins.len(), 160);
+                assert_eq!(bins.iter().map(|p| p.y.unwrap()).sum::<f64>(), 1_000_000.);
+            } else {
+                assert!(matches!(cmd, "ChartScatter" | "ChartLive" | "ChartReset"));
+                if cmd != "ChartLive" {
+                    assert_ne!(ui.chart_model(app.spark).unwrap().series()[0].id, 104);
                 }
             }
         }

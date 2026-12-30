@@ -48,6 +48,41 @@ order. Plot endpoints are inclusive for hit testing. Out-of-plot input returns
 no point. Stored observations retain their original coordinates and keys.
 Line and area geometry connects adjacent retained coordinates with straight segments.
 
+## Indexed scatter
+
+Use `ChartModel::from_scatter(series, settings)` with `ChartView::Scatter` for one
+unordered XY cloud of up to 10,000,000 observations. The point ID is unique
+within the series. Coincident coordinates are allowed. A NULL Y retains its
+identity and contributes to the X extent only. Both axes accept Linear, Log10
+and UtcMilliseconds. `replace_scatter` builds and validates the next index before
+installing it. A selected key survives when its new Y exists.
+
+The immutable spatial index orders positions by interleaved X/Y bits. It keeps
+the original series in input order. Each subtree carries exact bounds and a
+count. Queries skip disjoint subtrees and aggregate a subtree only when the
+whole rectangle belongs to one visible bin. Ambiguous leaves use the original
+coordinates. A cluster sharing one spatial code is subdivided by its coordinates
+unless the observations coincide. Construction is synchronous. Build a model
+before installing it on the view for large snapshots. Panning, zooming and
+selection share the index. A change to the data or scale kind rebuilds it.
+
+`ChartGeometry::scatter_count()` returns the number of visible non-null
+observations for an indexed cloud, including duplicates. Other sources return
+`None`. Both ends of the viewport are inclusive.
+
+- Through 4096 visible observations, `points` contains exact marks in input
+  order and `density` is empty.
+- Above 4096, `points` is empty. Each `ChartDensityCell` in `density` has clipped
+  screen bounds and an exact count. Their sum equals the visible count. The
+  grid uses projected axis coordinates, viewport and pixel scale. A translated
+  view can contain partial edge bins. The bound is `MAX_CHART_DENSITY_CELLS`
+  (161 × 97) across the entire plot.
+- `mark(key)` and `hit_test` resolve original observations at either level.
+  Distance is measured in rounded screen coordinates. For a tie, the first
+  observation in input order wins. An empty location inside a populated bin
+  can still miss a small search radius. Selecting a key leaves the cached
+  geometry intact.
+
 ## Indexed line sources
 
 Use `ChartModel::from_data_series` for `Line` or `Sparkline`. Source construction

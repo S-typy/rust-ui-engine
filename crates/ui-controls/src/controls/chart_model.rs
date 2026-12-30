@@ -23,6 +23,9 @@ mod navigation;
 #[path = "chart_scale.rs"]
 mod scale;
 pub use scale::ChartScale;
+#[path = "chart_scatter.rs"]
+mod scatter;
+pub use scatter::{ChartDensityCell, MAX_CHART_DENSITY_CELLS};
 #[path = "chart_stacked_area.rs"]
 mod stacked_area;
 #[path = "chart_time.rs"]
@@ -236,6 +239,7 @@ impl ChartSeries {
 pub struct ChartModel {
     series: Arc<[ChartSeries]>,
     source: Option<Arc<ChartDataSeries>>,
+    scatter: Option<Arc<scatter::Index>>,
     bounds: Option<series::Bounds>,
     latest: Option<usize>,
     pixel_scale: f32,
@@ -407,6 +411,7 @@ impl ChartModel {
         Ok(Self {
             series: series.into(),
             source: None,
+            scatter: None,
             bounds: None,
             pixel_scale: 1.,
             markers: ChartMarkerMode::Auto,
@@ -430,6 +435,7 @@ impl ChartModel {
         Ok(Self {
             series,
             source: source.map(Arc::new),
+            scatter: None,
             bounds: Some(bounds),
             settings,
             x_range,
@@ -483,7 +489,7 @@ impl ChartModel {
     pub fn set_marker_mode(&mut self, mode: ChartMarkerMode) {
         self.markers = mode;
     }
-    /// Physical pixels per layout unit for indexed line reduction.
+    /// Physical pixels per layout unit for indexed lines and scatter density.
     pub fn set_pixel_scale(&mut self, scale: f32) -> Result<bool, ChartError> {
         if !scale.is_finite() || scale <= 0. {
             return Err(ChartError::InvalidViewport);
@@ -514,6 +520,7 @@ impl ChartModel {
         Ok(Self {
             series: Arc::default(),
             source: None,
+            scatter: None,
             bounds: None,
             pixel_scale: 1.,
             markers: ChartMarkerMode::Auto,
@@ -690,6 +697,11 @@ impl ChartModel {
     }
     /// Borrow an observation. Like series(), this expands a compact source on demand.
     pub fn point(&self, key: ChartPointKey) -> Option<&ChartPoint> {
+        if let Some(index) = &self.scatter {
+            return index
+                .locate(&self.series[0], key)
+                .map(|i| &self.series[0].points[i]);
+        }
         if let Some(data) = &self.source {
             return data.point(key);
         }
@@ -762,8 +774,14 @@ impl ChartModel {
             areas: Vec::new(),
             regions: Vec::new(),
             raw: None,
+            scatter: None,
+            density: Vec::new(),
             isolated: HashSet::new(),
         };
+        if let Some(index) = &self.scatter {
+            result.scatter = Some(Arc::new(scatter::View::draw(self, index, &mut result)?));
+            return Ok(result);
+        }
         if let Some(data) = &self.source {
             result.raw = Some(Arc::new(series::LineView::draw(self, data, &mut result)?));
             return Ok(result);
@@ -969,12 +987,18 @@ pub struct ChartGeometry {
     pub bars: Vec<ChartBar>,
     pub areas: Vec<ChartArea>,
     pub regions: Vec<ChartRegion>,
+    /// Nonempty cells instead of individual markers for a dense scatter viewport.
+    pub density: Vec<ChartDensityCell>,
+    scatter: Option<Arc<scatter::View>>,
     raw: Option<Arc<series::LineView>>,
     pub(super) isolated: HashSet<ChartPointKey>,
 }
 impl ChartGeometry {
     /// Resolve a visible observation, even if it is absent from the reduced path.
     pub fn mark(&self, key: ChartPointKey) -> Option<ChartMark> {
+        if let Some(view) = &self.scatter {
+            return view.mark(key);
+        }
         if let Some(view) = &self.raw {
             return view.mark(key);
         }
@@ -986,6 +1010,9 @@ impl ChartGeometry {
         current: Option<ChartPointKey>,
         reverse: bool,
     ) -> Option<ChartPointKey> {
+        if let Some(view) = &self.scatter {
+            return view.navigate(current, reverse);
+        }
         if let Some(view) = &self.raw {
             return view.navigate(current, reverse);
         }
@@ -1022,6 +1049,9 @@ impl ChartGeometry {
             || point.y > self.plot.y + self.plot.height
         {
             return None;
+        }
+        if let Some(view) = &self.scatter {
+            return view.hit(point, radius);
         }
         if let Some(view) = &self.raw {
             return view.hit(point, radius);

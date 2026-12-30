@@ -54,6 +54,42 @@ fn color(theme: Theme, index: usize) -> Color {
         light[index % light.len()]
     }
 }
+// A logarithmic ramp keeps sparse tails visible alongside concentrated peaks.
+fn density_color(theme: Theme, t: f32) -> Color {
+    let stops = if theme.is_high_contrast() {
+        let c = theme.tokens();
+        [c.surface, c.text, c.text, c.text]
+    } else if theme.is_dark() {
+        [
+            Color::rgb(38, 63, 106),
+            Color::rgb(42, 120, 204),
+            Color::rgb(49, 203, 194),
+            Color::rgb(255, 230, 121),
+        ]
+    } else {
+        [
+            Color::rgb(203, 232, 248),
+            Color::rgb(81, 186, 202),
+            Color::rgb(29, 109, 187),
+            Color::rgb(49, 31, 114),
+        ]
+    };
+    let f = if theme.is_high_contrast() {
+        0.35 + 0.65 * t
+    } else {
+        t * 3.
+    };
+    let i = (f as usize).min(2);
+    let mix = |a: f32, b: f32| a + (b - a) * (f - i as f32);
+    let (a, b) = (stops[i], stops[i + 1]);
+    Color {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: 1.,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn text(
     scene: &mut Scene,
@@ -383,10 +419,16 @@ impl ChartPainter<'_> {
                 0.,
                 chrome.divider,
             );
+            let info = geometry.scatter_description();
+            let caption = if model.selected().is_none() {
+                info.as_deref().unwrap_or(summary)
+            } else {
+                summary
+            };
             text(
                 self.scene,
                 self.engine,
-                summary,
+                caption,
                 Rect::new(
                     bounds.x + 16.0,
                     bounds.y + bounds.height - 26.0,
@@ -401,6 +443,59 @@ impl ChartPainter<'_> {
         }
         if model.family().is_some() {
             paint_regions(self.scene, self.engine, model, &geometry, clip, self.theme)?;
+        }
+        if let Some(peak) = geometry.density.iter().map(|cell| cell.count).max() {
+            let log_peak = (peak.max(2) as f32).ln();
+            for cell in &geometry.density {
+                if let Some(rect) = cell.bounds.intersection(plot_clip) {
+                    self.scene.fill(
+                        rect,
+                        density_color(self.theme, (cell.count as f32).ln() / log_peak),
+                    );
+                }
+            }
+            if model.settings().legend {
+                let x = bounds.x + bounds.width - 293.;
+                let y = bounds.y + 28.;
+                text(
+                    self.scene,
+                    self.engine,
+                    "Точек в ячейке",
+                    Rect::new(x, y, 104., 26.),
+                    clip,
+                    tokens.muted,
+                    12.,
+                    TextAlign::Start,
+                )?;
+                text(
+                    self.scene,
+                    self.engine,
+                    "1",
+                    Rect::new(x + 104., y, 14., 26.),
+                    clip,
+                    tokens.text,
+                    12.,
+                    TextAlign::End,
+                )?;
+                for step in 0..28 {
+                    let t = if peak == 1 { 0. } else { step as f32 / 27. };
+                    if let Some(r) =
+                        Rect::new(x + 124. + 3. * step as f32, y + 8., 3., 10.).intersection(clip)
+                    {
+                        self.scene.fill(r, density_color(self.theme, t));
+                    }
+                }
+                text(
+                    self.scene,
+                    self.engine,
+                    &peak.to_string(),
+                    Rect::new(x + 214., y, 69., 26.),
+                    clip,
+                    tokens.text,
+                    12.,
+                    TextAlign::Start,
+                )?;
+            }
         }
         // Fill all series before drawing lines/markers, so selection anchors
         // remain visible even where independent areas overlap.

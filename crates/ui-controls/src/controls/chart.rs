@@ -133,6 +133,15 @@ impl Controls {
     }
     pub(super) fn chart_accessible_description(&self, id: WidgetId) -> Option<String> {
         let mut value = self.chart_semantic_value(id).map(str::to_owned);
+        if self
+            .chart_model(id)
+            .is_some_and(ChartModel::is_indexed_scatter)
+            && let Ok(Some(geometry)) = self.chart_shared_geometry(id)
+            && let Some(description) = geometry.scatter_description()
+            && let Some(value) = &mut value
+        {
+            value.push_str(&format!(". {description}"));
+        }
         if let Some(range) = self.chart_view_description(id)
             && let Some(value) = &mut value
         {
