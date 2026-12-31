@@ -391,6 +391,39 @@ block summaries and their partial edges. One raw lookup replays at most 128
 closes after locating the key. Switching candle styles on the same snapshot
 shares the index. Replacing the history rebuilds it with the current settings.
 
+## Indicator colors and panel layout
+
+`ChartModel::set_indicator_colors` accepts a `ChartIndicatorColors` value.
+Its optional sRGB overrides cover SMA, EMA, all three Bollinger lines, RSI,
+MACD and the signal line. A missing override follows the current theme.
+`resolved(theme)` returns the six effective colors in that order. High
+contrast uses the theme foreground. The histogram retains its positive and
+negative colors. Color edits reuse both the calculation index and geometry.
+
+`ChartPanelLayout::new([price, volume, rsi, macd])` takes four finite shares
+summing to one within 0.00001. Their respective minimums are 0.20, 0.08,
+0.10 and 0.10. The defaults are 0.47, 0.11, 0.20 and 0.22. After reserving
+space for dividers the plot distributes the remaining height proportionally
+among visible panels. Hidden panels retain their shares.
+
+```rust
+use rust_desktop_ui_controls::{ChartIndicatorColors, ChartPanelLayout, Srgba8};
+
+model.set_panel_layout(ChartPanelLayout::new([0.40, 0.15, 0.20, 0.25])?)?;
+model.set_indicator_colors(ChartIndicatorColors {
+    ema: Some(Srgba8::rgb(204, 76, 22)),
+    ..Default::default()
+})?;
+```
+
+`ChartCandlePlot::dividers` exposes the hit rectangles in top-to-bottom order.
+Call `layout_after(dy)` on the pressed divider with total displacement in
+logical pixels. This adjusts only its two neighbors. A primary drag previews
+the layout and releasing commits it. Escape, focus or capture loss restores
+the original shares. Selection, timestamps and arriving data are independent
+of these edits. Ctrl + drag still pans the chart. The interactive handles are
+omitted in print, which retains the panel proportions and line colors.
+
 ## Live candles
 
 Create a `ChartCandleStream` from validated history. Use its `snapshot()` as the

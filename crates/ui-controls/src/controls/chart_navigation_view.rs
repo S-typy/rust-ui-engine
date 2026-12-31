@@ -8,9 +8,18 @@ impl Controls {
     pub(super) fn publish_chart_view(
         &mut self,
         id: WidgetId,
-        next: ChartModel,
+        mut next: ChartModel,
         cancel: bool,
     ) -> Result<(), ControlError> {
+        if cancel
+            && let Some(resize) = self
+                .chart_press
+                .filter(|p| p.owner == id)
+                .and_then(|p| p.resize)
+        {
+            next.set_panel_layout(resize.divider.layout_after(0.))
+                .map_err(error)?;
+        }
         let style = self
             .runtime
             .tree()
@@ -92,6 +101,37 @@ impl Controls {
             return Ok(false);
         }
         if let Some(press) = self.chart_press
+            && let Some(resize) = press.resize
+        {
+            let up = matches!(
+                event,
+                InputEvent::PointerUp {
+                    button: PointerButton::Primary,
+                    ..
+                }
+            );
+            if let InputEvent::PointerMoved { position }
+            | InputEvent::PointerUp {
+                position,
+                button: PointerButton::Primary,
+                ..
+            } = event
+                && position.is_finite()
+            {
+                let layout = resize.divider.layout_after(position.y - resize.start);
+                let mut next = self.chart_model(press.owner).unwrap().clone();
+                if next.set_panel_layout(layout).map_err(error)? {
+                    self.publish_chart_view(press.owner, next, false)?;
+                }
+            }
+            if up {
+                self.chart_press = None;
+                self.runtime.apply(Mutation::CapturePointer(None))?;
+                self.scene_dirty = true;
+            }
+            return Ok(true);
+        }
+        if let Some(press) = self.chart_press
             && let Some(pan) = press.pan
         {
             match event {
@@ -171,7 +211,51 @@ impl Controls {
                     owner: id,
                     key: None,
                     pan: Some(pan),
+                    resize: None,
                 });
+                return Ok(true);
+            }
+            InputEvent::PointerDown {
+                position,
+                button: PointerButton::Primary,
+                modifiers,
+            } if !modifiers.control
+                && !modifiers.alt
+                && !modifiers.super_key
+                && !modifiers.shift =>
+            {
+                let Some(id) = self.runtime.hit_test(*position).filter(|id| {
+                    self.navigable_chart(*id)
+                        && self.chart_model(*id).unwrap().candle_series().is_some()
+                }) else {
+                    return Ok(false);
+                };
+                let Some(g) = self.chart_shared_geometry(id)? else {
+                    return Ok(false);
+                };
+                let Some(&divider) = g.candle_plot().and_then(|p| {
+                    p.dividers
+                        .iter()
+                        .find(|d| d.bounds.contains(position.x, position.y))
+                }) else {
+                    return Ok(false);
+                };
+                if !self.try_popup_focus(id)? {
+                    return Ok(false);
+                }
+                self.synchronize_editor_focus()?;
+                self.runtime.apply(Mutation::CapturePointer(Some(id)))?;
+                self.chart_press = Some(ChartPress {
+                    owner: id,
+                    key: None,
+                    pan: None,
+                    resize: Some(ChartResize {
+                        plot: g.plot,
+                        start: position.y,
+                        divider,
+                    }),
+                });
+                self.scene_dirty = true;
                 return Ok(true);
             }
             InputEvent::Wheel {

@@ -27,6 +27,13 @@ pub(super) struct ChartPress {
     owner: WidgetId,
     key: Option<ChartPointKey>,
     pan: Option<ChartPan>,
+    resize: Option<ChartResize>,
+}
+#[derive(Clone, Copy)]
+struct ChartResize {
+    plot: Rect,
+    start: f32,
+    divider: ChartPanelDivider,
 }
 #[derive(Clone, Copy)]
 struct ChartPan {
@@ -376,6 +383,16 @@ impl Controls {
         }
         let mut model = entry.model.clone();
         if !user
+            && let Some(resize) = self
+                .chart_press
+                .filter(|p| p.owner == id)
+                .and_then(|p| p.resize)
+        {
+            model
+                .set_panel_layout(resize.divider.layout_after(0.))
+                .map_err(error)?;
+        }
+        if !user
             && let Some(pan) = self
                 .chart_press
                 .filter(|p| p.owner == id)
@@ -414,6 +431,13 @@ impl Controls {
             .filter_map(|s| s.event.take())
             .collect()
     }
+    pub(super) fn resizing_chart(&self, id: WidgetId) -> Option<ChartPanelDivider> {
+        self.chart_press
+            .filter(|p| p.owner == id)?
+            .resize
+            .map(|r| r.divider)
+    }
+
     fn cancel_chart_owner(&mut self, id: WidgetId) -> Result<(), ControlError> {
         if self.chart_press.is_some_and(|p| p.owner == id) {
             self.cancel_chart_interaction()?;
@@ -424,6 +448,15 @@ impl Controls {
         if let Some(p) = self.chart_press.take() {
             if self.runtime.captured() == Some(p.owner) {
                 self.runtime.apply(Mutation::CapturePointer(None))?;
+            }
+            if let Some(resize) = p.resize
+                && self.runtime.tree().contains(p.owner)
+                && let Some(model) = self.chart_model(p.owner)
+            {
+                let mut next = model.clone();
+                next.set_panel_layout(resize.divider.layout_after(0.))
+                    .map_err(error)?;
+                self.publish_chart_view(p.owner, next, false)?;
             }
             if let Some(pan) = p.pan
                 && self.runtime.tree().contains(p.owner)
@@ -442,6 +475,8 @@ impl Controls {
         if let Some(p) = self.chart_press
             && (!self.is_enabled(p.owner)
                 || self.runtime.captured() != Some(p.owner)
+                || p.resize
+                    .is_some_and(|r| self.chart_plot(p.owner) != Some(r.plot))
                 || p.pan
                     .is_some_and(|pan| self.chart_plot(p.owner) != Some(pan.plot)))
         {
@@ -537,6 +572,7 @@ impl Controls {
                         owner: id,
                         key,
                         pan: None,
+                        resize: None,
                     });
                     return Ok(true);
                 }

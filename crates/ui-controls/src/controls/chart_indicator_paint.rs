@@ -1,8 +1,30 @@
 //! Indicator overlays and oscillator panels, shared by live scenes and print.
 use super::*;
 
-fn series_ink(theme: Theme, index: usize) -> Color {
-    color(theme, [0, 1, 3, 3, 3, 3, 0, 1, 5][index])
+fn series_ink(theme: Theme, colors: ChartIndicatorColors, index: usize) -> Color {
+    let c = match index {
+        0 => colors.sma,
+        1 => colors.ema,
+        2..=4 => colors.bollinger,
+        5 => colors.rsi,
+        6 => colors.macd,
+        7 => colors.signal,
+        _ => None,
+    };
+    c.filter(|_| !theme.is_high_contrast())
+        .map(Color::from)
+        .unwrap_or_else(|| color(theme, [0, 1, 3, 3, 3, 3, 0, 1, 5][index]))
+}
+
+impl ChartIndicatorColors {
+    /// Effective SMA, EMA, Bollinger, RSI, MACD and signal swatches, in order.
+    pub fn resolved(self, theme: Theme) -> [Srgba8; 6] {
+        [0, 1, 2, 5, 6, 7].map(|i| {
+            let c = series_ink(theme, self, i);
+            let channel = |v: f32| (v * 255.).round() as u8;
+            Srgba8::new(channel(c.r), channel(c.g), channel(c.b), channel(c.a))
+        })
+    }
 }
 
 fn axis_y(axis: ChartIndicatorPanel, value: f64) -> f32 {
@@ -15,6 +37,7 @@ impl ChartPainter<'_> {
         &self,
         rows: &mut Vec<(String, String, Color)>,
         v: ChartIndicatorValues,
+        colors: ChartIndicatorColors,
     ) {
         for (i, (name, n)) in v.entries().into_iter().enumerate() {
             if i == 3 && v.middle == v.sma {
@@ -24,7 +47,7 @@ impl ChartPainter<'_> {
                 rows.push((
                     name.into(),
                     ChartModel::format_number(n),
-                    series_ink(self.theme, i),
+                    series_ink(self.theme, colors, i),
                 ));
             }
         }
@@ -40,9 +63,10 @@ impl ChartPainter<'_> {
         let Some(cfg) = model.indicators() else {
             return Ok(());
         };
+        let colors = model.indicator_colors();
         let tokens = self.theme.tokens();
         let divider = self.theme.chrome().divider;
-        if model.settings().legend {
+        if show_legend(model, bounds) {
             let width = ((bounds.width - 32.) / 4.).min(186.);
             let mut x = bounds.x + 16. + width;
             let y = bounds.y + 28.;
@@ -60,7 +84,7 @@ impl ChartPainter<'_> {
                         Rect::new(x, y + 12., 18., 2.),
                         clip,
                         1.,
-                        series_ink(self.theme, i),
+                        series_ink(self.theme, colors, i),
                     );
                     text(
                         self.scene,
@@ -97,8 +121,8 @@ impl ChartPainter<'_> {
                 clip,
                 0.,
                 Color {
-                    a: 0.07,
-                    ..series_ink(self.theme, 5)
+                    a: 0.07 * series_ink(self.theme, colors, 5).a,
+                    ..series_ink(self.theme, colors, 5)
                 },
             );
             for y in [y1, y2] {
@@ -113,7 +137,7 @@ impl ChartPainter<'_> {
                 self.scene,
                 &format!("RSI {n}"),
                 r.y + r.height * 0.5,
-                series_ink(self.theme, 5),
+                series_ink(self.theme, colors, 5),
             )?;
         }
         if let (Some(axis), Some((fast, slow, signal))) = (panel.macd, cfg.macd) {
@@ -211,10 +235,10 @@ impl ChartPainter<'_> {
                 }
                 previous = point.map(|p| (p, g.bucket.last_time));
             }
-            let mut ink = series_ink(self.theme, i);
+            let mut ink = series_ink(self.theme, colors, i);
             let width = if (2..=4).contains(&i) {
                 if !self.theme.is_high_contrast() {
-                    ink.a = 0.64;
+                    ink.a *= 0.64;
                 }
                 1.15
             } else {

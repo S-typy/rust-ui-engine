@@ -27,7 +27,10 @@
       </Grid>
       <WrapPanel x:Name="ChartScales" Grid.Row="2" Grid.Column="1" Spacing="4"/>
     </Grid>
-    <Grid x:Name="ChartHost" Grid.Row="2"/>
+    <Grid x:Name="ChartHost" Grid.Row="2">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="*"/></Grid.RowDefinitions>
+    </Grid>
     <Grid Grid.Row="3" Spacing="12">
       <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel Spacing="4" VerticalAlignment="Center">

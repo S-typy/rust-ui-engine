@@ -363,3 +363,192 @@ fn separate_panel_scales_share_time_pointer_selection_and_print_geometry() {
             .starts_with(b"%PDF")
     );
 }
+
+#[test]
+fn proportional_layout_reserves_hidden_panels_and_clamps_neighbors() {
+    use rust_desktop_ui_controls::ChartPanelLayout;
+    for invalid in [
+        [0.1, 0.3, 0.3, 0.3],
+        [0.2, 0.1, 0.1, 0.1],
+        [f32::NAN, 0.2, 0.3, 0.2],
+        [0.7, -0.1, 0.2, 0.2],
+    ] {
+        assert_eq!(
+            ChartPanelLayout::new(invalid),
+            Err(ChartError::InvalidRange)
+        );
+    }
+    let mut m = model(source(200));
+    let area = Rect::new(0., 0., 950., 500.);
+    let original = ChartPanelLayout::new([0.4, 0.18, 0.2, 0.22]).unwrap();
+    m.set_panel_layout(original).unwrap();
+    for rsi in [false, true] {
+        for macd in [false, true] {
+            m.set_indicators(Some(ChartIndicators {
+                rsi: rsi.then_some(12),
+                macd: macd.then_some((7, 13, 5)),
+                ..Default::default()
+            }))
+            .unwrap();
+            let g = m.shared_geometry(area).unwrap();
+            let p = g.candle_plot().unwrap();
+            assert_eq!(p.dividers.len(), 1 + usize::from(rsi) + usize::from(macd));
+            for d in &p.dividers {
+                assert_eq!(d.layout_after(0.), original);
+                assert_eq!(d.layout_after(f32::NAN), original);
+                for dy in [-1e6, 1e6] {
+                    let n = d.layout_after(dy).shares();
+                    ChartPanelLayout::new(n).unwrap();
+                    assert_eq!(
+                        n.into_iter()
+                            .zip(original.shares())
+                            .filter(|(a, b)| a != b)
+                            .count(),
+                        2
+                    );
+                    if !rsi {
+                        assert_eq!(n[2], 0.2);
+                    }
+                    if !macd {
+                        assert_eq!(n[3], 0.22);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn palette_keeps_geometry_and_follows_theme_contrast_and_replacement() {
+    use rust_desktop_ui_controls::{ChartIndicatorColors, Srgba8};
+    let mut m = model(source(200));
+    let area = Rect::new(0., 0., 950., 500.);
+    let g = m.shared_geometry(area).unwrap();
+    let ink = Srgba8::rgb(154, 65, 41);
+    let colors = ChartIndicatorColors {
+        sma: Some(ink),
+        ..Default::default()
+    };
+    assert!(m.set_indicator_colors(colors).unwrap());
+    assert!(!m.set_indicator_colors(colors).unwrap());
+    assert!(Arc::ptr_eq(&g, &m.shared_geometry(area).unwrap()));
+    assert_eq!(colors.resolved(Theme::FluentDark)[0], ink);
+    assert_ne!(
+        colors.resolved(Theme::FluentDark)[1],
+        colors.resolved(Theme::FluentLight)[1]
+    );
+    let hc = Theme::HighContrastDark;
+    assert_eq!(
+        colors.resolved(hc),
+        ChartIndicatorColors::default().resolved(hc)
+    );
+    let layout = g.candle_plot().unwrap().dividers[1].layout_after(25.);
+    m.set_panel_layout(layout).unwrap();
+    assert!(!Arc::ptr_eq(&g, &m.shared_geometry(area).unwrap()));
+    let mut settings = m.settings().clone();
+    settings.view = ChartView::Ohlc;
+    m.replace_candles(source(210), settings).unwrap();
+    assert_eq!(m.indicator_colors(), colors);
+    assert_eq!(m.panel_layout(), layout);
+}
+
+#[test]
+fn dragging_dividers_preserves_selection_and_rollback_keeps_stream_updates() {
+    use rust_desktop_ui_core::{Key, PointerButton};
+    let feed = ChartCandleStream::new(source(200));
+    let m = model(feed.snapshot());
+    let original = m.panel_layout();
+    let mut ui = Controls::new(Theme::FluentLight).unwrap();
+    let id = ui
+        .chart(
+            ui.root(),
+            m,
+            LayoutStyle {
+                width: Length::Percent(1.),
+                height: Length::Percent(1.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    ui.set_chart_selected(id, Some(key(151))).unwrap();
+    ui.set_chart_cursor(
+        id,
+        ChartCursorSettings {
+            mode: ChartCursorMode::Rollover,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let size = Size::new(1100., 760.);
+    ui.update(size).unwrap();
+    let g = ui.chart_shared_geometry(id).unwrap().unwrap();
+    let d = g.candle_plot().unwrap().dividers[1];
+    let position = Point::new(
+        d.bounds.x + d.bounds.width * 0.5,
+        d.bounds.y + d.bounds.height * 0.5,
+    );
+    let down = InputEvent::PointerDown {
+        position,
+        button: PointerButton::Primary,
+        modifiers: Default::default(),
+    };
+    let moved = Point::new(position.x + 25., position.y + 32.);
+    ui.dispatch(InputEvent::PointerMoved { position }).unwrap();
+    assert!(ui.chart_cursor(id).unwrap().is_none());
+    assert_eq!(g.hit_test(position, 10.), None);
+    for mode in 0..4 {
+        ui.dispatch(down.clone()).unwrap();
+        assert_eq!(ui.runtime.captured(), Some(id));
+        ui.dispatch(InputEvent::PointerMoved { position: moved })
+            .unwrap();
+        ui.update(size).unwrap();
+        assert_eq!(
+            ui.chart_model(id).unwrap().panel_layout(),
+            d.layout_after(32.)
+        );
+        if mode == 0 {
+            feed.publish(&[candle(200)]).unwrap();
+            ui.update_chart_candles(id, feed.take_pending().unwrap())
+                .unwrap();
+        }
+        match mode {
+            0 => {
+                ui.dispatch(InputEvent::KeyDown {
+                    key: Key::Escape,
+                    modifiers: Default::default(),
+                    repeat: false,
+                })
+                .unwrap();
+            }
+            1 => {
+                ui.cancel_pointer_interaction().unwrap();
+            }
+            2 => {
+                ui.dispatch(InputEvent::WindowFocused(false)).unwrap();
+                ui.dispatch(InputEvent::WindowFocused(true)).unwrap();
+            }
+            _ => {
+                ui.dispatch(InputEvent::PointerUp {
+                    position: moved,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default(),
+                })
+                .unwrap();
+            }
+        }
+        ui.update(size).unwrap();
+        assert_eq!(ui.runtime.captured(), None);
+        let m = ui.chart_model(id).unwrap();
+        assert_eq!(
+            m.panel_layout(),
+            if mode == 3 {
+                d.layout_after(32.)
+            } else {
+                original
+            }
+        );
+        assert_eq!(m.selected(), Some(key(151)));
+        assert_eq!(m.candle(key(200)), Some(&candle(200)));
+        assert!(ui.take_chart_selection_changes().is_empty());
+    }
+}

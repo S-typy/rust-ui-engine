@@ -12,6 +12,10 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 mod family;
 #[path = "charts_live.rs"]
 mod live;
+#[path = "charts_settings.rs"]
+mod preferences;
+#[path = "charts_profile.rs"]
+mod profile;
 #[path = "charts_quotes.rs"]
 mod quotes;
 fn signal(generation: u32) -> Result<ChartDataSeries, String> {
@@ -215,6 +219,9 @@ pub struct ChartsDemo {
     time_calendar: bool,
     live: Option<live::Live>,
     quotes: Option<quotes::Quotes>,
+    profile: profile::Profile,
+    profile_path: Option<std::path::PathBuf>,
+    editor: Option<preferences::Editor>,
     cursor: ChartCursorMode,
     diagnostics: bool,
     last: String,
@@ -234,7 +241,17 @@ impl ChartsDemo {
             .chart(
                 host,
                 ChartModel::new(sample(0), settings(ChartView::Line)).map_err(error)?,
-                style.clone(),
+                LayoutStyle {
+                    grid_column: rust_desktop_ui_core::GridPlacement {
+                        start: Some(1),
+                        span: 1,
+                    },
+                    grid_row: rust_desktop_ui_core::GridPlacement {
+                        start: Some(1),
+                        span: 1,
+                    },
+                    ..style.clone()
+                },
             )
             .map_err(error)?;
         let spark = form
@@ -288,6 +305,7 @@ impl ChartsDemo {
             ("ChartCrosshair", "Перекрестие"),
             ("ChartRollover", "По точкам"),
             ("ChartIndicators", "Индикаторы"),
+            ("ChartSettings", "Настроить"),
         ]
         .into_iter()
         .enumerate()
@@ -355,6 +373,7 @@ impl ChartsDemo {
                 .map_err(error)?;
             form.view.names.insert(name.into(), id);
         }
+        preferences::register(&mut form.ui, &actions);
         let mut demo = Self {
             form,
             chart,
@@ -364,6 +383,9 @@ impl ChartsDemo {
             time_calendar: false,
             live: None,
             quotes: None,
+            profile: Default::default(),
+            profile_path: profile::path(),
+            editor: None,
             cursor: ChartCursorMode::Rollover,
             diagnostics,
             last: String::new(),
@@ -440,6 +462,7 @@ impl ChartsDemo {
             ("ChartSignal", dense && !live),
             ("ChartCloud", cloud),
             ("ChartIndicators", studies),
+            ("ChartSettings", self.editor.is_some()),
             ("ChartLive", live),
             (
                 "ChartPause",
@@ -478,7 +501,7 @@ impl ChartsDemo {
         match action {
             24 => s.view = ChartView::Candlestick,
             25 => s.view = ChartView::Ohlc,
-            28 => {}
+            28 | 29 => {}
             5 => s.x_range = s.x_range.is_none().then_some(detail),
             4 => self.generation = (self.generation + 1) % 5,
             _ => unreachable!(),
@@ -515,10 +538,21 @@ impl ChartsDemo {
             data
         };
         model.replace_candles(data, s).map_err(error)?;
+        model.set_panel_layout(self.profile.layout).map_err(error)?;
+        model
+            .set_indicator_colors(self.profile.inks())
+            .map_err(error)?;
         if action == 28 {
             let enabled = model.indicators().is_none();
+            if enabled && self.profile.studies().is_none() {
+                self.profile.enabled.fill(true);
+            }
             model
-                .set_indicators(enabled.then(Default::default))
+                .set_indicators(if enabled {
+                    self.profile.studies()
+                } else {
+                    None
+                })
                 .map_err(error)?;
         }
         self.form
@@ -600,6 +634,23 @@ impl ChartsDemo {
     fn refresh(&mut self) -> Result<(), String> {
         let actions = self.actions.borrow_mut().drain(..).collect::<Vec<_>>();
         for action in actions {
+            if let Some(m) = self.form.ui.chart_model(self.chart)
+                && m.candle_series().is_some()
+                && self.form.ui.runtime.captured() != Some(self.chart)
+            {
+                self.profile.layout = m.panel_layout();
+            }
+            if action >= 30 {
+                self.edit_settings(action)?;
+                continue;
+            }
+            if action == 29 && self.editor.is_some() {
+                self.close_settings()?;
+                continue;
+            }
+            if self.editor.is_some() && !matches!(action, 4 | 5 | 21 | 22 | 24..=27) {
+                self.close_settings()?;
+            }
             if matches!(action, 26 | 27) {
                 let mode = if action == 26 {
                     ChartCursorMode::Crosshair
@@ -618,7 +669,7 @@ impl ChartsDemo {
                 self.quote_command(action)?;
                 continue;
             }
-            if !matches!(action, 4 | 5 | 24 | 25 | 28) && self.quotes.take().is_some() {
+            if !matches!(action, 4 | 5 | 24 | 25 | 28 | 29) && self.quotes.take().is_some() {
                 self.form
                     .ui
                     .set_label(self.form.find_name("ChartPause").unwrap(), "Пауза")
@@ -650,10 +701,13 @@ impl ChartsDemo {
                 self.show_cloud(action)?;
                 continue;
             }
-            if matches!(action, 24 | 25 | 28)
+            if matches!(action, 24 | 25 | 28 | 29)
                 || (m.candle_series().is_some() && matches!(action, 4 | 5))
             {
                 self.show_prices(action)?;
+                if action == 29 {
+                    self.open_settings()?;
+                }
                 continue;
             }
             let mut s = m.settings().clone();
@@ -1036,6 +1090,10 @@ mod tests {
                 "indicators",
                 "indicator-readout",
                 "indicator-scope",
+                "settings",
+                "settings-narrow",
+                "custom-lines",
+                "panel-drag",
                 "candles-history",
                 "bars",
                 "pie",
@@ -1049,7 +1107,7 @@ mod tests {
                 "designer",
             ] {
                 let size = match state {
-                    "bars" => Size::new(760., 900.),
+                    "bars" | "settings-narrow" => Size::new(760., 900.),
                     "gauges" | "danger" => Size::new(1000., 820.),
                     "warning" => Size::new(760., 820.),
                     "dashboard" | "filtered" => Size::new(1280., 900.),
@@ -1091,7 +1149,8 @@ mod tests {
                             "candles" | "candles-history" | "quote" => Some("ChartCandles"),
                             "crosshair" => Some("ChartCrosshair"),
                             "ohlc" => Some("ChartOhlc"),
-                            "indicators" | "indicator-readout" | "indicator-scope" => {
+                            "settings" | "settings-narrow" | "custom-lines" | "panel-drag"
+                            | "indicators" | "indicator-readout" | "indicator-scope" => {
                                 Some("ChartIndicators")
                             }
                             "pie" => Some("ChartPie"),
@@ -1110,6 +1169,56 @@ mod tests {
                             assert!(app.form.ui.commands_mut().execute(&"ChartRange".into()));
                         }
                         app.update(size, 1.).unwrap();
+                        if matches!(state, "settings" | "settings-narrow") {
+                            assert!(app.form.ui.commands_mut().execute(&"ChartSettings".into()));
+                            app.update(size, 1.).unwrap();
+                            assert!(app.editor.is_some());
+                        }
+                        if state == "custom-lines" {
+                            let mut p = profile::Profile::default();
+                            p.enabled[4] = false;
+                            p.periods[0] = 9;
+                            p.colors[0] = Some(rust_desktop_ui_core::Srgba8::rgb(215, 60, 130));
+                            let mut m = app.form.ui.chart_model(app.chart).unwrap().clone();
+                            p.install(&mut m).unwrap();
+                            app.form.ui.set_chart_model(app.chart, m).unwrap();
+                        }
+                        if state == "panel-drag" {
+                            let geo = app
+                                .form
+                                .ui
+                                .chart_shared_geometry(app.chart)
+                                .unwrap()
+                                .unwrap();
+                            let b = geo.candle_plot().unwrap().dividers[0].bounds;
+                            let position = rust_desktop_ui_core::Point::new(
+                                b.x + b.width * 0.5,
+                                b.y + b.height * 0.5,
+                            );
+                            app.event(PlatformEvent::Input(InputEvent::PointerDown {
+                                position,
+                                button: PointerButton::Primary,
+                                modifiers: Default::default(),
+                            }))
+                            .unwrap();
+                            app.event(PlatformEvent::Input(InputEvent::PointerMoved {
+                                position: rust_desktop_ui_core::Point::new(
+                                    position.x,
+                                    position.y - 39.,
+                                ),
+                            }))
+                            .unwrap();
+                            app.update(size, 1.).unwrap();
+                            assert!(
+                                app.form
+                                    .ui
+                                    .chart_model(app.chart)
+                                    .unwrap()
+                                    .panel_layout()
+                                    .shares()[1]
+                                    > 0.15
+                            );
+                        }
                         if state == "quote" {
                             assert!(app.form.ui.commands_mut().execute(&"ChartPause".into()));
                             app.update(size, 1.).unwrap();
@@ -1464,6 +1573,7 @@ mod tests {
                     "Потоки",
                     "Логарифм",
                     "Индикаторы",
+                    "Настроить",
                     "Курсор",
                     "Перекрестие",
                     "По точкам",

@@ -147,7 +147,10 @@ impl Controls {
         let Some(g) = self.chart_shared_geometry(source)? else {
             return Ok(None);
         };
-        if !g.plot.contains(p.x, p.y) {
+        if !g.plot.contains(p.x, p.y)
+            || g.candle_plot()
+                .is_some_and(|c| c.dividers.iter().any(|d| d.bounds.contains(p.x, p.y)))
+        {
             return Ok(None);
         }
         let Some(mut cursor) = resolve(source, owner, &g, p).map_err(error)? else {

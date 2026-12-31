@@ -331,6 +331,8 @@ impl ChartModel {
             .as_ref()
             .is_some_and(|prior| Arc::ptr_eq(&prior.0, &data.0));
         let mut next = Self::from_candles(data, settings)?;
+        next.panels = self.panels;
+        next.inks = self.inks;
         if same {
             next.studies = self.studies.clone();
             (next.x_range, next.y_range) = next
@@ -382,6 +384,7 @@ pub struct ChartCandleGlyph {
 #[derive(Clone, Debug)]
 pub struct ChartCandlePlot {
     pub price: Rect,
+    pub dividers: Vec<ChartPanelDivider>,
     pub rsi: Option<ChartIndicatorPanel>,
     pub macd: Option<ChartIndicatorPanel>,
     pub volume: Rect,
@@ -472,26 +475,10 @@ impl ChartCandlePlot {
     ) -> Result<Self, ChartError> {
         let rsi = model.indicators().and_then(|cfg| cfg.rsi).is_some();
         let macd = model.indicators().and_then(|cfg| cfg.macd).is_some();
-        let count = u8::from(rsi) + u8::from(macd);
-        let section = |top: f32, height: f32| {
-            Rect::new(
-                plot.x,
-                plot.y + plot.height * top,
-                plot.width,
-                plot.height * height,
-            )
-        };
-        let (price, volume) = match count {
-            0 => (section(0., 0.74), section(0.8, 0.2)),
-            1 => (section(0., 0.53), section(0.57, 0.13)),
-            _ => (section(0., 0.43), section(0.46, 0.10)),
-        };
-        let rsi = rsi.then(|| ChartIndicatorPanel {
-            bounds: if count == 1 {
-                section(0.74, 0.26)
-            } else {
-                section(0.59, 0.18)
-            },
+        let ([price, volume, rsi_area, macd_area], dividers) =
+            model.panels.arrange(plot, rsi, macd);
+        let rsi = rsi.then_some(ChartIndicatorPanel {
+            bounds: rsi_area,
             range: ChartRange {
                 minimum: 0.,
                 maximum: 100.,
@@ -599,11 +586,7 @@ impl ChartCandlePlot {
                 return Err(ChartError::CoordinateOverflow);
             }
             Some(ChartIndicatorPanel {
-                bounds: if count == 1 {
-                    section(0.74, 0.26)
-                } else {
-                    section(0.8, 0.20)
-                },
+                bounds: macd_area,
                 range: ChartRange {
                     minimum: -max,
                     maximum: max,
@@ -613,6 +596,7 @@ impl ChartCandlePlot {
             None
         };
         Ok(Self {
+            dividers,
             price,
             rsi,
             macd,
@@ -672,6 +656,9 @@ impl ChartCandlePlot {
         }))
     }
     pub(super) fn hit(&self, q: Point, radius: f32) -> Option<ChartPointKey> {
+        if self.dividers.iter().any(|d| d.bounds.contains(q.x, q.y)) {
+            return None;
+        }
         let oscillator = [self.rsi, self.macd]
             .into_iter()
             .flatten()

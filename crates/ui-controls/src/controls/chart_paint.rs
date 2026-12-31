@@ -2,18 +2,28 @@ use super::*;
 #[path = "chart_indicator_paint.rs"]
 mod indicator_paint;
 use rust_desktop_ui_core::StrokeSegment;
+// Inline settings may leave a narrow preview beside the editor. Preserve
+// the financial panels and drop the legend before falling back to text.
+fn show_legend(model: &ChartModel, bounds: Rect) -> bool {
+    model.settings().legend && (model.candle_series().is_none() || bounds.width >= 520.)
+}
 pub(crate) fn plot(model: &ChartModel, b: Rect) -> Option<Rect> {
     if model.settings().view == ChartView::Sparkline {
         return (b.width >= 32.0 && b.height >= 24.0)
             .then(|| Rect::new(b.x + 8.0, b.y + 8.0, b.width - 16.0, b.height - 16.0));
     }
-    let rows = if model.settings().legend {
+    let rows = if show_legend(model, b) {
         model.legend_labels().len().div_ceil(4)
     } else {
         0
     };
     let top = 36.0 + rows as f32 * 26.0;
-    (b.width >= 520.0 && b.height >= 240.0 + rows as f32 * 26.0).then(|| {
+    let min_width = if model.candle_series().is_some() {
+        260.
+    } else {
+        520.
+    };
+    (b.width >= min_width && b.height >= 240.0 + rows as f32 * 26.0).then(|| {
         if model.family().is_some() && model.settings().view != ChartView::Heatmap {
             return Rect::new(b.x + 20.0, b.y + top, b.width - 40.0, b.height - top - 38.0);
         }
@@ -194,6 +204,13 @@ impl Controls {
             return Ok(false);
         };
         let cursor = self.chart_cursor(id)?;
+        let resizing = self.resizing_chart(id);
+        let hover = self.chart_hover.filter(|(owner, _)| *owner == id);
+        let geometry = if entry.model.candle_series().is_some() {
+            self.chart_shared_geometry(id)?
+        } else {
+            None
+        };
         let mut painter = ChartPainter {
             scene: &mut self.scene,
             engine: &mut self.engine,
@@ -206,6 +223,30 @@ impl Controls {
             &entry.summary,
             self.runtime.focused() == Some(id),
         )?;
+        if let Some(panel) = geometry.as_ref().and_then(|g| g.candle_plot()) {
+            for divider in &panel.dividers {
+                let b = divider.bounds;
+                let active = resizing.is_some_and(|d| divider.same_pair(d))
+                    || hover.is_some_and(|(_, p)| b.contains(p.x, p.y));
+                let ink = if active {
+                    color(self.theme, 0)
+                } else {
+                    self.theme.chrome().divider
+                };
+                let y = b.y + b.height * 0.5;
+                if active {
+                    painter
+                        .scene
+                        .rounded_fill(Rect::new(b.x, y - 0.5, b.width, 1.), clip, 0., ink);
+                }
+                painter.scene.rounded_fill(
+                    Rect::new(b.x + b.width * 0.5 - 17., y - 1.5, 34., 3.),
+                    clip,
+                    1.5,
+                    ink,
+                );
+            }
+        }
         if let Some(cursor) = cursor
             && let Some(area) = plot(&entry.model, bounds)
         {
@@ -378,7 +419,7 @@ impl ChartPainter<'_> {
                 rows.push(("Записей".into(), b.count.to_string(), tokens.muted));
             }
             if let Some(values) = cursor.indicators {
-                self.study_rows(&mut rows, values);
+                self.study_rows(&mut rows, values, model.indicator_colors());
             }
             let geometry = model
                 .shared_geometry(area)
@@ -589,7 +630,7 @@ impl ChartPainter<'_> {
                     rows.sort_by(f64::total_cmp);
                 }
             }
-            if model.indicators().is_some() && rows.len() > 2 {
+            if model.candle_series().is_some() && rows.len() > 2 {
                 let every = (((rows.len() - 1) as f32 * 23. / price_height).ceil() as usize).max(1);
                 rows = rows.into_iter().step_by(every).collect();
             }
@@ -636,11 +677,18 @@ impl ChartPainter<'_> {
                     .map(|x| (*x, default_width))
                     .collect()
             });
+            let mut last_end = f32::NEG_INFINITY;
             for (value, width) in labels {
                 let fraction = model
                     .x_fraction(value)
                     .map_err(|e| ControlError::Invalid(e.to_string()))?;
                 let x = plot.x + fraction as f32 * plot.width;
+                let label_x =
+                    (x - width * 0.5).clamp(bounds.x + 4., bounds.x + bounds.width - width - 4.);
+                if model.candle_series().is_some() && label_x < last_end {
+                    continue;
+                }
+                last_end = label_x + width;
                 self.scene.stroke_path(
                     &[StrokeSegment {
                         start: Point::new(x, plot.y + plot.height),
@@ -656,13 +704,7 @@ impl ChartPainter<'_> {
                     &model
                         .x_tick_label(value)
                         .map_err(|e| ControlError::Invalid(e.to_string()))?,
-                    Rect::new(
-                        (x - width / 2.0)
-                            .clamp(bounds.x + 4.0, bounds.x + bounds.width - width - 4.0),
-                        plot.y + plot.height + 6.0,
-                        width,
-                        20.0,
-                    ),
+                    Rect::new(label_x, plot.y + plot.height + 6.0, width, 20.0),
                     clip,
                     tokens.muted,
                     12.0,
@@ -689,7 +731,7 @@ impl ChartPainter<'_> {
                 13.0,
                 TextAlign::Center,
             )?;
-            if model.settings().legend {
+            if show_legend(model, bounds) {
                 let labels = model.legend_labels();
                 let columns = if model.indicators().is_some() {
                     4
@@ -837,7 +879,7 @@ impl ChartPainter<'_> {
                     );
                 }
             }
-            if model.settings().legend {
+            if show_legend(model, bounds) {
                 let x = bounds.x + bounds.width - 293.;
                 let y = bounds.y + 28.;
                 text(

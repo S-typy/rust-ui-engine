@@ -23,6 +23,9 @@ mod navigation;
 #[path = "chart_scale.rs"]
 mod scale;
 pub use scale::ChartScale;
+#[path = "chart_panels.rs"]
+mod panels;
+pub use panels::{ChartIndicatorColors, ChartPanelDivider, ChartPanelLayout};
 #[path = "chart_finance.rs"]
 mod finance;
 pub use finance::{
@@ -251,6 +254,8 @@ pub struct ChartModel {
     source: Option<Arc<ChartDataSeries>>,
     candles: Option<ChartCandleSeries>,
     studies: Option<Arc<finance::StudyIndex>>,
+    panels: ChartPanelLayout,
+    inks: ChartIndicatorColors,
     scatter: Option<Arc<scatter::Index>>,
     bounds: Option<series::Bounds>,
     latest: Option<usize>,
@@ -425,6 +430,8 @@ impl ChartModel {
             source: None,
             candles: None,
             studies: None,
+            panels: Default::default(),
+            inks: Default::default(),
             scatter: None,
             bounds: None,
             pixel_scale: 1.,
@@ -451,6 +458,8 @@ impl ChartModel {
             source: source.map(Arc::new),
             candles: None,
             studies: None,
+            panels: Default::default(),
+            inks: Default::default(),
             scatter: None,
             bounds: Some(bounds),
             settings,
@@ -538,6 +547,8 @@ impl ChartModel {
             source: None,
             candles: None,
             studies: None,
+            panels: Default::default(),
+            inks: Default::default(),
             scatter: None,
             bounds: None,
             pixel_scale: 1.,
